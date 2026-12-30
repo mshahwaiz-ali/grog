@@ -29,3 +29,7 @@ The [repository audit](docs/15-repository-audit.md), [research findings](docs/18
 GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use a separate local checkout and disposable state, never production systems. At the next engineering milestone, clone this repository, verify the exact commit, inspect the locked environment, and run the unchanged baseline regression before altering source. Existing V1 dependency files are intentionally preserved during this documentation reset; no V2 CLI or execution functionality should be inferred from these specifications.
 
 See [roadmap](docs/10-roadmap.md) for gates and [AGENTS.md](AGENTS.md) for engineering rules. No real-account access, credentials, funding, orders or production changes are authorized by this design.
+
+## Venue authorization gate (verified research update)
+
+PMEX's published Rule Book, clause 5.15(f), requires prior Exchange authorization and approval for machine trading. Therefore PMEX/MT5 availability and a demo login do not authorize an automated GROG order. Obtain written confirmation of applicable current rules and permission for the exact account, environment and interface; keep all external automated execution disabled until verified. The local simulator can be fully autonomous without contacting a broker. See [execution and venues](docs/16-execution-and-venues.md).

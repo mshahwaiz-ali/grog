@@ -16,7 +16,7 @@ Build an autonomous quantitative gold trading system that, after explicit mode/a
 | P06 | Honest historical simulation | Real costs/latency, portfolio cash/margin/equity, partial/rejected orders, no look-ahead |
 | P07 | Independent research validation | Preregistered walk-forward, held-out data, costs/stress and statistical uncertainty |
 | P08 | Local unattended operation with controls | Health, persistent halt, alert, explicit arming, audit and restore tests |
-| P09 | Pakistan venue and broker eligibility | Written legal/broker/product/API confirmation before funded deployment |
+| P09 | Pakistan venue and broker eligibility | Written legal, Exchange, broker, account and API confirmation before external automated execution; separate funded approval |
 | P10 | Demo then independent release gates | No automatic promotion to live; owner decision and independent evidence |
 | P11 | Maintainability and provenance | Modular tests, locked dependencies, experiment and event lineage |
 | P12 | Bounded capital exposure | Stops, max loss/exposure limits, no martingale or loss-recovery sizing |
@@ -32,3 +32,5 @@ No compulsory GUI, social trading, multi-asset diversification, copy trading, AI
 RESEARCH and SIMULATION cannot send broker orders. SHADOW observes a real feed and records virtual decisions. DEMO sends orders only through an independently qualified demo adapter and verified account; manual arming authorizes the bounded session, not each trade. LIVE is a separate future release/approval, not a boolean toggle or fallback. See [execution](16-execution-and-venues.md) and [validation](08-validation.md).
 
 Current state: only legacy V1 source exists. No dataset, execution venue, strategy, V2 implementation or profitability is certified by this document.
+
+The local simulator may exercise autonomous entry, management and exit immediately after the internal safety gates are implemented. External demo execution is separately gated by current applicable Exchange and broker authorization; a demo account is not by itself permission for machine trading.

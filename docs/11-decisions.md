@@ -7,7 +7,7 @@ Date: 2026-12-31. Authority: owner request for complete research/audit/redesign 
 | V2-01 | Selected | Autonomous entry/management/exit; supersede manual-only product and S1/scalping mandates. Retain V1 legacy behavior until tested migration. |
 | V2-02 | Selected | Linux-native Python modular monolith, one dedicated account/instrument; reuse causal core and SQLite patterns. Simple local deployment beats mandatory GUI/cloud. |
 | V2-03 | Selected | Decimal/integer financial boundaries; NumPy/Polars/Parquet research; SQLite transaction ledger; uv/pytest/Ruff. Lock/test new dependencies during implementation. |
-| V2-04 | Conditional | PMEX first lawful-venue qualification candidate, broker and actual contract unresolved. Global XAUUSD reference not equivalent to tradable instrument. |
+| V2-04 | Conditional | PMEX first lawful-venue qualification candidate, broker and actual contract unresolved; published Rule Book 5.15(f) requires prior Exchange approval for machine trading. Global XAUUSD reference not equivalent to tradable instrument. |
 | V2-05 | Conditional | Prefer official approved native API; if PMEX broker explicitly supports EA, minimal separate MQL5 bridge under isolated Wine. No assumed retail API/EA permission; no direct native Linux MT5 Python assumption. |
 | V2-06 | Selected | Shared event-driven strategy/risk/OMS and deterministic simulation; broker-authoritative order facts, durable intent/outbox and explicit UNKNOWN state. |
 | V2-07 | Research | Lower-turnover breakout/momentum first, EMA and legacy S1 comparison, regime/context ablations. Parameters in 05 are preregisterable hypotheses, not qualified edge. |
@@ -21,3 +21,7 @@ Date: 2026-12-31. Authority: owner request for complete research/audit/redesign 
 Open decisions/evidence: current venue and account-specific legal eligibility, PMEX broker and automated demo interface, exact instrument metadata/history/fees/margin/quote coverage and rights, protective order behavior, permissible size and liquidity, actual data quality, supported environment/dependencies, validation results and independent reviewer, later funded policy. Record owner-approved changes with date, rationale, affected docs, evidence and requalification implications.
 
 Prior decisions remain historical at [V1 baseline](https://github.com/mshahwaiz-ali/grog/blob/060fc328b7dfe431a768a94e079eb3316b4d9873/docs/11-decisions.md).
+
+### V2-14 — external machine-trading permission (hard gate)
+
+Selected, 2026-12-31: no external automated order until applicable current Exchange rules and written account/environment-specific automation permission are verified, including the demo path. PMEX 5.15(f) is concrete evidence, not a conclusion that automated trading is categorically impossible. MT5 technical support is separate from permission. PMEX's non-leveraged Sahulat account is an account type to investigate, not chosen; official pages disagree on the cap (PKR 1m vs 3m) and actual eligibility, product and machine-trading permission must be confirmed. See [16](16-execution-and-venues.md).

@@ -22,3 +22,16 @@ Retain immutable raw files with manifest, SHA-256, source/adapter versions, acqu
 ## Quality gates
 
 Instrument identity, tick/quantity rules, session and expiry, freshness/sequence, clock skew, gaps, warm-up, spread/depth and fee/margin metadata must be known and within preregistered thresholds for new exposure. Missing or stale data yields UNKNOWN/HALT, never a signal bypass. Historical data can warm features but cannot create executable live intents during catch-up. A reconnect needs fresh verified market/account snapshots and explicit reconciliation. Data validation covers UTC/DST, same-time events, corrections, gaps, restart, source mix, symbol changes, roll/holiday and partial availability. See [validation](08-validation.md).
+
+## Candidate source register (2026-12-31)
+
+| Source | Observable capability | Use and limitation |
+|---|---|---|
+| [PMEX OHLC report](https://mportal.pmex.com.pk/mt5bonew/Home/OHLCReport) | Public report interface includes traded volume, settlement price and FX rate fields | Investigate obtainable historical coverage and rights; OHLC is not executable bid/ask or queue history |
+| PMEX/broker MT5 or authorized data export | Platform availability documented; exact symbols, tick history, contract changes and retention unverified | Primary qualification candidate; request samples and explicit access/usage terms before integration |
+| [Dukascopy historical export](https://www.dukascopy.com/api/data/get/historical-data-export) | Provider describes bid/ask and volume history | Possible reference-only research dataset after confirming gold availability, provenance, permitted use and coverage; no account/funding requirement assumed or offshore trading integration |
+| [CME DataMine](https://www.cmegroup.com/market-data/real-time-and-historical-data.html) | Commercial history including trades, top of book and depth | Reference futures benchmark if rights and budget permit; not PMEX execution data |
+| [World Gold Council gold prices](https://www.gold.org/goldhub/data/gold-prices) | Aggregated gold price history; historical LBMA data access is restricted | Context and longer-horizon reference only, not tick execution; verify licensing |
+| [ALFRED](https://fred.stlouisfed.org/docs/api/fred/alfred.html) | Historical release/revision vintages | Slow macro context; confirm intraday release availability separately |
+
+Acquire a small sample first; verify contract identity, time basis, missing intervals, quote vs trade semantics, spread/depth and rights before committing resources to full history. Source availability and quality are not yet tested. Do not claim that data is free or suitable simply because a public export page exists.

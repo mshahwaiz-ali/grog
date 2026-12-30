@@ -26,3 +26,7 @@ Effective 2026-12-31. The owner explicitly superseded previous manual-signal-onl
 ## Read in order
 
 Product vision, architecture, roadmap and decisions; then the audit and research findings; then domain-specific data, strategy, risk, execution, validation and operations documents. Resolve inconsistent requirements in canonical docs first. Do not treat older V1 docstrings or historical archives as V2 requirements.
+
+## Explicit exchange authorization gate
+
+PMEX Rule Book 5.15(f) prohibits machine trading without prior Exchange approval. No automated PMEX orders, including demo orders, until applicable demo/account-specific permission has been confirmed in writing by the Exchange and broker. Do not infer approval from a demo login, enabled terminal setting, platform marketing or an API that accepts requests. Use local simulated execution while permission is unresolved. Do not contact brokers, create accounts or request secrets without owner instruction. See [venue gate](docs/16-execution-and-venues.md).

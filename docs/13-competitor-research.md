@@ -20,3 +20,22 @@ Treat marketplace backtests, screenshots, advertised win rates, statements witho
 Legal eligibility and broker capabilities first; then order identity and lifecycle, protection semantics, account reconciliation, data fidelity, latency/fill models, deterministic replay, risk authority, licensing, platform compatibility, maintainability, host memory, testability and ownership. Benchmark selected framework alternatives with same event fixture and account outcomes only if needed; don't confuse advertised features with tested integration.
 
 References: [12](12-references.md). Historical signal-product research: [pinned V1](https://github.com/mshahwaiz-ali/grog/blob/060fc328b7dfe431a768a94e079eb3316b4d9873/docs/13-competitor-research.md).
+
+## Named gold EA product review (2026-12-31)
+
+Public seller listings were reviewed; the following are claims/features, not independent tests, purchases or recommendations.
+
+| Product listing | Seller-described method | Lesson / limitation |
+|---|---|---|
+| [Gold Trend Breakout XAUUSD](https://www.mql5.com/en/market/product/221891), v1.10, published 27 Dec 2026 | Closed H1 channel breakout filtered by H4 EMA/slope/ADX, ATR protection, daily loss control, one position | Seller says default parameters were chosen on the same 2024–2026 backtest period; 1-minute OHLC and 144 trades reported. Not independent OOS or tick-level execution evidence. Use only as a conceptual comparator. |
+| [Gold Trend Machine EA](https://www.mql5.com/en/market/product/186195), v12.5 | Multi-timeframe trend/ADX, pullback and breakout, ATR protection and spread/news filters | Seller also advertises optional risk escalation/recovery and high-risk zone recovery despite no-martingale language. Reject these modes. A stop and filters do not prove risk-adjusted edge. |
+| [Gold Breakout Regime](https://www.mql5.com/en/market/product/194284), v1.0 | M15 breakout and regime-dependent trading | Listing explicitly describes fitting to 2023–2026 gold uptrend. Regime-specific overfitting and prolonged carry are concerns; do not assume a model can detect future regime change reliably. |
+| [Meta5 EA](https://www.mql5.com/en/market/product/194279), v1.25 | M30 breakout/retest with multi-timeframe context, fixed R target and breakeven | Seller says public live MQL5 signal is not yet attached and reported results are backtests. Treat advertised safety as unverified. |
+| [Gold Trailblazer](https://www.mql5.com/en/market/product/202206), v1.0 | H1 EMA filter, short-window M15 intrabar breakout, ATR trailing and time exit | Fixed-lot sizing claimed; unsuitable as GROG default because cash loss depends on stop distance, quantity and actual contract. Evaluate trailing/time exits as isolated hypotheses. |
+| [Gold Trend Breakout](https://www.mql5.com/en/market/product/208295) | Closed H1 breakout, wider ATR stop, trailing channel, one position, equity risk | Seller describes an optional minimum-size exception that can exceed target risk. GROG must reject if minimum quantity exceeds policy. |
+
+No proprietary algorithm copied; no product-level return, drawdown or live-account evidence independently verified. Features found across products reinforce testing simple trend/breakout, cost/session filters, stop/trailing/time exits and bounded risk separately. Do not add a filter solely because competitors advertise it. Products target broker-specific XAUUSD and do not establish PMEX compatibility. The release-study design in [08](08-validation.md) is intentionally stricter than accepting marketplace screenshots.
+
+### Framework decision rationale
+
+LEAN documents customizable fill/slippage/fee/buying-power and settlement models, explicitly warning that defaults assume liquid markets. NautilusTrader documents shared live/backtest components and independent startup/runtime reconciliation. Both offer engineering cross-checks, not proof that their default simulators match a PMEX contract. Keep the lightweight existing Python core plus thin domain-specific simulator as the first measured implementation; reconsider adoption if objective correctness, adapter capability or maintenance evaluation favors a framework. Current repository has no verified native PMEX execution adapter.
