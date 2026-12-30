@@ -22,6 +22,7 @@ Effective 2026-12-31. The following documents form the active engineering specif
 | [17 Operations](17-operations.md) | Runtime, configuration, recovery and audit |
 | [18 Research findings](18-research-findings.md) | Evidence synthesis and hypotheses |
 | [19 Module disposition](19-module-disposition.md) | Exact file inventory, KEEP/REFACTOR/REPLACE/REMOVE/NEW and stage acceptance gates |
+| [20 Implementation checkpoint](20-implementation-checkpoint.md) | Current progress, exact implementation scope, evidence and next verification gate |
 
 ## Historical material
 
