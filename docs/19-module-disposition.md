@@ -328,6 +328,8 @@ GUI launch and screenshot scripts only serve legacy visual workflows. Exclude fr
 
 ## New V2 capabilities and acceptance criteria
 
+[T0](23-technology.md) precedes B1. These capabilities specify behavior. Map each to framework, wrapper or custom implementation after measurement and preserve one order authority. The three additive B1.1 files (`src/grog/v2/__init__.py`, `src/grog/v2/domain.py`, `tests/v2/test_domain.py`) are tracked separately in [24](24-implementation-checkpoint.md) as an unaccepted prototype. They do not change the historical V1 inventory counts or predetermine the T0 result.
+
 Introduce a small, isolated V2 authority boundary within the existing Python package (provisional namespace `src/grog/v2/`). Reuse proven primitives from existing packages. Do not duplicate an equivalent implementation solely to match this illustrative layout. Final filenames and contracts follow actual source review; no empty modules or speculative dependencies. One event loop, one account and one instrument initially.
 
 | ID / milestone | Proposed component boundary | Required implementation and verification |
@@ -351,7 +353,7 @@ Add targeted `tests/v2/` suites alongside untouched baseline tests. Use fake bro
 ## Migration and retirement gates
 
 1. B0: exact checkout and locked V1 regression; document every failure/skip, actual RAM and swap; no source migration until known baseline.
-2. B1: establish domain/data boundaries; make legacy UI optional only after verifying package imports, lock and baseline tests. Do not remove UI code yet.
+2. T0 must decide the engine and single execution authority before B1. B1: establish domain/data boundaries; make legacy UI optional only after verifying package imports, lock and baseline tests. Do not remove UI code yet.
 3. B2: prove isolated simulator, account authority, risk, durable OMS and headless controls. No external order sends.
 4. B3: use frozen controls and S1 comparator; qualification may reject all strategies. Keep comparator evidence reproducible.
 5. After a replacement passes its gate, record the actual path-level diff, dependency references, data preservation and owner acceptance before physical retirement. Archive via Git; never erase historical evidence or manual records.

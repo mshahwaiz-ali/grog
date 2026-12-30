@@ -22,3 +22,5 @@ Limited sensitivity grid N in {12,20,36}, stop ATR multiplier in {1.5,2,2.5}; re
 ## Selection discipline
 
 Use identical instrument, data availability, capital, fees, margin, latency and risk for fair comparisons. Report long/short, turnover, session/regime breakdown, net expectancy, drawdown and uncertainty. Choose simplest robust candidate, including no-trade if none passes. Parameter instability, concentrated profits, costs or excessive exposure invalidate apparent edge. See [research findings](18-research-findings.md).
+
+For the first study use [G01](21-first-study.md). Only the fixed central S2 rule is eligible for confirmation. Other trials are diagnostic.

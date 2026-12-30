@@ -15,7 +15,7 @@ Date: 2026-12-31. Authority: owner request for complete research/audit/redesign 
 | V2-09 | Selected | Research -> simulation -> shadow -> verified demo -> independent release review. Live order path forbidden until separate lawful authorization and owner approval. |
 | V2-10 | Deferred | ML until baseline and sufficient OOS data; GUI improvements, cloud, multi-account/instrument and active-active deployment not initial scope. |
 | V2-11 | Rejected | Martingale, grid loss recovery, loss-driven risk escalation, unchecked averaging/pyramiding, unknown-data bypass, guaranteed profitability, unlicensed execution or restriction evasion. |
-| V2-12 | Evaluated | Lean/Nautilus as architectural references and optional independent validation; not mandatory runtime due to integration/reuse tradeoff. Reassess after measured prototype. |
+| V2-12 | Candidate | NautilusTrader first for the [T0 comparison](23-technology.md). LEAN remains conditional. Adopt only after measured results, with custom code limited to proven gaps. |
 | V2-13 | Selected | Docs-only atomic reset, retain all existing code, fixtures, tests and history; historic docs pinned to baseline. Do not remove no-trade safeguards from legacy runtime. |
 
 Open decisions/evidence: current venue and account-specific legal eligibility, PMEX broker and automated demo interface, exact instrument metadata/history/fees/margin/quote coverage and rights, protective order behavior, permissible size and liquidity, actual data quality, supported environment/dependencies, validation results and independent reviewer, later funded policy. Record owner-approved changes with date, rationale, affected docs, evidence and requalification implications.
@@ -29,3 +29,11 @@ Selected, 2026-12-31: no external automated order until applicable current Excha
 ### V2-15 — archive and module disposition
 
 Selected, 2026-12-31, owner-approved documentation cleanup: isolate the complete V1 documentation snapshot under [archive](archive/README.md); active root documentation contains only V2 contracts. Retain original Git history and exact V1 document blobs. [19](19-module-disposition.md) classifies every existing non-documentation path and new V2 capability. Legacy UI is not part of V2's target runtime; its physical removal and replacement of legacy authority paths require verified acceptance and explicit owner approval. Source, tests, dependencies and configuration remain byte-identical during D0. Venue/strategy/real-money gates unchanged.
+
+## 2026-12-31 · Research and implementation handoff
+
+Retain the existing repository and isolate the V2 path. [20](20-market-decision.md) records the market evidence and unknowns. [21](21-first-study.md) proposes a single primary candidate to reduce selection bias. Its stricter thresholds are research design choices pending freeze. [22](22-chat-build.md) divides the existing gates into chats. No changes to risk authority or broker access.
+
+### V2-16 — T0 reconciliation and single execution authority
+
+T0 is mandatory before accepting B1 or adopting new framework/dependency choices. Preserve the previously published additive B1.1 prototype (d25f3f1) as a candidate, not a completed milestone or a constraint on engine selection. Keep the V1 lock unchanged; CPython 3.13 and NautilusTrader are trial candidates. Initially use SQLite rollback journal and synchronous FULL; WAL requires the measured and safety evidence in 23. Adopt only one execution authority, with an independent test-only accounting oracle and no direct broker bypass. G01 remains a draft preregistration protocol. Evidence and current status are in [24](24-implementation-checkpoint.md).

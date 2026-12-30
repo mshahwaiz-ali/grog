@@ -45,3 +45,5 @@ The earlier source register is preserved at https://github.com/mshahwaiz-ali/gro
 - Data access candidates: see [03](03-market-data.md). Named commercial product sources: see [13](13-competitor-research.md).
 
 Evidence limitation: PDF-indexed text was retrieved for PMEX rulebook/contract/notice and SBP advisory; direct PDF retrieval and screenshot inspection were unavailable in the research environment. Confirm original current documents directly with the issuer before release. No authenticated platform, datasets, product binaries or broker statements were obtained.
+
+See [the follow-up market check](20-market-decision.md) for direct seller, regulator, exchange and engineering links. Public descriptions establish neither performance nor permission.

@@ -6,12 +6,14 @@ Source inspection is not a passing test. Synthetic tests demonstrate invariant b
 
 ## Testing ladder
 
-1. Baseline: restore exact Git checkout; run locked dependency setup, existing pytest suite and Ruff checks in disposable local state. Record skips/failures; preserve V1 behavior and no-trading safety. No baseline execution claimed at reset.
+1. Baseline: verify exact Git checkout without discarding local work; run locked dependency setup, existing pytest suite and Ruff checks in disposable local state. Record skips/failures; preserve V1 behavior and no-trading safety. No baseline execution claimed at reset.
 2. Unit/property: causal prefix invariance, timestamps/DST, numeric ticks/steps, invalid/stale data, sizing and margin, accounting, reservation, stop/target ordering, expiry, P&L/FX/fee conservation, event IDs and state transitions. Differential check core calculations against independent analytical/reference cases.
 3. Deterministic simulator: chronological shared event path, account cash/equity/margin and reservations, quotes as available; order arrival latency after decision; adverse spread/slippage, partials/rejects/cancel races, stop gaps, liquidity, sessions/rolls, commissions/taxes/funding if applicable. Bar-only ambiguity remains indeterminate or pessimistic with explicit sensitivity, not best-case path. Compare repeat runs by hashes; fault-inject crash before/after send/ack/commit, duplicated/missing/out-of-order events, disconnect, account changes, stale data, disk full and restart.
 4. Historical strategy study: acquire legally usable, versioned data. Prefer 3–5+ years spanning multiple volatility/trend/liquidity regimes where available; actual venue quote/contract/cost evidence required for qualification. Global reference/EOD data can reject ideas or explore, cannot qualify an executable intraday strategy by itself.
 5. Shadow: verified current feed, no broker orders; capture quote, decision, hypothetical latency/cost and data/account conditions; detect divergence and operational faults.
 6. Demo: verified dedicated demo account and adapter; begin with controlled minimal-size lifecycle tests within limits, then autonomous sessions. Reconcile every order/deal/fee/position against independent statement; measure actual latency, spread, fills, slippage, rejects, partials and recovery. No real orders.
+
+Use [G01](21-first-study.md) for the proposed first study. Its additional requirements apply only to that study once frozen.
 
 ## Statistical design
 

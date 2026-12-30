@@ -4,7 +4,7 @@ Effective 2026-12-31. The owner explicitly superseded previous manual-signal-onl
 
 ## Authority and boundaries
 
-- Work from current GitHub main, inspect the tree and relevant behavior before changes; use explicit baseline SHA and maintain Git history. The reset is documentation-only; do not start implementation until the owner continues to the next milestone.
+- Work from current GitHub main, inspect the tree and relevant behavior before changes; use explicit baseline SHA and maintain Git history. Follow the current gate in [docs/24-implementation-checkpoint.md](docs/24-implementation-checkpoint.md). T0 is mandatory before further B1 implementation; obtain scoped owner authorization before starting the isolated comparison. The previously published B1.1 prototype is retained but is not accepted architecture.
 - No real-money account connections, deposits, credentials or orders without independently verified lawful venue/account eligibility, successful qualification and separate explicit owner approval. Demo mode may be built and tested only within the approved isolated demo boundary; explicitly arm a verified demo account before sending any orders.
 - Never bypass Pakistan restrictions, broker terms, KYC, account mode or risk limits. No assumption that a foreign broker accepting registration is lawful. No account credentials in Git, chat output, fixtures or logs.
 - No work on erp.omchouse.com, other production systems or unrelated repositories. Local Ubuntu and approved isolated demo environments only. Never use destructive commands on production. Mark terminal inspection commands with a green label and state-changing commands with a warning label outside copyable blocks.
@@ -25,7 +25,7 @@ Effective 2026-12-31. The owner explicitly superseded previous manual-signal-onl
 
 ## Read in order
 
-Product vision, architecture, roadmap and decisions; then the audit and research findings; then domain-specific data, strategy, risk, execution, validation and operations documents. Resolve inconsistent requirements in canonical docs first. Do not treat older V1 docstrings or historical archives as V2 requirements.
+Current checkpoint, product vision, architecture, roadmap, technology comparison and decisions; then the audit and research findings; then domain-specific data, strategy, risk, execution, validation and operations documents. Resolve inconsistent requirements in canonical docs first. Do not treat older V1 docstrings or historical archives as V2 requirements.
 
 ## Explicit exchange authorization gate
 
