@@ -2,6 +2,12 @@
 
 Effective 2026-12-31. The following documents form the active engineering specification. They describe target behavior, not a released V2. All implementation and acceptance remain gated by the roadmap. The owner-approved autonomous objective supersedes older product restrictions, but no real-money authorization is granted.
 
+## Start here
+
+Read [23 Technology decision](23-technology.md) before choosing dependencies. The sequence is B0 → T0 → B1. V0 can run alongside offline work.
+
+Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for the next prompt. These supplement the specialized contracts below.
+
 | Document | Canonical responsibility |
 |---|---|
 | [01 Product vision](01-product-vision.md) | Requirements, non-goals, release conditions |

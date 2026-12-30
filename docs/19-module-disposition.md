@@ -328,6 +328,8 @@ GUI launch and screenshot scripts only serve legacy visual workflows. Exclude fr
 
 ## New V2 capabilities and acceptance criteria
 
+[T0](23-technology.md) precedes B1. These capabilities specify behavior. Map each to framework, wrapper or custom implementation after measurement and preserve one order authority.
+
 Introduce a small, isolated V2 authority boundary within the existing Python package (provisional namespace `src/grog/v2/`). Reuse proven primitives from existing packages. Do not duplicate an equivalent implementation solely to match this illustrative layout. Final filenames and contracts follow actual source review; no empty modules or speculative dependencies. One event loop, one account and one instrument initially.
 
 | ID / milestone | Proposed component boundary | Required implementation and verification |

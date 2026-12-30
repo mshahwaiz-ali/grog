@@ -22,9 +22,9 @@ ExecutionPort target: connect/preflight identity and capabilities, submit immuta
 
 ## Technologies
 
-Selected: retain existing Python >=3.11 baseline and uv lock workflow; verify supported interpreter/package compatibility during baseline milestone. Standard dataclasses/protocols/Decimal or integer ticks, asyncio or bounded worker I/O only where needed, pytest/Ruff. NumPy + Polars/Parquet for offline arrays/columnar analysis; SQLite runtime transaction ledger; systemd user service after approved demo deployment. Pin dependency versions after actual installation and tests. No pandas/Polars duplication by default, no heavy ORM, message broker, distributed database, GPU or cloud. SciPy/scikit-learn optional later research only. Free framework does not imply free licensed data or trading.
+Preserve Python 3.11 for B0. Trial standard CPython 3.13 in a separate uv environment at [T0](23-technology.md). Standard dataclasses/protocols/Decimal or integer ticks, asyncio or bounded worker I/O only where needed, pytest/Ruff. NumPy + Polars/Parquet for offline arrays/columnar analysis; SQLite runtime transaction ledger; systemd user service after approved demo deployment. Pin dependency versions after actual installation and tests. No pandas/Polars duplication by default, no heavy ORM, message broker, distributed database, GPU or cloud. SciPy/scikit-learn optional later research only. Free framework does not imply free licensed data or trading.
 
-NautilusTrader and LEAN provide valuable event-driven/reality-modeling references and possible independent comparisons, but no verified PMEX adapter here. Reuse V1 and build a thin domain-specific simulator/OMS first. Reconsider adoption if measured prototype reliability/maintenance is worse than qualified framework integration; do not claim custom execution is inherently safer. MQL5 is conditional bridge only, not chosen alpha language. Native broker API preferred if officially supported and lawful.
+Evaluate NautilusTrader first under T0. LEAN remains an alternative if venue support changes. Build custom order and simulation components only for demonstrated gaps. Neither framework has a verified PMEX route here. MQL5 is conditional bridge only, not chosen alpha language. Native broker API preferred if officially supported and lawful.
 
 ## Migration
 

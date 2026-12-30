@@ -3,6 +3,8 @@
 Status: **design and research reset, 2026-12-31. No V2 trading implementation exists yet.**
 GROG's purpose is to research, qualify and operate an autonomous gold trading engine that can enter, manage and exit positions without per-trade human intervention, within explicit risk and venue constraints. Profitability is an empirical question; no strategy is guaranteed to profit or avoid losses.
 
+Start with the [owner decision](docs/20-market-decision.md), [first study](docs/21-first-study.md) and [one-chat build cards](docs/22-chat-build.md). The next step is B0.
+
 ## Current reality
 
 The unchanged V1 code at the reset baseline [060fc328](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873) remains a manual/research workstation. It contains causal market data and analysis, a deterministic signal replay, a local journal, and a read-only MT5 reference-data integration. It does not place or manage broker orders. Existing launch commands, configuration restrictions and safety tests still describe that legacy implementation, not a V2 release.

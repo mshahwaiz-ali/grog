@@ -5,8 +5,9 @@ Current phase: documentation reset only, based on V1 SHA 060fc328b7dfe431a768a94
 | Stage | Work | Required evidence before progression |
 |---|---|---|
 | D0 | Audit, research, documentation reset | Coherent canonical docs, preserved Git/source history, explicit unknowns |
-| B0 | Restore local repository and baseline | Verify exact main/tree, locked environment, existing pytest/Ruff results, characterize failures and resource usage, disposable data |
+| B0 | Verify existing checkout and baseline | Verify exact main/tree, locked environment, existing pytest/Ruff results, characterize failures and resource usage, disposable data |
 | V0 | Venue and data qualification discovery, parallel to offline work | Current SECP/SBP rules, PMEX contract and broker list, written Exchange machine-trading approval or written demo-specific applicability confirmation, broker/API/protection/fees/permission evidence, data sample and rights; no funded account |
+| T0 | [Offline framework comparison](23-technology.md) after B0 | Pin an isolated candidate, verify accounting and restart fixtures, measure resource limits and record the single execution authority before B1 |
 | B1 | Domain/events, data storage and clock | Versioned instruments, streaming data, causality/quality, deterministic replay, tests and measured resource bounds |
 | B2 | Account ledger, risk, OMS and simulator | Exact accounting/quantity/margin, persistent halt, protection, order lifecycle, fault/recovery tests and independent calculation comparisons; no external orders |
 | B3 | Strategy research | Frozen controls/S2/S1, experiment registry, qualified historical costs and walk-forward; reject nonrobust candidates |
@@ -19,9 +20,9 @@ Venue/API/data blockers do not prevent isolated B0–B2 development or explorato
 
 At each milestone: inspect current source, define tests and scope; implement minimal changes; record source/commit, test counts/skips, environment, assumptions, unresolved issues and next gate. Keep Git changes scoped; no invented pass counts. Do not migrate production or use unrelated credentials. Local verification commands should be labeled read-only or state-changing and target local checkout only.
 
-B0 next action: the owner has cloned GitHub main and verified the previous reset commit with a clean working tree. Synchronize the final documentation cleanup, confirm exact HEAD and verify unchanged V1 baseline using its existing locked dependency/test workflow. Resolve any actual installation or regression issue before new source changes. No need to reinstall MT5 or fund a broker just to establish baseline.
+B0 next action — use the [first chat prompt](22-chat-build.md). Verify the current checkout in place and preserve unpublished docs. No fresh clone, MT5 installation or broker funding is needed for the baseline.
 
-D0 research closure records the official PMEX machine-trading gate, named commercial product comparisons, market-data candidates and exact source references. Remaining account/venue-specific questions require written external evidence; offline B0–B2 can proceed without them. No tests, actual broker connection, data acquisition, account opening or trade execution are claimed by D0. Scope of static audit: repository-wide inventory and focused review, not formal line-by-line certification; characterize and review modules before changing them.
+The initial D0 review records the official PMEX machine-trading gate, named commercial product comparisons, market-data candidates and exact source references. Remaining account/venue-specific questions require written external evidence; offline B0–B2 can proceed without them. No tests, actual broker connection, data acquisition, account opening or trade execution are claimed by D0. Scope of static audit: repository-wide inventory and focused review, not formal line-by-line certification; characterize and review modules before changing them.
 
 ## D0 documentation cleanup and B0 handoff
 
