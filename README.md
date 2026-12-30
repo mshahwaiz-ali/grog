@@ -22,11 +22,11 @@ The new direction supersedes the V1 manual-only, S1-only, scalping and mandatory
 ## Documentation
 
 Read [canonical index](docs/00-index.md), [product requirements](docs/01-product-vision.md), [architecture](docs/09-architecture.md), [roadmap](docs/10-roadmap.md) and [decisions](docs/11-decisions.md) first.
-The [repository audit](docs/15-repository-audit.md), [research findings](docs/18-research-findings.md), [competitor analysis](docs/13-competitor-research.md) and [references](docs/12-references.md) explain the evidence and limits. The detailed market-data, strategy, risk, execution, validation and operations contracts are linked in the index.
+The [repository audit](docs/15-repository-audit.md), [research findings](docs/18-research-findings.md), [competitor analysis](docs/13-competitor-research.md) and [references](docs/12-references.md) explain the evidence and limits. The detailed market-data, strategy, risk, execution, validation and operations contracts are linked in the index. The [module disposition and acceptance map](docs/19-module-disposition.md) classifies every existing non-documentation file and the required new V2 capabilities. All old V1 specifications are isolated in the [historical archive](docs/archive/README.md); they are not implementation requirements.
 
 ## Development
 
-GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use a separate local checkout and disposable state, never production systems. At the next engineering milestone, clone this repository, verify the exact commit, inspect the locked environment, and run the unchanged baseline regression before altering source. Existing V1 dependency files are intentionally preserved during this documentation reset; no V2 CLI or execution functionality should be inferred from these specifications.
+GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use a separate local checkout and disposable state, never production systems. The owner restored the checkout and verified the prior documentation commit; synchronize to the final cleanup commit, verify the exact HEAD, inspect the locked environment, and run the unchanged baseline regression before altering source. Existing V1 dependency files are intentionally preserved during this documentation reset; no V2 CLI or execution functionality should be inferred from these specifications.
 
 See [roadmap](docs/10-roadmap.md) for gates and [AGENTS.md](AGENTS.md) for engineering rules. No real-account access, credentials, funding, orders or production changes are authorized by this design.
 

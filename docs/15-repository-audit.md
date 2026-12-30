@@ -29,7 +29,7 @@ Recent main history is dominated by November desktop/Trade Finder decisions and 
 
 No order lifecycle or broker-authoritative account state, no risk reservation or real portfolio ledger, no validated actual instrument contract/costs/margin, zero-delay isolated signal outcomes, no licensed real-data corpus or independently validated strategy, unfinished native MT5 qualification, UI-heavy runtime and no confirmed automated lawful execution venue. No evidence of alpha or deployed autonomous operation.
 
-B0 must restore checkout, verify HEAD/lock, run exact existing baseline tests (including optional desktop path if dependency supported), report actual failures/skips and characterization evidence. Full line-by-line review of modules is required before they are touched in implementation; static inventory does not certify all branches. Audit evidence links: [baseline source](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873), [history](https://github.com/mshahwaiz-ali/grog/commits/060fc328b7dfe431a768a94e079eb3316b4d9873), [historical R0 audit](14-r0-acceptance-audit.md).
+B0 must restore checkout, verify HEAD/lock, run exact existing baseline tests (including optional desktop path if dependency supported), report actual failures/skips and characterization evidence. Full line-by-line review of modules is required before they are touched in implementation; static inventory does not certify all branches. Audit evidence links: [baseline source](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873), [history](https://github.com/mshahwaiz-ali/grog/commits/060fc328b7dfe431a768a94e079eb3316b4d9873), [historical R0 audit](archive/v1/docs/14-r0-acceptance-audit.md).
 
 ## Additional focused source findings (2026-12-31)
 
@@ -43,3 +43,5 @@ B0 must restore checkout, verify HEAD/lock, run exact existing baseline tests (i
 - [s1_pullback.py lines 334–365](https://github.com/mshahwaiz-ali/grog/blob/060fc328b7dfe431a768a94e079eb3316b4d9873/src/grog/strategies/s1_pullback.py#L334-L365): H1 bias and completed-bar M5 breakout plus gap checks support a controlled comparator. No empirical evidence that this filter stack improves profitability.
 
 These are static observations and reuse requirements, not reproduced bugs or test passes. No source was modified. Before each implementation milestone, inspect full touched functions, dependencies and tests; run characterization and adversarial fixtures.
+
+The [module disposition map](19-module-disposition.md) now supplies exact path coverage and acceptance gates. This is a static migration plan; baseline execution and characterization remain pending. Historical V1 requirements are isolated under [archive](archive/README.md). Owner has restored the local checkout and verified the preceding documentation commit; current runtime regression is still unrun.

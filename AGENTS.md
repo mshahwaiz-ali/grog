@@ -21,7 +21,7 @@ Effective 2026-12-31. The owner explicitly superseded previous manual-signal-onl
 7. Keep data lineage, experiment registry, code/config/data hashes, holdout isolation and reproducible evidence. Never promote a model or relax a gate after seeing the holdout without a new preregistered study and new independent holdout.
 8. No grid/martingale, increasing position size to recover losses, uncontrolled averaging or self-modifying live strategies. No claims of guaranteed returns. Stop losses do not guarantee maximum loss.
 9. Prefer a small Linux-native service, one account/instrument initially. No web UI, cloud, distributed infrastructure or AI agent unless a future measured requirement justifies it. ML research is offline only until independently qualified; no LLM-driven order authority.
-10. Preserve historical docs via pinned baseline links. Current specs describe intended V2 behavior unless explicitly marked observed. No invented APIs or broker eligibility. Consult official contracts and actual demo evidence.
+10. Preserve historical docs in the V1 archive and via pinned baseline links. Current specs describe intended V2 behavior unless explicitly marked observed. No invented APIs or broker eligibility. Consult official contracts and actual demo evidence.
 
 ## Read in order
 
@@ -30,3 +30,7 @@ Product vision, architecture, roadmap and decisions; then the audit and research
 ## Explicit exchange authorization gate
 
 PMEX Rule Book 5.15(f) prohibits machine trading without prior Exchange approval. No automated PMEX orders, including demo orders, until applicable demo/account-specific permission has been confirmed in writing by the Exchange and broker. Do not infer approval from a demo login, enabled terminal setting, platform marketing or an API that accepts requests. Use local simulated execution while permission is unresolved. Do not contact brokers, create accounts or request secrets without owner instruction. See [venue gate](docs/16-execution-and-venues.md).
+
+## Module disposition and archival boundary
+
+Before touching a module, read [docs/19-module-disposition.md](docs/19-module-disposition.md) and its acceptance group. KEEP/REFACTOR/REPLACE/REMOVE/NEW are migration decisions, not implemented states. REMOVE means excluded from target V2 runtime; no physical deletion until replacement/retirement acceptance and explicit owner approval. Keep all existing source/tests/dependencies/config unchanged through D0/B0. Only the root AGENTS.md and canonical V2 index govern new development. Files under docs/archive/ are historical, read-only evidence; old instructions and CLI/strategy restrictions there are not V2 authority.

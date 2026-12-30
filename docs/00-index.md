@@ -21,10 +21,11 @@ Effective 2026-12-31. The following documents form the active engineering specif
 | [16 Execution and venues](16-execution-and-venues.md) | Venue qualification, order lifecycle and reconciliation |
 | [17 Operations](17-operations.md) | Runtime, configuration, recovery and audit |
 | [18 Research findings](18-research-findings.md) | Evidence synthesis and hypotheses |
+| [19 Module disposition](19-module-disposition.md) | Exact file inventory, KEEP/REFACTOR/REPLACE/REMOVE/NEW and stage acceptance gates |
 
 ## Historical material
 
-[14 R0 audit](14-r0-acceptance-audit.md), [desktop redesign](desktop-visual-redesign.md), [trade-first redesign](trade-first-redesign.md) and [October archive](archive/2026-10-30/README.md) are historical and not V2 requirements. All original file contents and exact numbered references remain available at [V1 reset baseline](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873/docs). Existing source docstrings referencing old section numbers should be read against that pinned baseline until migrated in a tested implementation milestone.
+All V1 documents are now isolated under the [historical archive](archive/README.md), with their original relative document structure and exact original blobs. The active directory contains only V2 canonical documents; numbering intentionally skips 14, the retired V1 R0 audit, to preserve existing V2 links. Old source docstrings referencing numbered V1 sections refer to the archive or [pinned V1 baseline](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873/docs), not the new V2 numbered sections. Historical requirements are not active instructions.
 
 ## Conflict policy
 

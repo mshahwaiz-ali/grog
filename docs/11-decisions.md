@@ -25,3 +25,7 @@ Prior decisions remain historical at [V1 baseline](https://github.com/mshahwaiz-
 ### V2-14 — external machine-trading permission (hard gate)
 
 Selected, 2026-12-31: no external automated order until applicable current Exchange rules and written account/environment-specific automation permission are verified, including the demo path. PMEX 5.15(f) is concrete evidence, not a conclusion that automated trading is categorically impossible. MT5 technical support is separate from permission. PMEX's non-leveraged Sahulat account is an account type to investigate, not chosen; official pages disagree on the cap (PKR 1m vs 3m) and actual eligibility, product and machine-trading permission must be confirmed. See [16](16-execution-and-venues.md).
+
+### V2-15 — archive and module disposition
+
+Selected, 2026-12-31, owner-approved documentation cleanup: isolate the complete V1 documentation snapshot under [archive](archive/README.md); active root documentation contains only V2 contracts. Retain original Git history and exact V1 document blobs. [19](19-module-disposition.md) classifies every existing non-documentation path and new V2 capability. Legacy UI is not part of V2's target runtime; its physical removal and replacement of legacy authority paths require verified acceptance and explicit owner approval. Source, tests, dependencies and configuration remain byte-identical during D0. Venue/strategy/real-money gates unchanged.
