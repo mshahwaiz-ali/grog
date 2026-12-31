@@ -191,28 +191,153 @@ def archive_cycle(life: Lifecycle, proof: Proof, *, expected_tip: str) -> Histor
     gate = life.gate
     with gate._transaction() as db:
         history = _load(db, gate, expected_tip)
-        cycle = life._closed_cycle(db, proof)
-        body = _body(db, cycle)
-        prior = db.execute(
-            "SELECT body FROM cycle_archive WHERE token=?", (life.token,)
-        ).fetchone() if history.cycles else None
-        if prior is not None:
-            _require(prior == (body,), "archived cycle changed")
-            return history
-        size = db.execute(
-            "SELECT coalesce(sum(length(body)),0) FROM cycle_archive"
-        ).fetchone()[0] if history.cycles else 0
-        _require(size + len(body) <= MAX_ARCHIVE_BYTES, "archive storage bound")
-        seq = len(history.cycles) + 1
-        chain = _chain(history.tip, seq, life.token, body)
-        after = _extend(gate, history, seq, life.token, body, chain)
-        if not history.cycles:
-            db.execute("CREATE TABLE IF NOT EXISTS cycle_archive("
-                       "seq INTEGER PRIMARY KEY,token TEXT UNIQUE,body TEXT NOT NULL,chain TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS cycle_head("
-                       "id INTEGER PRIMARY KEY CHECK(id=1),policy,tip)")
-            db.execute("INSERT OR IGNORE INTO cycle_head VALUES(1,?,?)",
-                       (gate.policy.key, history.tip))
-        db.execute("INSERT INTO cycle_archive VALUES(?,?,?,?)", (seq, life.token, body, chain))
-        db.execute("UPDATE cycle_head SET tip=? WHERE id=1", (chain,))
-        return after
+        return _archive(db, life, proof, history)
+
+
+def _archive(db, life, proof, history):
+    gate = life.gate
+    cycle = life._closed_cycle(db, proof)
+    body = _body(db, cycle)
+    prior = db.execute(
+        "SELECT body FROM cycle_archive WHERE token=?", (life.token,)
+    ).fetchone() if history.cycles else None
+    if prior is not None:
+        _require(prior == (body,), "archived cycle changed")
+        return history
+    size = db.execute(
+        "SELECT coalesce(sum(length(body)),0) FROM cycle_archive"
+    ).fetchone()[0] if history.cycles else 0
+    _require(size + len(body) <= MAX_ARCHIVE_BYTES, "archive storage bound")
+    seq = len(history.cycles) + 1
+    chain = _chain(history.tip, seq, life.token, body)
+    after = _extend(gate, history, seq, life.token, body, chain)
+    if not history.cycles:
+        db.execute("CREATE TABLE IF NOT EXISTS cycle_archive("
+                   "seq INTEGER PRIMARY KEY,token TEXT UNIQUE,body TEXT NOT NULL,chain TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS cycle_head("
+                   "id INTEGER PRIMARY KEY CHECK(id=1),policy,tip)")
+        db.execute("INSERT OR IGNORE INTO cycle_head VALUES(1,?,?)",
+                   (gate.policy.key, history.tip))
+    db.execute("INSERT INTO cycle_archive VALUES(?,?,?,?)", (seq, life.token, body, chain))
+    db.execute("UPDATE cycle_head SET tip=? WHERE id=1", (chain,))
+    return after
+
+
+def _exists(db, name):
+    return db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
+
+
+def _binding_evidence(tip, manifest, quote_row, seen_row):
+    return _digest(["rotation-evidence-v1", tip, manifest, quote_row, seen_row])
+
+
+def _check_binding(db, token, tip, snapshot, created):
+    row = db.execute(
+        "SELECT prior_tip,manifest,quote_body,seen_body FROM cycle_bindings WHERE token=?",
+        (token,),
+    ).fetchone()
+    _require(row is not None, "missing cycle binding")
+    prior, manifest, qbody, sbody = row
+    try:
+        qrow, srow = json.loads(qbody), json.loads(sbody)
+        _require(
+            type(qrow) is list and len(qrow) == 4 and type(srow) is list and len(srow) == 4
+            and canonical_json(qrow) == qbody and canonical_json(srow) == sbody,
+            "invalid cycle binding bytes",
+        )
+        for pin in (prior, manifest, qrow[1], qrow[3], srow[0], srow[1]):
+            _require(type(pin) is str and len(pin) == 64 and not set(pin) - set("0123456789abcdef"),
+                     "invalid cycle binding digest")
+        _uint("rotation arrival", qrow[0], 1)
+        _uint("rotation receipt", qrow[2])
+        _uint("rotation source sequence", srow[2])
+        _uint("rotation source time", srow[3])
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("invalid cycle binding") from exc
+    _require(
+        prior == tip and qrow[2] == created and srow[3] == snapshot.quote_observed
+        and snapshot.evidence == _binding_evidence(tip, manifest, qrow, srow),
+        "rotation evidence mismatch",
+    )
+    _require(
+        db.execute("SELECT seq,digest,at,source FROM quotes WHERE seq=?", (qrow[0],)).fetchone()
+        == tuple(qrow)
+        and db.execute("SELECT id,payload,number,stamp FROM seen WHERE id=?", (srow[0],)).fetchone()
+        == tuple(srow),
+        "rotation quote history mismatch",
+    )
+
+
+def _active_prefix(db, gate, token):
+    """Verify retired history and the active token's binding before replay/send.
+
+    A legacy single-cycle store keeps its original accounting path. The external
+    archive pin is supplied at rotation; ongoing checks use the durable binding.
+    """
+    if not _exists(db, "cycle_bindings"):
+        _require(
+            not db.execute("SELECT 1 FROM attempts WHERE token<>?", (token,)).fetchone()
+            and (not _exists(db, "cycle_archive") or not db.execute(
+                "SELECT 1 FROM cycle_archive WHERE token<>?", (token,)
+            ).fetchone()),
+            "missing cycle binding",
+        )
+        return None
+    head = db.execute("SELECT tip FROM cycle_head WHERE id=1").fetchone() if _exists(
+        db, "cycle_head"
+    ) else None
+    _require(head is not None, "missing rotation archive")
+    history = _load(db, gate, head[0])
+    cycles = history.cycles
+    if cycles and cycles[-1].closed.proof.token == token:
+        # The active cycle can already have a historical checkpoint. Do not
+        # count its facts twice or treat that checkpoint as current exposure.
+        cycles = cycles[:-1]
+    _require(cycles and all(c.closed.proof.token != token for c in cycles), "rotation prefix")
+    prefix = History(
+        cycles[-1].chain, cycles, tuple(f for c in cycles for f in c.closed.facts),
+        Fraction(cycles[-1].closed.proof.cash),
+    )
+    rows = db.execute("SELECT token,request,snapshot,created FROM intents").fetchall()
+    _require(len(rows) == 1 and rows[0][0] == token, "rotation active intent")
+    _, request, body, created = rows[0]
+    _require(
+        token == _digest([gate.policy.key, request, body, created])
+        and db.execute("SELECT token FROM outbox").fetchall() == [(token,)],
+        "rotation active token",
+    )
+    snapshot = Snapshot(**json.loads(body))
+    attempts = dict(db.execute("SELECT token,at FROM attempts"))
+    active_attempt = attempts.pop(token, None)
+    _require(
+        attempts == {c.closed.proof.token: c.closed.attempted_at for c in cycles}
+        and (active_attempt is None or active_attempt == created),
+        "rotation attempt history",
+    )
+    tokens = {c.closed.proof.token for c in cycles[1:]} | {token}
+    _require({r[0] for r in db.execute("SELECT token FROM cycle_bindings")} == tokens,
+             "rotation binding history")
+    for previous, cycle in zip(cycles, cycles[1:], strict=False):
+        _check_binding(db, cycle.closed.proof.token, previous.chain, cycle.closed.snapshot,
+                       cycle.created_at)
+    _check_binding(db, token, prefix.tip, snapshot, created)
+    return prefix
+
+
+def _retired_report(db, gate, event):
+    """Classify reports for an already rotated token without changing active exposure."""
+    active = db.execute("SELECT token FROM outbox").fetchone()
+    if not active or active[0] == event.token or not _exists(db, "cycle_bindings"):
+        return None
+    prefix = _active_prefix(db, gate, active[0])
+    for cycle in prefix.cycles:
+        if cycle.closed.proof.token != event.token:
+            continue
+        if (event.seq, event.body()) in cycle.reports:
+            return "retired duplicate report"
+        db.execute("UPDATE control SET halted=1")
+        gate._audit(db, canonical_json(["retired report conflict", event.body()]), event.at)
+        return "retired report conflict"
+    return None

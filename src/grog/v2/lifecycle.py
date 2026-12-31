@@ -259,9 +259,15 @@ class Lifecycle:
         return ctx
 
     def _rebuild(self, db, ctx):
+        from grog.v2.cycle_history import _active_prefix
+
+        prefix = _active_prefix(db, self.gate, self.token)
         latched, incident = db.execute("SELECT latched,incident FROM uncertainty").fetchone()
         rows = db.execute("SELECT seq,body FROM reports ORDER BY seq")
-        return self._replay(ctx, rows, bool(latched or incident))
+        return self._replay(
+            ctx, rows, bool(latched or incident),
+            prior_facts=prefix.facts if prefix is not None else None,
+        )
 
     def _replay(self, ctx, rows, unknown, *, prior_facts=None):
         """Shared ordered report reconstruction; cumulative accounting is opt-in."""
@@ -311,6 +317,10 @@ class Lifecycle:
             _require(v.cash == opening, "cumulative opening cash")
             _require(
                 not ({f.identity for f in prior_facts} & facts.keys()), "cross-cycle deal identity"
+            )
+            _require(
+                all(f.kind is not Kind.REVISE_FEE or f.link in facts for f in facts.values()),
+                "cross-cycle correction",
             )
             combined = project(book, (*prior_facts, *facts.values()))
             if combined:
@@ -400,20 +410,27 @@ class Lifecycle:
 
     def apply(self, event: Report):
         """Record an observed synthetic report, including out-of-order delivery."""
-        _require(type(event) is Report and event.token == self.token, "foreign report")
+        from grog.v2.cycle_history import _retired_report
+
+        _require(type(event) is Report, "foreign report")
         failure = None
         with self.gate._transaction() as db:
-            ctx = self._open(db)
-            db.execute("SAVEPOINT delivery")
-            try:
-                result = self._insert(db, ctx, event)
-            except ValueError as exc:
-                db.execute("ROLLBACK TO delivery")
-                db.execute("UPDATE uncertainty SET latched=1,incident=1")
-                self.gate._audit(db, canonical_json([str(exc), event.body()]), event.at)
-                self._save(db, ctx)
-                failure = exc
-            db.execute("RELEASE delivery")
+            retired = _retired_report(db, self.gate, event)
+            if retired is not None:
+                failure = ValueError(retired)
+            else:
+                _require(event.token == self.token, "foreign report")
+                ctx = self._open(db)
+                db.execute("SAVEPOINT delivery")
+                try:
+                    result = self._insert(db, ctx, event)
+                except ValueError as exc:
+                    db.execute("ROLLBACK TO delivery")
+                    db.execute("UPDATE uncertainty SET latched=1,incident=1")
+                    self.gate._audit(db, canonical_json([str(exc), event.body()]), event.at)
+                    self._save(db, ctx)
+                    failure = exc
+                db.execute("RELEASE delivery")
         if failure:
             raise failure
         return result

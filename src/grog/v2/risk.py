@@ -313,7 +313,7 @@ class Gate:
             self._audit(db, reason, now)
 
     @contextmanager
-    def _checked(self, now, s):
+    def _checked(self, now, s, *, advance_after=False):
         _uint("clock", now)
         failure = None
         with self._transaction() as db:
@@ -325,8 +325,11 @@ class Gate:
                 _require(type(s) is Snapshot, "snapshot")
                 _uint("peak", s.peak, 1)
                 _require(s.peak >= peak, "peak regression")
-                db.execute("UPDATE control SET clock=?,peak=?", (now, s.peak))
+                if not advance_after:
+                    db.execute("UPDATE control SET clock=?,peak=?", (now, s.peak))
                 yield db
+                if advance_after:
+                    db.execute("UPDATE control SET clock=?,peak=?", (now, s.peak))
                 db.execute("RELEASE decision")
             except ValueError as exc:
                 db.execute("ROLLBACK TO decision")
@@ -353,24 +356,38 @@ class Gate:
 
     def reserve(self, o: Request, s: Snapshot, now: int) -> str:
         with self._checked(now, s) as db:
-            existing = db.execute("SELECT snapshot FROM intents").fetchone()
-            if existing:
-                _require(existing == (canonical_json(asdict(s)),), "state_changed")
-                raise ValueError("outstanding_reservation")
-            budget = assess(self.policy, o, s, now)
-            request = canonical_json(asdict(o))
-            snapshot = canonical_json(asdict(s))
-            token = _digest([self.policy.key, request, snapshot, now])
-            db.execute("INSERT INTO intents VALUES(?,?,?,?)", (token, request, snapshot, now))
-            db.execute(
-                "INSERT INTO outbox VALUES(1,?,?,?,?,'APPROVED')",
-                (token, budget.risk, budget.notional, budget.margin),
-            )
-            self._audit(db, "reserved", now)
+            if not db.execute("SELECT 1 FROM intents").fetchone():
+                _require(
+                    not db.execute("SELECT 1 FROM attempts").fetchone()
+                    and not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE name IN "
+                        "('cycle_archive','cycle_bindings')"
+                    ).fetchone(),
+                    "missing active cycle",
+                )
+            return self._reserve(db, o, s, now)
+
+    def _reserve(self, db, o, s, now):
+        existing = db.execute("SELECT snapshot FROM intents").fetchone()
+        if existing:
+            _require(existing == (canonical_json(asdict(s)),), "state_changed")
+            raise ValueError("outstanding_reservation")
+        budget = assess(self.policy, o, s, now)
+        request = canonical_json(asdict(o))
+        snapshot = canonical_json(asdict(s))
+        token = _digest([self.policy.key, request, snapshot, now])
+        db.execute("INSERT INTO intents VALUES(?,?,?,?)", (token, request, snapshot, now))
+        db.execute(
+            "INSERT INTO outbox VALUES(1,?,?,?,?,'APPROVED')",
+            (token, budget.risk, budget.notional, budget.margin),
+        )
+        self._audit(db, "reserved", now)
         return token
 
     def dispatch(self, token: str, o: Request, s: Snapshot, now: int, *, lose_reply=False):
         """Commit consumption before the isolated simulator records a single attempt."""
+        from grog.v2.cycle_history import _active_prefix
+
         with self._checked(now, s) as db:
             row = db.execute(
                 "SELECT request,snapshot,created,reserved,notional,margin,state "
@@ -387,6 +404,8 @@ class Gate:
             _require(
                 token == _digest([self.policy.key, request, snapshot, created]), "token mismatch"
             )
+            prefix = _active_prefix(db, self, token)
+            _require(prefix is None or now == created, "rotated decision clock")
             budget = assess(self.policy, o, s, now)
             _require(budget == Reservation(risk, notional, margin), "reservation_mismatch")
             db.execute("UPDATE outbox SET state='SEND_PENDING'")
@@ -399,10 +418,13 @@ class Gate:
                 "pending mismatch",
             )
             _require(db.execute("SELECT clock FROM control").fetchone() == (now,), "clock changed")
+            _active_prefix(db, self, token)
             db.execute("INSERT INTO attempts VALUES(?,?)", (token, now))
             db.execute("UPDATE outbox SET state=?", ("UNKNOWN" if lose_reply else "SUBMITTED",))
             if lose_reply:
                 db.execute("UPDATE control SET halted=1")
+                if prefix is not None:
+                    db.execute("UPDATE uncertainty SET latched=1")
             self._audit(db, "lost_reply" if lose_reply else "simulated_attempt", now)
         if lose_reply:
             raise TimeoutError("simulated lost response")
