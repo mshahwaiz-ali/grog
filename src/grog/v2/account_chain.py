@@ -1,0 +1,382 @@
+"""One causal synthetic account per strategy and scenario. No caller continuity flag."""
+
+import json
+import sqlite3
+from contextlib import closing
+from fractions import Fraction
+
+from grog.domain.ids import canonical_json
+from grog.v2.accounting import Book, Fact, project
+from grog.v2.domain import _digest
+from grog.v2.research_input import contract_boundary
+from grog.v2.risk import _require
+
+_PIN = frozenset("0123456789abcdef")
+_TEMPLATE_FIELDS = (
+    "schema", "protocol", "source_tree", "lock", "calendar", "seed", "genesis_equity",
+    "account", "evidence", "qualified", "predecessor_rule", "pins", "chains",
+)
+
+
+def _pin(value):
+    _require(type(value) is str and len(value) == 64 and set(value) <= _PIN, "chain pin")
+
+
+def _money(value):
+    _require(type(value) is str, "chain money")
+    number = Fraction(value)
+    _require(str(number) == value and number > 0, "chain money")
+    return number
+
+
+def _window(item):
+    _require(set(item) == {"id", "phase", "start", "end", "contract"}, "chain window")
+    start, end = item["start"], item["end"]
+    _require(type(start) is int and type(end) is int and 0 <= start < end, "chain window")
+    _require(item["phase"] in ("TRAIN", "FORWARD"), "chain phase")
+    _require(type(item["id"]) is str and item["id"] and type(item["contract"]) is str, "window")
+    return {"id": item["id"], "phase": item["phase"], "start": start, "end": end,
+            "contract": item["contract"]}
+
+
+def make_template(body):
+    """Freeze the roster before any result. Future window cash is not an input."""
+    _require(type(body) is dict and set(body) == set(_TEMPLATE_FIELDS), "template")
+    _require(body["schema"] == "study-template-v1", "template")
+    _require(body["evidence"] == "SYNTHETIC" and body["qualified"] is False, "template")
+    _require(body["predecessor_rule"] == "immediate-prior-forward-v1", "predecessor rule")
+    for name in ("protocol", "source_tree", "lock", "calendar"):
+        _pin(body[name])
+    _require(type(body["seed"]) is int and body["seed"] >= 0, "seed")
+    _money(body["genesis_equity"])
+    _require(type(body["account"]) is str and body["account"], "account")
+    pins = {}
+    _require(type(body["pins"]) is dict and body["pins"], "template pins")
+    for name in sorted(body["pins"]):
+        spec = body["pins"][name]
+        _require(set(spec) == {"class", "label", "value"}, "pin")
+        _require(spec["class"] in ("verified-content", "placeholder"), "pin class")
+        _require(spec["label"] in ("synthetic-fixture", "content"), "pin label")
+        _pin(spec["value"])
+        pins[name] = dict(spec)
+    _require(type(body["chains"]) in (tuple, list) and body["chains"], "template chains")
+    chains, seen = [], set()
+    for chain in body["chains"]:
+        _require(set(chain) == {"strategy", "scenario", "account", "profile", "windows"},
+                 "template chain")
+        key = (chain["strategy"], chain["scenario"], chain["account"])
+        _require(key not in seen and chain["scenario"] in ("BASE", "ADVERSE", "SEVERE"),
+                 "template chain")
+        _require(chain["account"] == body["account"], "template account")
+        _pin(chain["strategy"])
+        _pin(chain["profile"])
+        windows = tuple(_window(item) for item in chain["windows"])
+        ids = tuple(item["id"] for item in windows)
+        _require(windows and ids == tuple(dict.fromkeys(ids)), "template windows")
+        chains.append({"strategy": chain["strategy"], "scenario": chain["scenario"],
+                       "account": chain["account"], "profile": chain["profile"],
+                       "windows": windows})
+        seen.add(key)
+    frozen = {name: body[name] for name in _TEMPLATE_FIELDS}
+    frozen["pins"] = pins
+    frozen["chains"] = tuple(chains)
+    return frozen, _digest(["study-template-v1", frozen])
+
+
+class ChainLog:
+    """Append-only bindings. Continuity is recomputed and is not a caller input."""
+
+    def __init__(self, path):
+        self.path = path
+
+    @classmethod
+    def create(cls, path, template):
+        frozen, digest = make_template(template)
+        if path.exists():
+            raise ValueError("chain exists")
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("CREATE TABLE meta(id INTEGER PRIMARY KEY, template TEXT, tip TEXT)")
+            db.execute("CREATE TABLE events(seq INTEGER PRIMARY KEY, tip TEXT, body TEXT)")
+            db.execute("INSERT INTO meta VALUES(1,?,?)", (canonical_json(frozen), digest))
+            db.commit()
+        return cls(path)
+
+    def tip(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT tip FROM meta WHERE id=1").fetchone()[0]
+
+    def template(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return self._template(db)
+
+    def bind(self, spec, *, expected_tip, book, quote, supplied=None, previous=None):
+        """Bind the realized opening before this window's observations are accepted."""
+        state = self._replay()
+        event = self._binding(state, spec, book, quote, supplied, previous)
+        return self._append(event, expected_tip)
+
+    def finish(self, spec, *, expected_tip, book, facts, marks):
+        state = self._replay()
+        event = self._terminal(state, spec, book, facts, marks)
+        return self._append(event, expected_tip)
+
+    def block(self, spec, *, expected_tip, cause):
+        state = self._replay()
+        event = self._blocked(state, spec, cause)
+        return self._append(event, expected_tip)
+
+    def verify(self):
+        state, tip = self._walk()
+        _require(tip == self.tip(), "chain tip")
+        return state
+
+    def performance_curve(self, strategy, scenario):
+        """Combined curve only for a complete, unhalted, recomputed forward path."""
+        state = self.verify()
+        chain = state["chains"][strategy, scenario, state["account"]]
+        _require(chain["open"] is None and chain["index"] == len(chain["windows"]),
+                 "partial path")
+        _require(not chain["halted"] and not chain["blocked"], "incident path")
+        _require(all(slot["status"] == "finished" for slot in chain["slots"]), "partial path")
+        return {"schema": "synthetic-path-v1", "qualified": False, "strategy": strategy,
+                "scenario": scenario, "slots": chain["slots"], "cash": str(chain["cash"]),
+                "peak": str(chain["peak"]), "evidence": "SYNTHETIC"}
+
+    def confirmed_series(self):
+        state = self.verify()
+        found = []
+        for (strategy, scenario, _account), chain in state["chains"].items():
+            complete = (chain["open"] is None and not chain["halted"] and not chain["blocked"]
+                        and chain["index"] == len(chain["windows"]))
+            if complete:
+                found.append((chain["profile"], strategy, scenario))
+        return frozenset(found)
+
+    def _template(self, db):
+        raw = db.execute("SELECT template FROM meta WHERE id=1").fetchone()[0]
+        body = json.loads(raw)
+        _require(canonical_json(body) == raw, "template bytes")
+        for chain in body["chains"]:
+            chain["windows"] = tuple(chain["windows"])
+        frozen, digest = make_template(body)
+        _require(_digest(["study-template-v1", frozen]) == digest, "template digest")
+        _require(canonical_json(frozen) == raw, "template bytes")
+        return frozen
+
+    def _append(self, payload, expected_tip):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            tip = db.execute("SELECT tip FROM meta WHERE id=1").fetchone()[0]
+            _require(tip == expected_tip, "stale chain tip")
+            seq = db.execute("SELECT count(*) FROM events").fetchone()[0] + 1
+            nxt = _digest([tip, seq, payload])
+            db.execute("INSERT INTO events VALUES(?,?,?)", (seq, nxt, canonical_json(payload)))
+            changed = db.execute(
+                "UPDATE meta SET tip=? WHERE id=1 AND tip=?", (nxt, expected_tip)
+            ).rowcount
+            _require(changed == 1, "stale chain tip")
+            db.commit()
+        return nxt
+
+    def _replay(self):
+        return self._walk()[0]
+
+    def _walk(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            template = self._template(db)
+            tip = _digest(["study-template-v1", template])
+            state = _genesis(template)
+            rows = db.execute("SELECT seq,tip,body FROM events ORDER BY seq")
+            for seq, stored, raw in rows:
+                payload = json.loads(raw)
+                _require(canonical_json(payload) == raw, "noncanonical chain event")
+                tip = _digest([tip, seq, payload])
+                _require(tip == stored, "chain history")
+                _apply(state, payload, tip)
+            return state, tip
+
+    def _binding(self, state, spec, book, quote, supplied, previous):
+        _require(state["placeholders"] is False, "placeholder pins")
+        _require(type(book) is Book and type(spec) is dict, "child binding")
+        _require("observations" not in spec and "quotes" not in spec, "early observations")
+        key = (spec["strategy"], spec["scenario"], spec["account"])
+        chain = state["chains"][key]
+        _require(chain["open"] is None, "open binding")
+        _require(not chain["halted"] and not chain["blocked"], "halted path")
+        _require(chain["index"] < len(chain["windows"]), "roster complete")
+        window = chain["windows"][chain["index"]]
+        _require(spec["window"] == window["id"] and spec["phase"] == window["phase"],
+                 "window order")
+        _require((spec["start"], spec["end"]) == (window["start"], window["end"]), "window")
+        _require(book.contract.grid.identity.contract_id == window["contract"], "destination")
+        _require(book.contract.account_currency == book.contract.settlement_currency, "currency")
+        _require(book.scope == spec["book_scope"] and type(spec["policy_key"]) is str
+                 and spec["policy_key"], "policy binding")
+        if chain["last_end"] is not None:
+            _require(window["start"] >= chain["last_end"], "overlapping window")
+        if window["phase"] == "TRAIN":
+            _require(spec["predecessor"] is None, "train cannot fund forward")
+        else:
+            _require(spec["predecessor"] == chain["last_forward"], "stale parent")
+            _require(Fraction(book.initial) == chain["cash"], "opening cash")
+        if chain["contract"] not in (None, window["contract"]):
+            _require(previous is not None, "contract transition")
+            _require(previous.grid.identity.contract_id == chain["contract"],
+                     "contract transition")
+            require_transition(previous, book.contract)
+        snapshot = derive_snapshot(book, (), quote, spec["policy_key"], 0, window["start"])
+        if supplied is not None:
+            _require(supplied == snapshot, "snapshot oracle")
+        return {"schema": "study-child-v1", "chain": list(key), "window": window["id"],
+                "phase": window["phase"], "start": window["start"],
+                "predecessor": spec["predecessor"], "book_scope": book.scope,
+                "policy_key": spec["policy_key"], "snapshot": snapshot,
+                "contract": window["contract"]}
+
+    def _terminal(self, state, spec, book, facts, marks):
+        _require(type(book) is Book and type(facts) is tuple and type(marks) is tuple, "terminal")
+        key = (spec["strategy"], spec["scenario"], spec["account"])
+        chain = state["chains"][key]
+        binding = chain["open"]
+        _require(binding is not None and binding["window"] == spec["window"], "missing binding")
+        _require(book.scope == binding["book_scope"], "changed destination")
+        _require(all(type(fact) is Fact and fact.fx is None for fact in facts), "fill FX")
+        _require(spec["external_flow"] == "0", "external flow")
+        _require(type(spec["halted"]) is bool and type(spec["reason"]) is str, "terminal status")
+        rows = project(book, facts)
+        opening = Fraction(book.initial)
+        if binding["phase"] == "FORWARD":
+            _require(opening == chain["cash"], "opening cash")
+        cash = rows[-1].cash if rows else opening
+        peak, peak_at, underwater = _marks(
+            chain["peak"], chain["peak_at"], chain["underwater_ms"], binding["start"], marks, cash)
+        if cash * 100 < peak * 95:
+            _require(spec["halted"], "inconsistent drawdown")
+        return {"schema": "study-terminal-v1", "chain": list(key), "window": spec["window"],
+                "phase": binding["phase"], "cash": str(cash), "peak": str(peak),
+                "peak_at": peak_at, "underwater_ms": underwater, "halted": spec["halted"],
+                "reason": spec["reason"], "contract": binding["contract"],
+                "daily_base": str(chain["daily"]), "weekly_base": str(chain["weekly"]),
+                "external_flow": "0"}
+
+    def _blocked(self, state, spec, cause):
+        key = (spec["strategy"], spec["scenario"], spec["account"])
+        chain = state["chains"][key]
+        _require(chain["open"] is None and chain["halted"] and not chain["blocked"],
+                 "unjustified block")
+        _require(chain["index"] < len(chain["windows"]), "roster complete")
+        window = chain["windows"][chain["index"]]
+        _require(spec["window"] == window["id"] and type(cause) is str and cause, "block")
+        return {"schema": "study-block-v1", "chain": list(key), "window": window["id"],
+                "cause": cause, "cash": str(chain["cash"]), "peak": str(chain["peak"])}
+
+
+def _genesis(template):
+    cash = _money(template["genesis_equity"])
+    chains = {}
+    for chain in template["chains"]:
+        key = (chain["strategy"], chain["scenario"], chain["account"])
+        chains[key] = {
+            "windows": chain["windows"], "profile": chain["profile"], "index": 0,
+            "cash": cash, "peak": cash, "peak_at": None, "underwater_ms": 0,
+            "daily": cash, "weekly": cash, "halted": False, "blocked": False,
+            "last_end": None, "last_forward": None, "contract": None, "open": None,
+            "slots": [], "train_cash": None,
+        }
+    placeholders = any(spec["class"] == "placeholder" for spec in template["pins"].values())
+    return {"chains": chains, "account": template["account"], "placeholders": placeholders,
+            "genesis": cash}
+
+
+def _apply(state, event, tip):
+    key = tuple(event["chain"])
+    chain = state["chains"][key]
+    kind = event["schema"]
+    if kind == "study-child-v1":
+        _require(chain["open"] is None, "open binding")
+        chain["open"] = event
+        return
+    if kind == "study-terminal-v1":
+        _require(chain["open"] and chain["open"]["window"] == event["window"], "terminal order")
+        window = chain["windows"][chain["index"]]
+        slot = {"window": event["window"], "status": "finished", "tip": tip}
+        slot.update({name: event[name] for name in (
+            "cash", "peak", "peak_at", "underwater_ms", "halted", "reason", "contract",
+            "daily_base", "weekly_base", "phase")})
+        if event["phase"] == "FORWARD":
+            chain["cash"] = _money(event["cash"])
+            chain["peak"] = _money(event["peak"])
+            chain["peak_at"] = event["peak_at"]
+            chain["underwater_ms"] = event["underwater_ms"]
+            chain["halted"] = event["halted"]
+            chain["last_forward"] = tip
+        else:
+            chain["train_cash"] = event["cash"]
+        chain["daily"] = _money(event["daily_base"])
+        chain["weekly"] = _money(event["weekly_base"])
+        chain["last_end"] = window["end"]
+        chain["contract"] = event["contract"]
+        chain["slots"].append(slot)
+        chain["open"] = None
+        chain["index"] += 1
+        return
+    if kind == "study-block-v1":
+        _require(chain["halted"] and chain["open"] is None, "unjustified block")
+        window = chain["windows"][chain["index"]]
+        chain["blocked"] = True
+        chain["slots"].append({"window": event["window"], "status": "blocked", "tip": tip,
+                               "cause": event["cause"], "cash": event["cash"],
+                               "peak": event["peak"]})
+        chain["index"] += 1
+        chain["last_end"] = window["end"]
+        return
+    raise ValueError("chain event")
+
+
+def _marks(peak, peak_at, underwater, start, marks, cash):
+    """Carry the historical peak. An equal later equity does not move its time."""
+    _require(marks, "marks")
+    current = peak
+    seen = peak_at if peak_at is not None else start
+    last = start
+    equity = None
+    for at, value in marks:
+        _require(type(at) is int and at >= last, "stale mark")
+        equity = value if type(value) is Fraction else Fraction(value)
+        if equity > current:
+            current, seen, underwater = equity, at, 0
+        elif equity < current:
+            underwater = max(underwater, at - seen)
+        last = at
+    _require(equity == cash, "mark cash")
+    return current, seen, underwater
+
+
+def derive_snapshot(book, facts, quote, policy_key, reservations, at):
+    """Ledger, quote and reservations known at the decision. No supplied future list."""
+    _require(type(book) is Book and type(facts) is tuple, "snapshot")
+    _require(type(at) is int and type(reservations) is int and reservations >= 0, "snapshot")
+    _require(type(quote) is dict and type(quote.get("available")) is int, "missing observation")
+    _require(quote["available"] <= at and type(quote["bid"]) is int and type(quote["ask"]) is int
+             and quote["bid"] < quote["ask"], "quote")
+    rows = project(book, facts)
+    if rows:
+        statement = rows[-1]
+        _require(statement.margin == abs(statement.position) * Fraction(book.margin_per_step),
+                 "margin")
+        cash, position = statement.cash, statement.position
+    else:
+        cash, position = Fraction(book.initial), 0
+    return {"cash": str(cash), "position": position, "bid": quote["bid"], "ask": quote["ask"],
+            "reserved": reservations, "policy": policy_key, "at": at,
+            "currency": book.contract.account_currency}
+
+
+def require_transition(previous, current):
+    """Keep the overlap veto. A later contract rewarms and does not reset cash."""
+    found = contract_boundary(previous, current)
+    _require(found["flat"] is True and found["rewarm"] is True and found["cash"] == "continuous",
+             "contract transition")
+    return found

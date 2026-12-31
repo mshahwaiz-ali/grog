@@ -8,6 +8,46 @@ from grog.v2.domain import _digest
 from grog.v2.risk import _require
 
 
+def mark_payload(row, *, bind_reasons):
+    """mark-v1 leaves the reason list outside the digest. A bound payload includes it."""
+    _require(type(row) is list and len(row) == 11 and type(row[-1]) is list, "mark format")
+    _require(type(bind_reasons) is bool, "mark binding")
+    return row if bind_reasons else row[:-1]
+
+
+def independent_breaches(*, units, daily_base, weekly_base, peak, position=0, pending=0,
+                         unknown=False, stop=None, protected=0, bid=None, ask=None,
+                         gap_ticks=0, tick_units=0, round_trip_fee=0, other_risk=0,
+                         adverse_entry=None):
+    """Recompute the lifecycle latch. Equality on a floor is a mark breach."""
+    limits = (99 * daily_base, 98 * weekly_base, 95 * peak)
+    breaches = [name for name, floor in zip(("daily", "weekly", "hard"), limits, strict=True)
+                if units * 100 <= floor]
+    if not breaches and not unknown and (pending or position):
+        pending_cost = pending * (
+            (abs(adverse_entry - stop) + gap_ticks) * tick_units + round_trip_fee)
+        additional = pending_cost + other_risk
+        if position:
+            if not stop or protected != abs(position):
+                breaches.append("protection")
+            else:
+                distance = bid - stop if position > 0 else stop - ask
+                additional += abs(position) * (
+                    (max(0, distance) + gap_ticks) * tick_units
+                    + ceil(Fraction(round_trip_fee, 2))
+                )
+        if (units - additional) * 100 < max(limits):
+            breaches.append("stressed-floor")
+    return breaches
+
+
+def audit_mark_reasons(row, expected):
+    """Reject a missing or invented reason list even when the v1 digest matches."""
+    _require(mark_payload(row, bind_reasons=False) is not None, "mark format")
+    _require(row[-1] == expected, "mark reasons")
+    return _digest(["mark-reasons-v2", row])
+
+
 class MarkedStatement:
     """Retain a prefix digest and exact drawdown statistics, not the entire path."""
 
@@ -61,7 +101,7 @@ class MarkedStatement:
             ):
                 row = json.loads(body)
                 _require(len(row) == 11 and isinstance(row[-1], list), "mark format")
-                actual = _digest([actual, at, row[:-1]])
+                actual = _digest([actual, at, mark_payload(row, bind_reasons=False)])
                 count += 1
             _require(count == self.count and actual == self.tip, "marked path mismatch")
             _require(db.execute("SELECT peak FROM control").fetchone() == (ceil(self.peak),),

@@ -4,12 +4,13 @@ from collections import defaultdict
 from fractions import Fraction
 from re import fullmatch
 
+from grog.v2.comparisons import classify_stored
 from grog.v2.domain import _digest
 from grog.v2.evaluation import RoundTrip, SessionNet, bootstrap, summarize
 from grog.v2.research import Outcome, Phase
 from grog.v2.research_input import _schedule, calendar_pin, scope_pin
 from grog.v2.risk import _require
-from grog.v2.trial_run import _verify_artifact, _verify_claim
+from grog.v2.trial_run import _validate_terminal, _verify_artifact, _verify_claim
 from grog.v2.trial_study import _matrix
 
 
@@ -118,19 +119,29 @@ def _execution_digest(body, fixtures):
     return _digest(["synthetic-execution-v1", fixtures, data])
 
 
-def study_report(registry, tip, *, artifacts, source, calendar):
+def study_report(registry, tip, *, artifacts, source, calendar, continuity=None):
     """Recheck the registry and group forward exit sessions by profile and strategy."""
+    if isinstance(continuity, bool):
+        raise ValueError("continuity is derived")
+    confirmed = frozenset()
+    if continuity is not None:
+        from grog.v2.account_chain import ChainLog
+
+        _require(type(continuity) is ChainLog, "continuity is derived")
+        confirmed = continuity.confirmed_series()
     plan = registry.plan
     _require(scope_pin(source) == plan.scope and calendar_pin(source, calendar) == plan.calendar,
              "study calendar mismatch")
     _require(not _matrix(registry, tip, artifacts), "unfinished study")
     cells = []
     executions = {}
+    stresses = {}
     forward = defaultdict(dict)
     for record in registry.view(tip).attempts:
         m = record.manifest
         strategy = dict(m.pins)["strategy"]
         body = _verify_artifact(artifacts, m.key, record, plan)
+        _validate_terminal(body, m, plan)
         claim = _verify_claim(registry, m.key, body)
         key = (m.fold, m.phase, m.profile, strategy)
         executions[key] = _execution_digest(body, claim["fixtures"])
@@ -139,8 +150,10 @@ def study_report(registry, tip, *, artifacts, source, calendar):
                    primary=strategy == plan.primary, stress=body["stress"], attempt=m.key,
                    artifact=record.artifact, execution_digest=executions[key],
                    verdict=body["verdict"], reason=record.reason,
+                   terminal_class=classify_stored(body),
                    outcome=record.outcome, start=part.window.start, end=part.window.end)
         cells.append(row)
+        stresses[m.profile, strategy] = body["stress"]
         group = forward[m.profile, strategy]
         sessions = _report_cell(row, body, part.window, calendar)
         if m.phase is Phase.FORWARD and record.outcome is Outcome.COMPLETE:
@@ -152,9 +165,10 @@ def study_report(registry, tip, *, artifacts, source, calendar):
         # share risk history. Keep estimates separate until that chain is verified.
         individual = [dict(fold=i, intervals=_estimates((groups[i],))) for i in sorted(groups)]
         estimates = individual[0]["intervals"] if complete and len(individual) == 1 else None
+        linked = complete and (profile, strategy, stresses[profile, strategy]) in confirmed
         series.append(dict(profile=profile, strategy=strategy, complete=complete,
                            intervals=estimates, seed=4201, fold_estimates=individual,
-                           continuity_verified=False,
+                           continuity_verified=linked,
                            missing_folds=sorted(set(range(len(plan.folds))) - groups.keys())))
     order = [(fold, phase, profile, strategy) for fold in range(len(plan.folds))
              for phase in (Phase.TRAIN, Phase.FORWARD)

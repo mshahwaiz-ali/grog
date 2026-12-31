@@ -2,7 +2,20 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — research and planning review
+## Current continuation — five offline batches
+
+Parent `e9317a401c0b7880ca1553be3f92792c19a9fc21`. **8/15 accepted. B3a partial. G01 draft.** Findings A1–A10 in [33](33-b3a-implementation-plan.md) were reproduced in source before editing. The five batches are implemented as additive contracts. They do not accept B3a, qualify a strategy, or enable a new currency. Five stashes were left untouched. No broker, holdout, demo or funded access.
+
+- One-factor strategy and stress comparisons are separate from `control_comparison`. A mixed change is not attributed. The planning roster enumerates 624 logical cells and does not replay them. Only S2(20, 2) is primary.
+- `terminal_class` is added to new artifacts. The stored reason string is unchanged, including `replay validation failed` for the 12 stressed profile-stop cells. An expected veto does not become zero P&L.
+- mark-v1 still hashes `row[:-1]`. Changing only the reason list leaves that digest unchanged. `audit_mark_reasons` rejects the altered list when the floors are recomputed. Lifecycle audit bytes were not rewritten. The mark latch treats equality at 95% of peak as a breach; the entry gate allows equality and rejects 9,689.
+- A chain log carries one forward account per strategy and scenario. Train cash cannot fund forward. Idle time and a later contract do not reset peak, daily base or weekly base. A halt blocks the next window and keeps the slot. Initial cash remains inside `Book.scope` and `Policy.key`.
+- Checked H1 and S1 trials still consume explicit fixture snapshots. The new chain derives its own snapshot and can reject a supplied oracle. It is not yet the opening authority inside `prepare_trial`.
+- Recovery boundaries forbid resend. Capacity above the existing caps stops. Chunking is not enabled. The cost worksheet can return unsupported and never enables entry.
+
+Focused checks only. Commands and remaining gaps are in [31](31-b3a.md). No combined regression.
+
+## Prior continuation — research and planning review
 
 Reviewed local and GitHub main at `181201891568371d950cf7102d9bc577c2f37dfe`, clean at inspection with five stashes. Repository Python 3.11.16. This update changes documentation only. No test suite or strategy replay was run for this review. The earlier 1,264-test run and subsequent focused checks remain historical.
 

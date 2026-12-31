@@ -16,10 +16,11 @@ from tempfile import NamedTemporaryFile
 
 from grog.domain.ids import canonical_json
 from grog.v2.accounting import Book
+from grog.v2.comparisons import PREDISPATCH_VETO, classify_terminal
 from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, baseline_pair, genesis, read_history
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
-from grog.v2.evaluation import Friction, Stress, summarize
+from grog.v2.evaluation import Friction, RoundTrip, Stress, summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
@@ -193,10 +194,13 @@ def _validate_terminal(body, manifest, plan):
         _flat_terminal(body)
         _require(body["reason"] == "reconciled synthetic replay" and body.get("halted") is False
                  and body["execution"]["closed"] == len(body["trips"]), "terminal execution")
-        econ = body["economics"]
-        _require(Fraction(econ["opening"]) + Fraction(econ["net"])
-                 == Fraction(econ["closing"]) == Fraction(body["cash"])
-                 == Fraction(body["marks"]["last"]), "terminal cash")
+    if "economics" in body:
+        _reconcile_economics(body)
+    for key in ("fold", "position", "pending", "unfilled"):
+        if key in body and body[key] is not None:
+            _require(type(body[key]) is int, "non-integer evidence")
+    if "terminal_class" in body:
+        _require(body["terminal_class"] == classify_terminal(body), "terminal class")
 
 
 def _registered(registry, tip, key):
@@ -487,9 +491,12 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
     try:
         outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
     except (ValueError, TimeoutError) as exc:
+        text = str(exc)
         outcome, reason = Outcome.FAILED, (
             "replay timeout" if type(exc) is TimeoutError else "replay validation failed")
-        body["error_digest"] = sha256(str(exc).encode()).hexdigest()
+        body["error_digest"] = sha256(text.encode()).hexdigest()
+        if type(exc) is ValueError and text in PREDISPATCH_VETO:
+            body["veto"] = text
         life = _halt(gate, reason)
         body.update(halted=True, unresolved=True)
         if life:
@@ -500,6 +507,7 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
     body.update(outcome=outcome, reason=reason,
                 verdict="INSUFFICIENT" if outcome is Outcome.COMPLETE else "REJECT",
                 criterion="synthetic evidence only" if outcome is Outcome.COMPLETE else reason)
+    body["terminal_class"] = classify_terminal(body)
     digest = _publish(artifacts, body)
     marker = _claim_path(registry, attempt).with_suffix(".prepared")
     _publish(marker.parent, digest, name=marker.name)
@@ -510,6 +518,39 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
 def opening_from_terminal(*_args, **_kwargs):
     """A result dictionary is not authority to open an epoch."""
     raise ValueError("unauthenticated terminal")
+
+
+def _reconcile_economics(body):
+    """Recompute trips, counts and cash. A summary that disagrees is not evidence."""
+    _require("economics" in body and type(body["trips"]) is list, "terminal economics")
+    trips = []
+    last = -1
+    for item in body["trips"]:
+        _require(type(item) is dict, "trip")
+        trip = RoundTrip(*(Fraction(item[key]) for key in (
+            "gross", "costs", "initial_risk", "turnover")), item["side"], item["entry_ms"],
+                         item["exit_ms"])
+        _require(type(item["entry_ms"]) is int and trip.entry_ms >= last, "trip chronology")
+        last = trip.exit_ms
+        trips.append(trip)
+    metrics = summarize(tuple(trips), unresolved=0, hard_violations=0)
+    econ = body["economics"]
+    _require(all(type(econ[key]) is str for key in ("gross", "fees", "net", "opening", "closing")),
+             "noncanonical money")
+    _require(Fraction(econ["gross"]) == metrics.gross, "gross")
+    _require(Fraction(econ["fees"]) == metrics.costs, "fees")
+    _require(Fraction(econ["net"]) == metrics.net, "net")
+    _require(Fraction(econ["opening"]) + metrics.net == Fraction(econ["closing"])
+             == Fraction(body["cash"]) == Fraction(body["marks"]["last"]), "terminal cash")
+    excess = [str(max(Fraction(0), -trip.net - trip.initial_risk)) for trip in trips]
+    _require(body.get("loss_over_initial_risk") == excess, "loss excess")
+    execution = body["execution"]
+    _require(all(type(value) is int for value in execution.values()), "execution counts")
+    _require(execution["long"] == sum(trip.side == 1 for trip in trips)
+             and execution["short"] == sum(trip.side == -1 for trip in trips)
+             and execution["full"] + execution["partial"] == execution["closed"] == len(trips)
+             and execution["submitted"] == len(trips) + execution["unfilled"]
+             and execution["unfilled"] == body["unfilled"], "fill counts")
 
 
 def _flat_terminal(body):
