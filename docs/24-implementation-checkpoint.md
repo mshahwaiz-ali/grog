@@ -71,3 +71,7 @@ Base `89b7e2d57f6fc09a783d162dd2e0308fbdf3c963`. [29](29-b2c.md) records the N05
 ## B2d handoff — 2026-12-31
 
 [30](30-b2d.md) records N01–N07 offline session integration against `454dce2fc60eb623ac13c8192e9fa85a309134c6`. Both paths replayed with identical entries, full close, no residual reservation and disarmed restore. Ruff clean, 293 focused and 1,176 combined passed. Eight of 15 build cards complete. Next is B3a offline strategy controls, causal signal tests, immutable experiment registration and holdout isolation. Keep [G01](21-first-study.md) a draft until the missing instrument, dates, costs, data rights and independent review are available. No venue authorization, external orders, model services or production operations.
+
+## B3a quote supervision
+
+See [31](31-b3a.md) for marked peak and loss latches from c820097 (4 new and 112 related tests). Next is controlled reduction. Offline synthetic only, 8/15 accepted, G01 draft.

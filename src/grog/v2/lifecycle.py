@@ -567,6 +567,29 @@ class Lifecycle:
                 self.gate.halt("quote rejected", q.stamp.received_time_ms)
             raise
 
+    def _mark(self, db, snapshot, q, v, facts, stage):
+        """Use cumulative cash and this flat-start cycle's open basis only."""
+        book = self.gate.policy.book
+        now = q.stamp.received_time_ms
+        equity = v.cash
+        if v.position:
+            row = project(book, facts.values())[-1]
+            equity += row.mark(book, q.bid_ticks, q.ask_ticks, now).equity - row.cash
+        units = equity / Fraction(book.quantum)
+        stored = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
+        peak = max(stored, snapshot.peak, ceil(units))
+        _uint("marked peak", peak, 1)
+        limits = (99 * snapshot.daily_base, 98 * snapshot.weekly_base, 95 * peak)
+        breaches = [name for name, floor in zip(("daily", "weekly", "hard"), limits,
+                                                strict=True) if units * 100 <= floor]
+        db.execute("UPDATE control SET peak=?,halted=max(halted,?) WHERE id=1",
+                   (peak, int(bool(breaches))))
+        self.gate._audit(db, canonical_json([
+            "mark-v1", self.token, q.stamp.arrival_sequence, stage, v.watermark,
+            v.position, q.bid_ticks, q.ask_ticks, str(units), peak, breaches,
+        ]), now)
+        return breaches
+
     def _quote(self, manifest, q):
         p = self.gate.policy
         _require(type(manifest) is Manifest and manifest.contract == p.book.contract, "manifest")
@@ -576,7 +599,7 @@ class Lifecycle:
         with self.gate._transaction() as db:
             ctx = self._open(db)
             o, s, attempted = ctx
-            v, _ = self._rebuild(db, ctx)
+            v, facts = self._rebuild(db, ctx)
             seq = stamp.arrival_sequence
             digest = _digest(q.canonical_record())
             previous = db.execute("SELECT digest FROM quotes WHERE seq=?", (seq,)).fetchone()
@@ -626,6 +649,7 @@ class Lifecycle:
             # At an equal receipt watermark, expire the known entry remainder
             # first; any still-owned protection remains eligible on this quote.
             v = self._expire(db, ctx, v, stamp.received_time_ms)
+            self._mark(db, s, q, v, facts, "before")
             sign = 1 if o.side == "BUY" else -1
             close = q.bid_ticks if sign > 0 else q.ask_ticks
             stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
@@ -665,13 +689,17 @@ class Lifecycle:
             )
             protected = abs(v.position + qty)
             level = (v.stop or o.stop) if protected else None
-            return self._insert(
+            result = self._insert(
                 db,
                 ctx,
                 Report(
                     self.token, v.watermark + 1, stamp.received_time_ms, action, f, level, protected
                 ),
             )
+
+            facts[f.identity] = f
+            self._mark(db, s, q, result, facts, "after")
+            return result
 
     def backup(self, path: Path, expected_tip: str, now: int):
         """Publish an independently checked disarmed recovery copy, never overwrite a store."""
