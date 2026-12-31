@@ -2,7 +2,19 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — repeated S1 adversarial candidate
+## Current continuation — checked S1 terminal candidate
+
+Parent 84611598672d395ad16bd9a1bbc64dd202f8d712. **8/15 accepted (53.3%).
+B3a partial. G01 draft.** Read the checked S1 terminal entry at the end of
+[31](31-b3a.md). prepare_s1_trial writes checked-s1-result-v1. The H1 schema
+and prepare_trial remain separate. A partial stream is REJECT, not a clean
+no-signal. A missing rotation account is retained as a failed result. One
+registered repeated stream committed and exported through inventory. This is
+not full-stream parity, a filled three-cycle proof, or B3a acceptance.
+Continue partials, expiry, late reports and unknown states, then items 2–5
+below. Preserve all five local stashes.
+
+## Prior continuation — repeated S1 adversarial candidate
 
 Parent 8f7e5baf3d3ab09d10d1fad926b4e3fd5fd49ea7. **8/15 accepted (53.3%).
 B3a partial. G01 draft.** Read the adversarial repeated S1 entry at the end

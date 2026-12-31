@@ -86,6 +86,9 @@ def _registered(registry, tip, key):
     return matches[0]
 
 
+_RESULT_SCHEMAS = frozenset({"checked-h1-result-v1", "checked-s1-result-v1"})
+
+
 def _verify_artifact(artifacts, attempt, receipt, plan):
     _require(len(receipt.artifact) == 64 and set(receipt.artifact) <= set("0123456789abcdef"),
              "artifact digest")
@@ -98,7 +101,7 @@ def _verify_artifact(artifacts, attempt, receipt, plan):
     data = path.read_bytes()
     _require(sha256(data).hexdigest() == receipt.artifact, "trial artifact mismatch")
     body = json.loads(data)
-    _require(type(body) is dict and body.get("schema") == "checked-h1-result-v1"
+    _require(type(body) is dict and body.get("schema") in _RESULT_SCHEMAS
              and body.get("attempt") == attempt and body.get("qualified") is False
              and body.get("outcome") == receipt.outcome and body.get("reason") == receipt.reason,
              "terminal binding")
@@ -166,6 +169,90 @@ def _summarize(body, gate, history, result):
     )
 
 
+def _finish_replay(gate, life, steps, tip, body):
+    body["marks"] = steps.verified_marks()
+    proof = steps.statement.proof
+    view = life.view()
+    body.update(report=proof.tip, position=view.position, pending=view.pending,
+                unknown=view.unknown, halted=gate.status().halted, archive=tip)
+    if view.position or view.pending or view.unknown or view.breach or view.replacement is not None:
+        _halt(gate, "unresolved trial EOF")
+        body.update(store=recovery_pin(life), halted=True)
+        return Outcome.FAILED, "unresolved exposure", None
+    history = archive_cycle(life, proof, expected_tip=tip)
+    result = reconcile_archive(gate, expected_tip=history.tip)
+    _require(result.cash == proof.cash, "closing cash mismatch")
+    body.update(archive=history.tip, store=recovery_pin(life), cash=str(result.cash),
+                unfilled=result.unfilled, trips=[_trip(t) for t in result.trips])
+    _summarize(body, gate, history, result)
+    if result.halted:
+        return Outcome.FAILED, "halted", history
+    return Outcome.COMPLETE, "reconciled synthetic replay", history
+
+
+def _s1_ready(step):
+    """Return the one fresh READY, False when a READY is not admissible, else None."""
+    current = step.comparator
+    if current is None or not current.ready:
+        return None
+    if (step.before_cutoff and len(current.ready) == 1
+            and current.ready[0] in current.unblocked):
+        return current.ready[0]
+    return False
+
+
+def _replay_s1(registry, attempt, expected_tip, accounts, options, body):
+    """Checked frozen S1 only. Cancellations and vetoes stay in the result."""
+    gate = options["gate"]
+    tip = genesis(gate.policy)
+    cursor = 0
+    reasons = Counter()
+    body["decisions"] = reasons
+    repeat = options["repeat"]
+    stream = {key: value for key, value in options.items() if key != "repeat"}
+    with open_first(registry, attempt, expected_tip=expected_tip, strategy=None,
+                    checked=True, repeat=repeat, **stream) as (life, steps):
+        if life is None:
+            _require(not accounts, "unused account snapshots")
+            reasons["no-signal"] += 1
+            return Outcome.COMPLETE, "no signal"
+        reasons["signal"] += 1
+        for step in steps:
+            ready = _s1_ready(step)
+            state = life.view()
+            flat = not (state.position or state.pending or state.unknown or state.breach)
+            if ready and flat and repeat:
+                if cursor >= len(accounts):
+                    reasons["missing-account"] += 1
+                    raise ValueError("missing account snapshot")
+                life, history = steps.rotate(
+                    steps.statement.proof, accounts[cursor], archive_tip=tip)
+                cursor += 1
+                tip = history.tip
+                reasons["signal"] += 1
+                continue
+            if ready and flat:
+                reasons["single-cycle"] += 1
+            elif ready:
+                reasons["occupied"] += 1
+            elif ready is False:
+                reasons["ambiguous-or-blocked"] += 1
+            steps.match()
+        _require(steps.exhausted and cursor == len(accounts), "trial coverage")
+        outcome, reason, history = _finish_replay(gate, life, steps, tip, body)
+        if history is not None:
+            phases = [row.closed.proof.phase for row in history.cycles]
+            body["cycles"] = [dict(phase=row.closed.proof.phase, filled=row.closed.proof.filled,
+                                   quantity=row.closed.request.quantity,
+                                   side=row.closed.request.side,
+                                   intent=row.closed.request.intent)
+                              for row in history.cycles]
+            body["execution"].update(
+                cancelled=phases.count("CANCELLED"), expired=phases.count("EXPIRED"),
+                rejected=phases.count("REJECTED"))
+        return outcome, reason
+
+
 def _replay(registry, attempt, expected_tip, accounts, options, body):
     gate = options["gate"]
     tip = genesis(gate.policy)
@@ -199,24 +286,8 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
                     continue
             steps.match()
         _require(steps.exhausted and cursor == len(accounts), "trial coverage")
-        body["marks"] = steps.verified_marks()
-        proof = steps.statement.proof
-        v = life.view()
-        body.update(report=proof.tip, position=v.position, pending=v.pending,
-                    unknown=v.unknown, halted=gate.status().halted, archive=tip)
-        if v.position or v.pending or v.unknown or v.breach or v.replacement is not None:
-            _halt(gate, "unresolved trial EOF")
-            body.update(store=recovery_pin(life), halted=True)
-            return Outcome.FAILED, "unresolved exposure"
-        h = archive_cycle(life, proof, expected_tip=tip)
-        result = reconcile_archive(gate, expected_tip=h.tip)
-        _require(result.cash == proof.cash, "closing cash mismatch")
-        body.update(archive=h.tip, store=recovery_pin(life), cash=str(result.cash),
-                    unfilled=result.unfilled, trips=[_trip(t) for t in result.trips])
-        _summarize(body, gate, h, result)
-        if result.halted:
-            return Outcome.FAILED, "halted"
-        return Outcome.COMPLETE, "reconciled synthetic replay"
+        outcome, reason, _ = _finish_replay(gate, life, steps, tip, body)
+        return outcome, reason
 
 
 def _terminal_tip(view, attempt, outcome, digest, reason):
@@ -226,8 +297,7 @@ def _terminal_tip(view, attempt, outcome, digest, reason):
     return _digest([view.tip, seq, event])
 
 
-def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
-                  accounts: tuple[Snapshot, ...] = (), **options) -> Prepared:
+def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, schema, replay):
     """Consume a fresh isolated fixture once. Caller retains registry and artifact tips."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is None, "terminal attempt")
@@ -240,18 +310,20 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
     with gate._transaction() as db:
         _require(not db.execute("SELECT 1 FROM audit").fetchone()
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
-    _require(options["strategy"] is not None, "H1 report required")
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
     claim = _claim(registry, attempt, expected_tip, gate, options["snapshot"], accounts)
     manifest = record.manifest
     part = registry.plan.partition(manifest.phase, manifest.fold)
-    body = dict(schema="checked-h1-result-v1", attempt=attempt, registry=expected_tip, claim=claim,
+    body = dict(schema=schema, attempt=attempt, registry=expected_tip, claim=claim,
                 evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
                 window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 policy=gate.policy.key, qualified=False, trips=[])
+    if schema == "checked-s1-result-v1":
+        body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
+                             else "checked-s1-first-v1")
     try:
-        outcome, reason = _replay(registry, attempt, expected_tip, accounts, options, body)
+        outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
     except ValueError as exc:
         outcome, reason = Outcome.FAILED, "replay validation failed"
         body["error_digest"] = sha256(str(exc).encode()).hexdigest()
@@ -268,6 +340,22 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
     digest = _publish(artifacts, body)
     tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
     return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
+
+
+def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
+                  accounts: tuple[Snapshot, ...] = (), **options) -> Prepared:
+    """Registered checked H1 result. An S1 attempt cannot use this schema."""
+    _require(options.get("strategy") is not None, "H1 report required")
+    return _prepare(registry, attempt, expected_tip, artifacts, accounts, options,
+                    "checked-h1-result-v1", _replay)
+
+
+def prepare_s1_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
+                     accounts: tuple[Snapshot, ...] = (), repeat=True, **options) -> Prepared:
+    """Registered checked S1 result. Failed, cancelled and unfilled cycles remain."""
+    _require(options.get("strategy") is None and type(repeat) is bool, "S1 report required")
+    return _prepare(registry, attempt, expected_tip, artifacts, accounts,
+                    {**options, "repeat": repeat}, "checked-s1-result-v1", _replay_s1)
 
 
 def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> Receipt:

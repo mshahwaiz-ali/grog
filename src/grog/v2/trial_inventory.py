@@ -47,7 +47,8 @@ def _result(registry, attempt, artifacts):
     if attempt.outcome is Outcome.COMPLETE and body.get("policy") != dict(m.pins)["policy"]:
         raise ValueError("completed result policy mismatch")
     fields = ("verdict", "criterion", "decisions", "execution", "economics", "marks",
-              "halted", "position", "pending", "unknown", "unresolved", "breached_mark_counts")
+              "halted", "position", "pending", "unknown", "unresolved", "breached_mark_counts",
+              "simulator", "cycles")
     return {"state": attempt.outcome, "verified": True,
             **{k: body[k] for k in fields if k in body}}
 
