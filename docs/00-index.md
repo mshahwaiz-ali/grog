@@ -4,7 +4,7 @@ Effective 2026-12-31. The following documents form the active engineering specif
 
 ## Start here
 
-Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 passed the offline engineering gate. See [27 B2a accounting](27-b2a.md) for the next local candidate. The approved T0 decision was published at e8ab3e3. See [26 B1 implementation and evidence](26-b1.md). V0 remains separate.
+Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 passed the offline engineering gate. See [27 B2a accounting](27-b2a.md) and [28 B2b entry risk](28-b2b.md). The approved T0 decision was published at e8ab3e3. See [26 B1 implementation and evidence](26-b1.md). V0 remains separate.
 
 Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for the next prompt. These supplement the specialized contracts below.
 

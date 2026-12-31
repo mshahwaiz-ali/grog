@@ -1,6 +1,6 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. Historical gate: approved T0 documentation published at `e8ab3e397566212c1edf42667ca1a0d9d054b659`, parent `677ce042e96499983deb9356dbd173b3c43b3ff4`. GitHub main verified after push. Offline [B1 candidate and verification](26-b1.md) pending review. No B2 or external authority. B1.1 remains a preserved offline prototype (partial N01 / F01 / K01), not an accepted milestone. [25](25-t0-evaluation.md) records the results and limitations.
+Date: 2026-12-31. Current handoff in [28](28-b2b.md). B1 and B2a published at 676d0b5. Historical gate: approved T0 documentation published at `e8ab3e397566212c1edf42667ca1a0d9d054b659`, parent `677ce042e96499983deb9356dbd173b3c43b3ff4`. GitHub main verified after push. Offline [B1 candidate and verification](26-b1.md) pending review. No B2 or external authority. B1.1 remains a preserved offline prototype (partial N01 / F01 / K01), not an accepted milestone. [25](25-t0-evaluation.md) records the results and limitations.
 
 ## Baseline and owner evidence
 
@@ -48,14 +48,18 @@ Historical sandbox limitation: full source lint, native locked Python 3.11 behav
 4. After publication, begin B1a with source characterization and explicit acceptance criteria. Reuse the candidate where proven; review metadata versus executable contract, time/availability, strict serialization and identity. No B1 acceptance until applicable B1 tests and combined regression pass.
 5. Venue qualification remains a separate blocked external gate. No actual demo or funded orders. All current development is offline.
 
-## B1 local handoff — 2026-12-31
+## Historical B1 local handoff — 2026-12-31
 
 B1a and B1b synthetic engineering checks passed on the local candidate over e8ab3e3. Final Ruff clean, 121 focused and 1,004 combined tests passed with zero skips. [26](26-b1.md) records the measurement methods, failure cases, scope and limitations. No B1 commit or push. The subsequent offline acceptance is recorded below. Preserve the local diff. V0 remains blocked.
 
-## B1 review and B2a local work — 2026-12-31
+## Historical B1 review and B2a local work — 2026-12-31
 
 B1 **accepted for offline N03 development** after checking all 14 files against the verified patch, original combined result, unchanged lock, source hashes and N01/N02 fixture evidence. This engineering decision grants no external authority. B1 remains unpublished and unstaged. Keep the B1 and B2a working changes. Obtain explicit approval before any publication.
 
 [27](27-b2a.md) records the local synthetic N03 candidate and limits. Published baseline remains e8ab3e3. No B2b risk gate, OMS, venue connection or external orders.
 
 B2a fixture checks passed. Ruff clean, 157 focused and 1,040 combined tests passed. See [27](27-b2a.md) for the test-file whitespace change during regression and final verification. Next card N04/B2b is offline only. Preserve both unpublished phases and keep external execution disabled.
+
+## B2b offline handoff — 2026-12-31
+
+B1 and B2a published together at `676d0b564ffb3b2f087b621d123703e832a1415b` after owner approval. [B2b N04](28-b2b.md) synthetic checks passed. Ruff clean, 230 focused and 1,113 combined tests passed. Standalone exhaustive sizing agreed across 40,000 cases. Next card B2c must handle partial/cancel/late events, unknown reconciliation, protection, restart and the full [crash matrix](22-chat-build.md). Preserve the initial entry-only evidence and the no-network boundary. No independent venue qualification or strategy results.

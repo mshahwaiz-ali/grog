@@ -1,0 +1,506 @@
+"""Offline single-entry gate. The only simulated send effect is a local attempt row."""
+
+import json
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, replace
+from fractions import Fraction
+from math import ceil
+from pathlib import Path
+
+from grog.domain.ids import canonical_json
+from grog.v2.accounting import Book, Fact, Kind, project
+from grog.v2.boundary import Manifest
+from grog.v2.domain import QuoteEvent, _digest, _text, _uint, exact_units
+from grog.v2.ledger import _decode, read
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    book: Book
+    max_age: int
+    gap_ticks: int
+    round_trip_fee: int
+    buffer: int
+    max_spread: int
+
+    def __post_init__(self):
+        if (
+            type(self.book) is not Book
+            or self.book.contract.account_currency != self.book.contract.settlement_currency
+        ):
+            raise ValueError("single currency required")
+        for name in ("max_age", "gap_ticks", "round_trip_fee", "buffer", "max_spread"):
+            _uint(name, getattr(self, name), 0 if name == "buffer" else 1)
+        if self.tick_units.denominator != 1:
+            raise ValueError("fractional tick cash increment")
+
+    @property
+    def tick_units(self):
+        return self.book.tick_value / Fraction(self.book.quantum)
+
+    @property
+    def key(self):
+        return _digest(
+            [
+                "entry-v1",
+                self.book.scope,
+                self.max_age,
+                self.gap_ticks,
+                self.round_trip_fee,
+                self.buffer,
+                self.max_spread,
+            ]
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Request:
+    intent: str
+    mode: str
+    account: str
+    instrument: str
+    side: str
+    quantity: int
+    adverse_entry: int
+    stop: int
+    expiry: int
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """Trusted synthetic observations in book increments and virtual UTC milliseconds."""
+
+    scope: str
+    revision: int
+    observed: int
+    quote_observed: int
+    armed: bool
+    reconciled: bool
+    lease: bool
+    protection: bool
+    halted: bool
+    occupied: bool
+    equity: int
+    daily_base: int
+    weekly_base: int
+    peak: int
+    other_risk: int
+    margin_used: int
+    available_margin: int
+    liquidity: int
+    bid: int
+    ask: int
+    evidence: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Reservation:
+    risk: int
+    notional: int
+    margin: int
+
+
+def _require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def _bounds(p: Policy, o: Request, s: Snapshot, now: int):
+    _require(type(p) is Policy and type(o) is Request and type(s) is Snapshot, "invalid types")
+    c = p.book.contract
+    _text("intent", o.intent)
+    _require(o.mode == "OFFLINE", "mode")
+    _require(o.account == c.account and s.scope == p.book.scope, "account")
+    _require(o.instrument == c.grid.identity.contract_id, "instrument")
+    _require(o.side in ("BUY", "SELL"), "side")
+    _require(s.armed is True, "disarmed")
+    _require(s.reconciled is True, "unreconciled")
+    _require(s.lease is True, "lease")
+    _require(s.protection is True, "protection")
+    _require(s.halted is False, "halt")
+    _require(s.occupied is False, "occupied")
+    _uint("clock", now)
+    for field in ("revision", "equity", "daily_base", "weekly_base", "peak"):
+        _uint(field, getattr(s, field), 1)
+    for field in (
+        "other_risk",
+        "margin_used",
+        "available_margin",
+        "liquidity",
+        "observed",
+        "quote_observed",
+    ):
+        _uint(field, getattr(s, field))
+    _require(s.peak >= s.equity, "peak below equity")
+    _require(0 <= now - s.observed <= p.max_age, "account_stale")
+    _require(0 <= now - s.quote_observed <= p.max_age, "quote_stale")
+    _uint("expiry", o.expiry)
+    index = c.session_index(now)
+    _require(
+        index >= 0
+        and c.session_index(s.quote_observed) == index
+        and s.quote_observed >= c.known_at,
+        "session",
+    )
+    _require(now < o.expiry <= c.sessions[index].end, "expiry")
+    for price in (s.bid, s.ask, o.adverse_entry, o.stop):
+        p.book.price(price)
+    _require(0 < s.ask - s.bid <= p.max_spread, "spread")
+    buy = o.side == "BUY"
+    _require(o.adverse_entry >= s.ask if buy else o.adverse_entry <= s.bid, "entry")
+    _require(o.stop < s.bid if buy else o.stop > s.ask, "stop_direction")
+    tick = int(p.tick_units)
+    loss = (abs(o.adverse_entry - o.stop) + p.gap_ticks) * tick + p.round_trip_fee
+    notional = max(o.adverse_entry, s.ask) * tick
+    fixed = exact_units(p.book.margin_per_step, p.book.quantum)
+    return loss, notional, fixed
+
+
+def _evaluate(p, s, quantity, bounds):
+    loss, value, fixed = bounds
+    risk = quantity * loss
+    notional = quantity * value
+    margin = max(quantity * fixed, (notional + 9) // 10)
+    total = s.other_risk + risk
+    _require(risk * 400 <= s.equity, "per_entry_risk")
+    _require(total * 200 <= s.equity, "aggregate_risk")
+    _require(notional <= s.equity, "notional")
+    _require((s.margin_used + margin) * 5 <= s.equity, "margin_cap")
+    _require(margin + p.buffer <= s.available_margin, "margin_available")
+    _require(quantity <= s.liquidity, "liquidity")
+    post = s.equity - total
+    _require(post * 100 >= 99 * s.daily_base, "daily_floor")
+    _require(post * 100 >= 98 * s.weekly_base, "weekly_floor")
+    _require(post * 100 >= 95 * s.peak, "drawdown_floor")
+    return Reservation(risk, notional, margin)
+
+
+def assess(p: Policy, o: Request, s: Snapshot, now: int) -> Reservation:
+    bounds = _bounds(p, o, s, now)
+    _uint("quantity", o.quantity, p.book.contract.min_steps)
+    _require(o.quantity <= p.book.contract.max_steps, "quantity")
+    return _evaluate(p, s, o.quantity, bounds)
+
+
+def capacity(p: Policy, o: Request, s: Snapshot, now: int) -> int:
+    """Largest integer step count passing all limits, or zero below minimum."""
+    bounds = _bounds(p, o, s, now)
+    low, high = 0, min(p.book.contract.max_steps, s.liquidity)
+    while low < high:
+        mid = (low + high + 1) // 2
+        try:
+            _evaluate(p, s, mid, bounds)
+        except ValueError:
+            high = mid - 1
+        else:
+            low = mid
+    return low if low >= p.book.contract.min_steps else 0
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    state: str
+    reserved: int
+    attempts: int
+    halted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Exposure:
+    filled: int
+    pending: int
+    risk: int
+    notional: int
+    margin: int
+
+
+@dataclass(frozen=True, slots=True)
+class Gate:
+    path: Path
+    policy: Policy
+
+    @classmethod
+    def create(cls, path: Path, policy: Policy):
+        _require(path.suffix == ".grogrisk" and type(policy) is Policy, "dedicated risk store")
+        with path.open("xb"):
+            pass
+        gate = cls(path, policy)
+        with gate._transaction(create=True) as db:
+            db.execute("PRAGMA application_id=1196577585")
+            db.execute("PRAGMA user_version=1")
+            db.execute(
+                "CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1),policy,halted,clock,peak)"
+            )
+            db.execute("INSERT INTO control VALUES(1,?,0,0,0)", (policy.key,))
+            db.execute("CREATE TABLE intents(token TEXT PRIMARY KEY,request,snapshot,created)")
+            db.execute(
+                "CREATE TABLE outbox(id INTEGER PRIMARY KEY CHECK(id=1),token,reserved,"
+                "notional,margin,state)"
+            )
+            db.execute("CREATE TABLE fills(seq INTEGER PRIMARY KEY,identity UNIQUE,body)")
+            db.execute("CREATE TABLE attempts(token TEXT PRIMARY KEY,at)")
+            db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY,reason,at)")
+        return gate
+
+    @contextmanager
+    def _transaction(self, create=False):
+        _require(self.path.suffix == ".grogrisk" and not self.path.is_symlink(), "risk path")
+        uri = self.path.resolve().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=2)) as db, db:
+            _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",), "journal")
+            db.execute("PRAGMA synchronous=FULL")
+            _require(db.execute("PRAGMA synchronous").fetchone() == (2,), "durability")
+            db.execute("BEGIN IMMEDIATE")
+            if not create:
+                _require(
+                    db.execute("PRAGMA application_id").fetchone() == (1196577585,)
+                    and db.execute("PRAGMA user_version").fetchone() == (1,),
+                    "schema",
+                )
+                _require(
+                    db.execute("SELECT policy FROM control WHERE id=1").fetchone()
+                    == (self.policy.key,),
+                    "policy",
+                )
+            yield db
+
+    def status(self) -> Status:
+        with self._transaction() as db:
+            row = db.execute("SELECT state,reserved FROM outbox").fetchone()
+            state, risk = row or ("EMPTY", 0)
+            halted = db.execute("SELECT halted FROM control").fetchone()[0]
+            attempts = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
+            # Pending means consumption committed, but the attempt outcome is unknown.
+            if state == "SEND_PENDING":
+                return Status("UNKNOWN", risk, attempts, True)
+            return Status(state, risk, attempts, bool(halted))
+
+    @staticmethod
+    def _audit(db, reason, now):
+        db.execute("INSERT INTO audit(reason,at) VALUES(?,?)", (reason, now))
+
+    def halt(self, reason: str, now: int):
+        _text("reason", reason)
+        _uint("clock", now)
+        with self._transaction() as db:
+            db.execute("UPDATE control SET halted=1")
+            self._audit(db, reason, now)
+
+    @contextmanager
+    def _checked(self, now, s):
+        _uint("clock", now)
+        failure = None
+        with self._transaction() as db:
+            halted, clock, peak = db.execute("SELECT halted,clock,peak FROM control").fetchone()
+            _require(halted == 0, "halted")
+            db.execute("SAVEPOINT decision")
+            try:
+                _require(now >= clock, "clock regression")
+                _require(type(s) is Snapshot, "snapshot")
+                _uint("peak", s.peak, 1)
+                _require(s.peak >= peak, "peak regression")
+                db.execute("UPDATE control SET clock=?,peak=?", (now, s.peak))
+                yield db
+                db.execute("RELEASE decision")
+            except ValueError as exc:
+                db.execute("ROLLBACK TO decision")
+                db.execute("RELEASE decision")
+                db.execute("UPDATE control SET clock=max(clock,?)", (now,))
+                if type(s) is Snapshot and type(s.peak) is int and 0 < s.peak < 2**63:
+                    db.execute("UPDATE control SET peak=max(peak,?)", (s.peak,))
+                failure = exc
+                if str(exc) not in {
+                    "outstanding_reservation",
+                    "already_consumed",
+                    "missing_approval",
+                    "quantity",
+                    "notional",
+                    "per_entry_risk",
+                    "liquidity",
+                    "expiry",
+                    "stop_direction",
+                }:
+                    db.execute("UPDATE control SET halted=1")
+                self._audit(db, str(exc), now)
+        if failure is not None:
+            raise failure
+
+    def reserve(self, o: Request, s: Snapshot, now: int) -> str:
+        with self._checked(now, s) as db:
+            existing = db.execute("SELECT snapshot FROM intents").fetchone()
+            if existing:
+                _require(existing == (canonical_json(asdict(s)),), "state_changed")
+                raise ValueError("outstanding_reservation")
+            budget = assess(self.policy, o, s, now)
+            request = canonical_json(asdict(o))
+            snapshot = canonical_json(asdict(s))
+            token = _digest([self.policy.key, request, snapshot, now])
+            db.execute("INSERT INTO intents VALUES(?,?,?,?)", (token, request, snapshot, now))
+            db.execute(
+                "INSERT INTO outbox VALUES(1,?,?,?,?,'APPROVED')",
+                (token, budget.risk, budget.notional, budget.margin),
+            )
+            self._audit(db, "reserved", now)
+        return token
+
+    def dispatch(self, token: str, o: Request, s: Snapshot, now: int, *, lose_reply=False):
+        """Commit consumption before the isolated simulator records a single attempt."""
+        with self._checked(now, s) as db:
+            row = db.execute(
+                "SELECT request,snapshot,created,reserved,notional,margin,state "
+                "FROM intents JOIN outbox USING(token) WHERE token=?",
+                (token,),
+            ).fetchone()
+            _require(row is not None, "missing_approval")
+            request, snapshot, created, risk, notional, margin, state = row
+            _require(state == "APPROVED", "already_consumed")
+            _require(
+                type(o) is Request and request == canonical_json(asdict(o)), "approval_mismatch"
+            )
+            _require(snapshot == canonical_json(asdict(s)), "state_changed")
+            _require(
+                token == _digest([self.policy.key, request, snapshot, created]), "token mismatch"
+            )
+            budget = assess(self.policy, o, s, now)
+            _require(budget == Reservation(risk, notional, margin), "reservation_mismatch")
+            db.execute("UPDATE outbox SET state='SEND_PENDING'")
+            self._audit(db, "consumed", now)
+        with self._transaction() as db:
+            _require(db.execute("SELECT halted FROM control").fetchone() == (0,), "halted")
+            saved = db.execute("SELECT token,reserved,notional,margin,state FROM outbox").fetchone()
+            _require(
+                saved == (token, budget.risk, budget.notional, budget.margin, "SEND_PENDING"),
+                "pending mismatch",
+            )
+            _require(db.execute("SELECT clock FROM control").fetchone() == (now,), "clock changed")
+            db.execute("INSERT INTO attempts VALUES(?,?)", (token, now))
+            db.execute("UPDATE outbox SET state=?", ("UNKNOWN" if lose_reply else "SUBMITTED",))
+            if lose_reply:
+                db.execute("UPDATE control SET halted=1")
+            self._audit(db, "lost_reply" if lose_reply else "simulated_attempt", now)
+        if lose_reply:
+            raise TimeoutError("simulated lost response")
+
+    def observe_fill(self, token: str, fact: Fact, *, protected_steps: int) -> Exposure:
+        """Consume a synthetic entry observation even when halted. Never release an unknown."""
+        failure = None
+        with self._transaction() as db:
+            db.execute("SAVEPOINT observation")
+            try:
+                exposure = self._observe(db, token, fact, protected_steps)
+            except ValueError as exc:
+                db.execute("ROLLBACK TO observation")
+                db.execute("UPDATE control SET halted=1")
+                self._audit(db, str(exc), db.execute("SELECT clock FROM control").fetchone()[0])
+                failure = exc
+            db.execute("RELEASE observation")
+        if failure is not None:
+            raise failure
+        return exposure
+
+    def _observe(self, db, token, fact, protected_steps):
+        p = self.policy
+        _require(
+            type(fact) is Fact and fact.kind is Kind.FILL and fact.scope == p.book.scope,
+            "unbound fill",
+        )
+        row = db.execute(
+            "SELECT request,snapshot,created,at FROM intents JOIN attempts "
+            "USING(token) WHERE token=?",
+            (token,),
+        ).fetchone()
+        _require(row is not None, "unknown attempt")
+        request, snapshot, created, attempted = row
+        _require(token == _digest([p.key, request, snapshot, created]), "binding")
+        o = Request(**json.loads(request))
+        s = Snapshot(**json.loads(snapshot))
+        _require(fact.at >= attempted and (fact.steps > 0) == (o.side == "BUY"), "fill mismatch")
+        body = canonical_json(fact.record())
+        prior = db.execute("SELECT body FROM fills WHERE identity=?", (fact.identity,)).fetchone()
+        if prior:
+            _require(prior == (body,), "conflicting fill")
+        else:
+            db.execute("INSERT INTO fills(identity,body) VALUES(?,?)", (fact.identity, body))
+        fills = [_decode(r[0]) for r in db.execute("SELECT body FROM fills ORDER BY seq")]
+        statement = project(p.book, fills)[-1]
+        filled = abs(statement.position)
+        remaining = max(0, o.quantity - filled)
+        unit_loss, value, fixed = _bounds(p, o, s, attempted)
+        tick = int(p.tick_units)
+        risk = remaining * unit_loss
+        notional = remaining * value
+        for fill in fills:
+            qty = abs(fill.steps)
+            distance = (fill.ticks - o.stop) if o.side == "BUY" else (o.stop - fill.ticks)
+            fee = ceil(Fraction(fill.fee) / Fraction(p.book.quantum))
+            risk += qty * (max(0, distance) + p.gap_ticks) * tick + max(
+                qty * p.round_trip_fee, 2 * fee
+            )
+            notional += qty * fill.ticks * tick
+        margin = max((filled + remaining) * fixed, (notional + 9) // 10)
+        for amount in (risk, notional, margin):
+            _uint("exposure", amount)
+        post = s.equity - s.other_risk - risk
+        if (
+            type(protected_steps) is not int
+            or protected_steps != filled
+            or filled > o.quantity
+            or risk * 400 > s.equity
+            or (s.other_risk + risk) * 200 > s.equity
+            or notional > s.equity
+            or (s.margin_used + margin) * 5 > s.equity
+            or margin + p.buffer > s.available_margin
+            or post * 100 < max(99 * s.daily_base, 98 * s.weekly_base, 95 * s.peak)
+            or any((f.ticks <= o.stop if o.side == "BUY" else f.ticks >= o.stop) for f in fills)
+        ):
+            db.execute("UPDATE control SET halted=1")
+            self._audit(db, "fill protection or risk breach", fact.at)
+        db.execute(
+            "UPDATE outbox SET reserved=?,notional=?,margin=? WHERE token=?",
+            (risk, notional, margin, token),
+        )
+        if not prior:
+            self._audit(db, "fill observed", fact.at)
+        return Exposure(filled, remaining, risk, notional, margin)
+
+
+def reconcile(
+    p: Policy,
+    o: Request,
+    s: Snapshot,
+    manifest: Manifest,
+    quote: QuoteEvent,
+    path: Path,
+    expected_tip: str,
+    now: int,
+) -> Snapshot:
+    """Check trusted synthetic controls against a decoded B1 quote and pinned B2a journal."""
+    _text("expected tip", expected_tip)
+    _require(
+        type(manifest) is Manifest and manifest.contract == p.book.contract, "contract mismatch"
+    )
+    manifest.check(quote)
+    _bounds(p, o, s, now)
+    _require(
+        quote.stamp.available_at_ms <= now
+        and (quote.stamp.event_time_ms, quote.bid_ticks, quote.ask_ticks)
+        == (s.quote_observed, s.bid, s.ask),
+        "quote mismatch",
+    )
+    size = quote.ask_size_steps if o.side == "BUY" else quote.bid_size_steps
+    _require(size is not None and s.liquidity <= size, "unverified liquidity")
+    history = read(path, p.book, expected_tip=expected_tip)
+    _require(not history.blocked and history.rows, "unreconciled ledger")
+    row = history.rows[-1]
+    _require(not row.position and row.at <= s.observed, "occupied or stale")
+    mark = row.mark(p.book, s.bid, s.ask, now)
+    unit = Fraction(p.book.quantum)
+    _require(
+        mark.equity == s.equity * unit
+        and row.margin == s.margin_used * unit
+        and s.available_margin * unit <= mark.free,
+        "account mismatch",
+    )
+    evidence = _digest([history.tip, manifest.fingerprint, quote.canonical_record()])
+    return replace(s, evidence=evidence)
