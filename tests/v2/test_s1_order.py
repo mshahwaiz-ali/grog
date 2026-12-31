@@ -189,6 +189,71 @@ def test_registered_first_s1_cycle_from_verified_input(tmp_path, vector):
         assert h.facts[-1].ticks == profile.s1.target
 
 
+def test_repeat_profile_rejects_short_and_corrupt_rows(tmp_path, vector):
+    import sqlite3
+
+    from grog.domain.enums import Side
+    from grog.v2.execution_profile import ExecutionProfile, bind_profile, read_profile
+
+    _, policy, profile, ready, _ = vector
+    sell = replace(profile.s1, side="SELL", target=profile.s1.stop, stop=profile.s1.target)
+    repeat = (ready.strategy, ready.scope, False, ready.signal.signal_id)
+    with pytest.raises(ValueError, match="S1 repeat configuration"):
+        ExecutionProfile(profile.friction, profile.window, sell.trigger, sell, repeat)
+    with pytest.raises(ValueError, match="short disabled"):
+        freeze_order(replace(ready, signal=replace(ready.signal, side=Side.SELL)),
+                     FRICTION, short_allowed=False)
+    stored = ExecutionProfile(profile.friction, profile.window, profile.trigger_seq, profile.s1,
+                              (ready.strategy, ready.scope, True, ready.signal.signal_id))
+    gate = Gate.create(tmp_path / "orders.grogrisk", policy)
+    bind_profile(gate, stored)
+    with sqlite3.connect(gate.path) as db:
+        db.execute("UPDATE execution_profile SET body='{}'")
+    with gate._transaction() as db, pytest.raises(ValueError, match="execution profile mismatch"):
+        read_profile(db)
+    other = Gate.create(tmp_path / "ambiguous.grogrisk", policy)
+    bind_profile(other, stored)
+    with sqlite3.connect(other.path) as db:
+        db.execute("CREATE TABLE cycle_bindings(token TEXT PRIMARY KEY,prior_tip TEXT,"
+                   "manifest TEXT,quote_body TEXT,seen_body TEXT)")
+        db.execute("INSERT INTO intents VALUES('t1','{}','{}',1)")
+        db.execute("INSERT INTO intents VALUES('t2','{}','{}',1)")
+    with other._transaction() as db, pytest.raises(ValueError, match="ambiguous S1 cycle"):
+        read_profile(db)
+
+
+def test_first_only_pin_rejects_repeated_s1(tmp_path, vector):
+    from test_s1_replay import registered
+
+    from grog.v2.boundary import Session
+    from grog.v2.ledger import create_empty
+    from grog.v2.trial_entry import open_first, simulator_pin
+
+    _, policy, _, ready, _ = vector
+    end = T10 + 11 * 24 * H
+    sessions = (SessionWindow(T10, end, end - 1),)
+    contract = replace(policy.book.contract, sessions=(Session(T10, end),))
+    policy = replace(policy, book=replace(policy.book, contract=contract))
+    q = replace(ready.observation, bid_size_steps=2, ask_size_steps=2)
+    pin = simulator_pin(FRICTION, True, checked=True, s1=True)
+    with pytest.raises(ValueError, match="repeat mode"):
+        simulator_pin(FRICTION, True, checked=True, repeat=True)
+    registry, attempt, args = registered(tmp_path, [q], sessions=sessions,
+                                         window=Window(T10, end), execution=(policy, pin))
+    ledger = tmp_path / "opening.grogledger"
+    create_empty(ledger, policy.book)
+    gate = Gate.create(tmp_path / "fixture.grogrisk", policy)
+    s = replace(S, scope=policy.book.scope, observed=q.stamp.received_time_ms,
+                quote_observed=q.stamp.event_time_ms, bid=q.bid_ticks, ask=q.ask_ticks,
+                liquidity=2)
+    with pytest.raises(ValueError, match="trial pins"):
+        with open_first(registry, attempt, **args, gate=gate, ledger=ledger, snapshot=s,
+                        strategy=None, checked=True, repeat=True, friction=FRICTION,
+                        short_allowed=True):
+            pass
+    assert gate.status().attempts == 0
+
+
 def test_repeat_s1_from_registered_stream(tmp_path, vector):
     from test_s1_replay import registered
 

@@ -2,7 +2,19 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — repeated S1 offline candidate
+## Current continuation — repeated S1 adversarial candidate
+
+Parent 8f7e5baf3d3ab09d10d1fad926b4e3fd5fd49ea7. **8/15 accepted (53.3%).
+B3a partial. G01 draft.** Read the adversarial repeated S1 entry at the end
+of [31](31-b3a.md). checked-s1-repeat-v1 still has no dedicated terminal
+result and is not accepted. The natural three-cycle fixture cancels three
+unfilled entries; it is not three filled round trips. The older synthetic
+tail remains the filled second-cycle evidence. Next, add a versioned S1
+terminal result only for streams whose fills, cancellations, vetoes and
+unfilled cycles are all retained. Do not reuse the H1 report. Continue items
+2–5 below. Preserve all five local stashes.
+
+## Prior continuation — repeated S1 offline candidate
 
 Parent fdb4afe6beafb8dc68ee79e6d2ba679c0535da4b. **8/15 accepted (53.3%).
 B3a partial. G01 draft.** Read the final repeated S1 entry in [31](31-b3a.md).

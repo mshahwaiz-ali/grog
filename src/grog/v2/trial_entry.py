@@ -17,6 +17,12 @@ from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
 from grog.v2.s1_order import freeze_order
 from grog.v2.strategy import Action, Strategy, decide
 
+_SOFT_ROTATION = frozenset({
+    "outstanding_reservation", "already_consumed", "missing_approval", "quantity",
+    "notional", "per_entry_risk", "liquidity", "expiry", "stop_direction",
+    "insufficient S1 capacity",
+})
+
 
 def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
@@ -286,20 +292,30 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
 
     def rotate(step, proof, account, archive_tip):
         nonlocal life
-        registry.view(expected_tip)
-        bracket = None
-        if s1:
-            _require(repeat, "single S1 cycle only")
-            bracket, order = _s1_order(gate.policy, step, friction, short_allowed, account)
-        else:
-            intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
-                            entries_allowed=step.before_cutoff)
-            _require(intent.action is Action.ENTER, "no entry proposal")
-            order = _open_order(gate.policy, profile, intent, step, account)
         now = step.observation.stamp.received_time_ms
-        rotated = rotate_cycle(life, proof, order, account, source, step.observation, now,
-                               expected_tip=archive_tip, comparator=step.comparator)
-        gate.dispatch(rotated.token, order, rotated.snapshot, now)
+        try:
+            registry.view(expected_tip)
+            bracket = None
+            if s1:
+                _require(repeat, "single S1 cycle only")
+                bracket, order = _s1_order(gate.policy, step, friction, short_allowed, account)
+            else:
+                intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
+                                entries_allowed=step.before_cutoff)
+                _require(intent.action is Action.ENTER, "no entry proposal")
+                order = _open_order(gate.policy, profile, intent, step, account)
+            rotated = rotate_cycle(life, proof, order, account, source, step.observation, now,
+                                   expected_tip=archive_tip, comparator=step.comparator)
+            gate.dispatch(rotated.token, order, rotated.snapshot, now)
+        except ValueError as exc:
+            if s1 and life is not None and not life.gate.status().halted:
+                reason = str(exc)
+                if reason not in _SOFT_ROTATION:
+                    life.gate.halt(reason, now)
+                elif reason == "insufficient S1 capacity":
+                    with life.gate._transaction() as db:
+                        life.gate._audit(db, reason, now)
+            raise
         life = Lifecycle(gate, rotated.token)
         if checked:
             schedule.statement = FixtureStatement.submitted(

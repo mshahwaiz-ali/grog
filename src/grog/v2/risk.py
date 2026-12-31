@@ -316,6 +316,16 @@ class Gate:
                 )
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='uncertainty'").fetchone():
                 db.execute("UPDATE uncertainty SET latched=1")
+            from grog.v2.execution_profile import read_profile
+
+            profile = read_profile(db)
+            active = db.execute("SELECT token FROM outbox").fetchone()
+            if profile and profile.repeat and active and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='cycle_bindings'"
+            ).fetchone():
+                from grog.v2.cycle_history import _active_prefix
+
+                _active_prefix(db, self, active[0])
             self._audit(db, "restart reconciliation required", now)
         return self.status()
 

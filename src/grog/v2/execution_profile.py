@@ -103,31 +103,56 @@ def base_profile(db):
     _require(pin and exists, "lost execution profile")
     row = db.execute("SELECT body FROM execution_profile WHERE id=1").fetchone()
     _require(row, "missing execution profile")
-    data = json.loads(row[0])
-    f = data["friction"]
-    f["case"] = Stress(f["case"])
-    bracket = FrozenOrder(**data["s1"]) if "s1" in data else None
-    profile = ExecutionProfile(Friction(**f), Window(**data["window"]),
-                               data["trigger_seq"], bracket,
-                               tuple(data["repeat"]) if "repeat" in data else None)
+    try:
+        data = json.loads(row[0])
+        f = data["friction"]
+        f["case"] = Stress(f["case"])
+        bracket = FrozenOrder(**data["s1"]) if "s1" in data else None
+        repeat = tuple(data["repeat"]) if "repeat" in data else None
+        profile = ExecutionProfile(Friction(**f), Window(**data["window"]),
+                                   data["trigger_seq"], bracket, repeat)
+    except (TypeError, KeyError) as exc:
+        raise ValueError("execution profile mismatch") from exc
     _require(pin == ("execution-v1 " + profile.key,), "execution profile mismatch")
     return profile
 
 
 def rotation_profile(base, evidence):
     """Decode the token-bound trigger without modifying the original session pin."""
-    version, key, binding, signal, data = json.loads(evidence)
+    try:
+        version, key, binding, signal, data = json.loads(evidence)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("S1 cycle evidence") from exc
     _require(version == "s1-cycle-v1" and key == base.key and type(signal) is str
              and signal and canonical_json([version, key, binding, signal, data]) == evidence,
              "S1 cycle evidence")
-    bracket = FrozenOrder(**data)
+    try:
+        bracket = FrozenOrder(**data)
+    except (TypeError, KeyError) as exc:
+        raise ValueError("S1 cycle evidence") from exc
     return replace(base, s1=bracket, trigger_seq=bracket.trigger), binding, signal
 
 
 def read_profile(db):
     base = base_profile(db)
-    if base and base.repeat:
-        row = db.execute("SELECT snapshot FROM intents").fetchone()
-        if row and db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_bindings'").fetchone():
-            return rotation_profile(base, json.loads(row[0])["evidence"])[0]
-    return base
+    if not (base and base.repeat):
+        return base
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_bindings'").fetchone():
+        return base
+    rows = db.execute("SELECT token,snapshot FROM intents").fetchall()
+    if not rows:
+        return base
+    _require(len(rows) == 1, "ambiguous S1 cycle")
+    token, body = rows[0]
+    try:
+        evidence = json.loads(body)["evidence"]
+        bound = db.execute(
+            "SELECT quote_body FROM cycle_bindings WHERE token=?", (token,)
+        ).fetchone()
+        qrow = json.loads(bound[0]) if bound else None
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        raise ValueError("S1 cycle evidence") from exc
+    profile, _, _ = rotation_profile(base, evidence)
+    _require(type(qrow) is list and len(qrow) == 4 and qrow[0] == profile.trigger_seq,
+             "missing cycle binding")
+    return profile
