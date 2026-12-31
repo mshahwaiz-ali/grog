@@ -9,9 +9,11 @@ import resource
 import sqlite3
 import stat
 import tempfile
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
-from time import perf_counter, perf_counter_ns
+from threading import Event, Thread
+from time import perf_counter_ns
 
 import pytest
 from test_trial_run import args_for
@@ -121,9 +123,7 @@ def _workload(args, body, receipt, stats):
     )
 
 
-def _profile(folder, case):
-    # Keep temporary verified copies and replay databases under the sampled root.
-    tempfile.tempdir = str(folder)
+def _collect_profile(folder, case):
     profile = cProfile.Profile()
     args, body, elapsed, receipt = _cell(folder, case, profile)
     stats = {row.code: row for row in profile.getstats()}
@@ -153,10 +153,23 @@ def _profile(folder, case):
         row = stats.get(func.__code__)
         sample[name + "_s"] = getattr(row, "totaltime", 0)
         sample[name + "_calls"] = getattr(row, "callcount", 0)
+    return sample, body
+
+
+def _profile(folder, case):
+    # Measure within the spawned worker, including anonymous replay spools.
+    # No cross-process /proc access or privileged inspection is required.
+    tempfile.tempdir = str(folder)
+    with _sample_disk(folder) as disk:
+        sample, body = _collect_profile(folder, case)
+    retained = _disk_sample(folder)
+    sample.update(disk, retained_allocated=retained,
+                  sampled_peak_allocated=max(disk["sampled_peak_allocated"], retained),
+                  max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     (folder / "sample.json").write_text(json.dumps([sample, body]))
 
 
-def _disk_sample(folder, pid=None):
+def _disk_sample(folder, *, open_files=False):
     # Linux st_blocks counts 512-byte units. Count each inode once, including
     # the anonymous/unlinked TemporaryFile replay spool held by the worker.
     files = {}
@@ -170,12 +183,9 @@ def _disk_sample(folder, pid=None):
                 continue
             if stat.S_ISREG(info.st_mode):
                 files[info.st_dev, info.st_ino] = info.st_blocks * 512
-    if pid is not None:
+    if open_files:
         prefix = str(folder.resolve()) + os.sep
-        try:
-            descriptors = tuple(Path(f"/proc/{pid}/fd").iterdir())
-        except FileNotFoundError:
-            descriptors = ()
+        descriptors = tuple(Path("/proc/self/fd").iterdir())
         for fd in descriptors:
             try:
                 name = os.readlink(fd)
@@ -192,18 +202,46 @@ def _disk_sample(folder, pid=None):
     return sum(files.values())
 
 
+@contextmanager
+def _sample_disk(folder):
+    """Sample from the worker's own process; fail if measurements are unavailable."""
+    stop = Event()
+    stats = dict(disk_samples=0, sampled_peak_allocated=0)
+    failures = []
+
+    def scan():
+        allocated = _disk_sample(folder, open_files=True)
+        stats["disk_samples"] += 1
+        stats["sampled_peak_allocated"] = max(stats["sampled_peak_allocated"], allocated)
+
+    def watch():
+        try:
+            while not stop.wait(0.002):
+                scan()
+        except Exception as exc:
+            failures.append(exc)
+            stop.set()
+
+    scan()
+    sampler = Thread(target=watch, name="profile-disk-sampler")
+    sampler.start()
+    try:
+        yield stats
+    finally:
+        stop.set()
+        sampler.join()
+    if failures:
+        raise failures[0]
+    scan()
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_profile_matches_uninstrumented_cell(tmp_path, case):
     folder = tmp_path / "profiled"
     worker = multiprocessing.get_context("spawn").Process(target=_profile, args=(folder, case))
     worker.start()
     try:
-        deadline = perf_counter() + 45
-        peak = samples = 0
-        while worker.is_alive() and perf_counter() < deadline:
-            peak = max(peak, _disk_sample(folder, worker.pid))
-            samples += 1
-            worker.join(timeout=0.002)
+        worker.join(timeout=45)
         assert worker.exitcode == 0
     finally:
         if worker.is_alive():
@@ -211,9 +249,9 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
             worker.join(timeout=5)
     sample, measured = json.loads((folder / "sample.json").read_text())
     retained = _disk_sample(folder)
-    sample.update(case=case, disk_samples=samples, sampled_peak_allocated=max(peak, retained),
-                  retained_allocated=retained)
-    assert samples and retained > 0
+    sample["case"] = case
+    assert sample["disk_samples"] >= 2 and retained > 0
+    assert sample["retained_allocated"] == retained
     _, reference, _, _ = _cell(tmp_path / "reference", case)
     # The durable claim binds independent directory and gate inodes.
     assert measured.pop("claim") != reference.pop("claim")
@@ -248,5 +286,18 @@ def test_disk_sample_counts_open_unlinked_spool_and_deduplicates_inode(tmp_path)
         spool.flush()
         allocated = os.fstat(spool.fileno()).st_blocks * 512
         assert allocated > 0
-        assert _disk_sample(tmp_path, os.getpid()) == before + allocated
-    assert _disk_sample(tmp_path, os.getpid()) == before
+        assert _disk_sample(tmp_path, open_files=True) == before + allocated
+        with _sample_disk(tmp_path) as stats:
+            assert stats["sampled_peak_allocated"] == before + allocated
+        assert stats["disk_samples"] >= 2
+    assert _disk_sample(tmp_path, open_files=True) == before
+
+def test_disk_sampler_does_not_silently_drop_missing_descriptor_evidence(tmp_path, monkeypatch):
+    def denied(_folder, *, open_files):
+        assert open_files
+        raise PermissionError("descriptor evidence unavailable")
+
+    monkeypatch.setattr(__import__(__name__), "_disk_sample", denied)
+    with pytest.raises(PermissionError, match="descriptor evidence unavailable"):
+        with _sample_disk(tmp_path):
+            pytest.fail("measurement should stop before executing")
