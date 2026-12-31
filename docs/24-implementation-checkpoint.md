@@ -11,8 +11,9 @@ Two files keep their own digests, combine only through segment-set-v1, and
 reconstruct the same bars. A changed contract is rejected. development_cells
 lists train then forward and excludes the holdout. walk_forward calls a
 supplied executor for those cells only. A session gap is omitted from the schedule. The small two-segment
-read is bounded below one second. Contract changes, trial execution,
-combined regression and B3a acceptance remain open. Preserve five stashes.
+read is bounded below one second. The three-cycle S1 call measured 28.85s.
+Contract changes, combined regression and B3a acceptance remain open.
+Preserve five stashes.
 
 ## Prior continuation — predicted stressed S1 reduction
 
