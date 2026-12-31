@@ -18,14 +18,27 @@ from grog.v2.s1_order import freeze_order
 from grog.v2.strategy import Action, Strategy, decide
 
 
-def simulator_pin(friction, short_allowed, *, checked=False, s1=False):
+def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
+    _require(type(repeat) is bool and (not repeat or s1 is True), "repeat mode")
     model = "checked-h1-v4" if checked else "first-h1-v1"
     if s1:
         _require(checked, "S1 requires checked execution")
-        model = "checked-s1-first-v1"
+        model = "checked-s1-repeat-v1" if repeat else "checked-s1-first-v1"
     return _digest([model, asdict(friction), short_allowed])
+
+
+def _s1_order(policy, step, friction, short_allowed, snapshot):
+    current = step.comparator
+    _require(step.before_cutoff and len(current.ready) == 1
+             and current.ready[0] in current.unblocked, "ambiguous or blocked READY")
+    bracket = freeze_order(current.ready[0], friction, short_allowed=short_allowed)
+    stressed = replace(snapshot, liquidity=friction.depth(snapshot.liquidity))
+    proposal = bracket.request(policy, policy.book.contract.min_steps)
+    qty = capacity(policy, proposal, stressed, bracket.ready_ms)
+    _require(qty > 0, "insufficient S1 capacity")
+    return bracket, bracket.request(policy, qty)
 
 
 def _open_order(policy, profile, intent, step, snapshot):
@@ -234,7 +247,8 @@ class _Remaining:
 
     def rotate(self, proof, account, *, archive_tip):
         step, self._current = self._current, None
-        _require(step is not None and step.frame is not None, "missing rotation frame")
+        _require(step is not None and (step.frame is not None or step.comparator is not None),
+                 "missing rotation frame")
         try:
             if self.statement:
                 _require(proof == self.statement.proof, "fixture proof mismatch")
@@ -255,7 +269,7 @@ class _Remaining:
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
-                snapshot: Snapshot, checked=False, _trace=None):
+                snapshot: Snapshot, checked=False, repeat=False, _trace=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -263,7 +277,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     _require(len(matches) == 1 and (s1 or type(strategy) is Strategy), "active trial")
     manifest = matches[0]
     pins = dict(manifest.pins)
-    simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1)
+    simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1, repeat=repeat)
     _require(pins["policy"] == gate.policy.key
              and pins["simulator"] == simulator,
              "trial pins")
@@ -272,21 +286,26 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
 
     def rotate(step, proof, account, archive_tip):
         nonlocal life
-        _require(not s1, "single S1 cycle only")
         registry.view(expected_tip)
-        intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
-                        entries_allowed=step.before_cutoff)
-        _require(intent.action is Action.ENTER, "no entry proposal")
-        order = _open_order(gate.policy, profile, intent, step, account)
+        bracket = None
+        if s1:
+            _require(repeat, "single S1 cycle only")
+            bracket, order = _s1_order(gate.policy, step, friction, short_allowed, account)
+        else:
+            intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
+                            entries_allowed=step.before_cutoff)
+            _require(intent.action is Action.ENTER, "no entry proposal")
+            order = _open_order(gate.policy, profile, intent, step, account)
         now = step.observation.stamp.received_time_ms
         rotated = rotate_cycle(life, proof, order, account, source, step.observation, now,
-                               expected_tip=archive_tip)
+                               expected_tip=archive_tip, comparator=step.comparator)
         gate.dispatch(rotated.token, order, rotated.snapshot, now)
         life = Lifecycle(gate, rotated.token)
         if checked:
             schedule.statement = FixtureStatement.submitted(
                 gate.policy, friction, order, rotated.token, step.observation,
                 previous=schedule.statement)
+        schedule.bracket = bracket
         schedule.expiry = order.expiry
         schedule.flatten = step.flatten_at if checked else None
         return life, rotated.history
@@ -311,16 +330,12 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 current = step.comparator
                 if not current.ready or not step.before_cutoff:
                     continue
-                _require(len(current.ready) == 1 and current.ready[0] in current.unblocked,
-                         "ambiguous or blocked READY")
-                bracket = freeze_order(current.ready[0], friction, short_allowed=short_allowed)
-                profile = ExecutionProfile(friction, window, stamp.arrival_sequence, bracket)
-                stressed = replace(snapshot, liquidity=friction.depth(snapshot.liquidity))
-                minimum = gate.policy.book.contract.min_steps
-                proposal = bracket.request(gate.policy, minimum)
-                qty = capacity(gate.policy, proposal, stressed, now)
-                _require(qty > 0, "insufficient S1 capacity")
-                order = bracket.request(gate.policy, qty)
+                bracket, order = _s1_order(gate.policy, step, friction, short_allowed, snapshot)
+                ready = current.ready[0]
+                config = (ready.strategy, ready.scope, short_allowed,
+                          ready.signal.signal_id) if repeat else None
+                profile = ExecutionProfile(friction, window, stamp.arrival_sequence,
+                                           bracket, config)
             else:
                 if step.frame is None:
                     continue

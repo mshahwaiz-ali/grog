@@ -381,7 +381,7 @@ class Gate:
                 )
             return self._reserve(db, o, s, now)
 
-    def _reserve(self, db, o, s, now):
+    def _reserve(self, db, o, s, now, *, rotating=False):
         existing = db.execute("SELECT snapshot FROM intents").fetchone()
         if existing:
             _require(existing == (canonical_json(asdict(s)),), "state_changed")
@@ -390,6 +390,10 @@ class Gate:
 
         budget = assess(self.policy, o, s, now)
         profile = read_profile(db)
+        if rotating and profile and profile.repeat:
+            from grog.v2.execution_profile import rotation_profile
+
+            profile = rotation_profile(profile, s.evidence)[0]
         if profile:
             profile.check_request(self.policy, o, s, now)
         request = canonical_json(asdict(o))

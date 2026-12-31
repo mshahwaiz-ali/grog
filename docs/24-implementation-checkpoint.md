@@ -2,7 +2,17 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — checked execution and evidence
+## Current continuation — repeated S1 offline candidate
+
+Parent fdb4afe6beafb8dc68ee79e6d2ba679c0535da4b. **8/15 accepted (53.3%).
+B3a partial. G01 draft.** Read the final repeated S1 entry in [31](31-b3a.md).
+The explicit checked-s1-repeat-v1 path in trial_entry.open_first now supports
+caller-driven rotation. A registered synthetic two-cycle test passed. No S1
+terminal reporting or acceptance yet. First audit negative cases and replay
+parity, then integrate dedicated terminal evidence. Continue items 2–5 below.
+The prior first-only pin remains available. Preserve all five local stashes.
+
+## Prior continuation — checked execution and evidence
 
 Baseline 661fe61a6729af224ef4c68ddcf01b6c9d833cac. Thirteen implementation
 increments through 52d3a4941a9450a7a76dfb6d142dae9b7b7d8644. **8/15 accepted

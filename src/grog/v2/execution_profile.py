@@ -18,7 +18,16 @@ class ExecutionProfile:
     trigger_seq: int
     s1: FrozenOrder | None = None
 
+    # Frozen strategy, epoch scope, short permission and first signal ID.
+    repeat: tuple[str, str, bool, str] | None = None
+
     def __post_init__(self):
+        if self.repeat is not None:
+            strategy, scope, short, signal = self.repeat
+            _require(self.s1 is not None and type(self.repeat) is tuple
+                     and all(type(x) is str and x for x in (strategy, scope, signal))
+                     and type(short) is bool and (short or self.s1.side == "BUY"),
+                     "S1 repeat configuration")
         _require(type(self.friction) is Friction and type(self.window) is Window, "profile")
         _uint("trigger", self.trigger_seq, 1)
 
@@ -32,6 +41,8 @@ class ExecutionProfile:
         body = asdict(self)
         if self.s1 is None:
             del body["s1"]
+        if self.repeat is None:
+            del body["repeat"]
         return body
 
     @property
@@ -83,7 +94,7 @@ def bind_profile(gate, profile: ExecutionProfile):
         gate._audit(db, "execution-v1 " + profile.key, profile.window.start)
 
 
-def read_profile(db):
+def base_profile(db):
     pin = db.execute("SELECT reason FROM audit WHERE seq=1 AND reason LIKE 'execution-v1 %' "
                      ).fetchone()
     exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='execution_profile'").fetchone()
@@ -97,6 +108,26 @@ def read_profile(db):
     f["case"] = Stress(f["case"])
     bracket = FrozenOrder(**data["s1"]) if "s1" in data else None
     profile = ExecutionProfile(Friction(**f), Window(**data["window"]),
-                               data["trigger_seq"], bracket)
+                               data["trigger_seq"], bracket,
+                               tuple(data["repeat"]) if "repeat" in data else None)
     _require(pin == ("execution-v1 " + profile.key,), "execution profile mismatch")
     return profile
+
+
+def rotation_profile(base, evidence):
+    """Decode the token-bound trigger without modifying the original session pin."""
+    version, key, binding, signal, data = json.loads(evidence)
+    _require(version == "s1-cycle-v1" and key == base.key and type(signal) is str
+             and signal and canonical_json([version, key, binding, signal, data]) == evidence,
+             "S1 cycle evidence")
+    bracket = FrozenOrder(**data)
+    return replace(base, s1=bracket, trigger_seq=bracket.trigger), binding, signal
+
+
+def read_profile(db):
+    base = base_profile(db)
+    if base and base.repeat:
+        row = db.execute("SELECT snapshot FROM intents").fetchone()
+        if row and db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_bindings'").fetchone():
+            return rotation_profile(base, json.loads(row[0])["evidence"])[0]
+    return base

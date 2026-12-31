@@ -187,3 +187,71 @@ def test_registered_first_s1_cycle_from_verified_input(tmp_path, vector):
         result = reconcile_archive(gate, expected_tip=h.tip)
         assert len(result.trips) == 1 and marks["last"] == str(result.cash)
         assert h.facts[-1].ticks == profile.s1.target
+
+
+def test_repeat_s1_from_registered_stream(tmp_path, vector):
+    from test_s1_replay import registered
+
+    from grog.v2.boundary import Session
+    from grog.v2.cycle_history import archive_cycle, genesis
+    from grog.v2.cycle_statement import reconcile_archive
+    from grog.v2.execution_profile import base_profile, read_profile
+    from grog.v2.ledger import create_empty
+    from grog.v2.trial_entry import open_first, simulator_pin
+
+    _, policy, _, ready, _ = vector
+    events = []
+    for old in stress_stream(days=15).quotes:
+        q = tick(old.ingest_order, old.provider_time_ms, received=old.received_time_ms,
+                 key=old.source_event_key, bid=exact_units(old.bid, GRID.price_tick),
+                 ask=exact_units(old.ask, GRID.price_tick))
+        events.append(replace(q, bid_size_steps=2, ask_size_steps=2))
+        if old.ingest_order == 15586:
+            break
+    now = q.stamp.received_time_ms
+    for i, bid, ask in ((1, q.bid_ticks, q.ask_ticks), (2, q.bid_ticks, q.ask_ticks),
+                        (3, 412500, 412501)):
+        events.append(replace(tick(15586 + i, now + i, bid=bid, ask=ask),
+                              bid_size_steps=2, ask_size_steps=2))
+    end = (now // H + 1) * H
+    sessions = (SessionWindow(T10, end, end - 1),)
+    contract = replace(policy.book.contract, sessions=(Session(T10, end),))
+    policy = replace(policy, book=replace(policy.book, contract=contract))
+    pin = simulator_pin(FRICTION, True, checked=True, s1=True, repeat=True)
+    assert pin != simulator_pin(FRICTION, True, checked=True, s1=True)
+    registry, attempt, args = registered(tmp_path, events, sessions=sessions,
+                                         window=Window(T10, end), execution=(policy, pin))
+    ledger = tmp_path / "opening.grogledger"
+    create_empty(ledger, policy.book)
+    gate = Gate.create(tmp_path / "fixture.grogrisk", policy)
+
+    def account(q, revision, cash):
+        return replace(S, scope=policy.book.scope, observed=q.stamp.received_time_ms,
+                       quote_observed=q.stamp.event_time_ms, bid=q.bid_ticks,
+                       ask=q.ask_ticks, liquidity=2, revision=revision,
+                       equity=cash, available_margin=cash)
+
+    s = account(ready.observation, 1, 10000000)
+    with open_first(registry, attempt, **args, gate=gate, ledger=ledger, snapshot=s,
+                    strategy=None, checked=True, repeat=True, friction=FRICTION,
+                    short_allowed=True) as (life, steps):
+        tip = genesis(policy)
+        positions = []
+        for step in steps:
+            if step.comparator.ready:
+                proof = steps.statement.proof
+                assert not proof.position
+                snapshot = account(step.observation, 2, int(proof.cash * 100))
+                life, history = steps.rotate(proof, snapshot, archive_tip=tip)
+                tip = history.tip
+                with gate._transaction() as db:
+                    assert base_profile(db).trigger_seq == 15301
+                    assert read_profile(db).trigger_seq == 15586
+            else:
+                positions.append(steps.match().position)
+        assert positions[-3:] == [0, 2, 0]
+        marks = steps.verified_marks()
+        h = archive_cycle(life, steps.statement.proof, expected_tip=tip)
+        result = reconcile_archive(gate, expected_tip=h.tip)
+        assert len(h.cycles) == 2 and marks["last"] == str(result.cash)
+        assert h.facts[-1].ticks == 412480

@@ -1,6 +1,6 @@
 """Atomic calendar-bound rotation for trusted offline synthetic fixtures only."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from math import ceil
 
@@ -18,8 +18,11 @@ from grog.v2.cycle_history import (
     _load,
 )
 from grog.v2.domain import QuoteEvent, _digest
+from grog.v2.execution_profile import base_profile
 from grog.v2.lifecycle import Lifecycle, Proof
 from grog.v2.risk import Request, Snapshot, _require, assess
+from grog.v2.s1_order import freeze_order
+from grog.v2.s1_replay import S1Step
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +92,8 @@ def _remember_trigger(db, qrow, srow):
 
 
 def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapshot,
-                 manifest: Manifest, quote: QuoteEvent, now: int, *, expected_tip: str) -> Rotation:
+                 manifest: Manifest, quote: QuoteEvent, now: int, *, expected_tip: str,
+                 comparator: S1Step | None = None) -> Rotation:
     """Archive a verified flat cycle and reserve a new one in one risk transaction.
 
     No send occurs here. The returned bound snapshot is required for the usual
@@ -104,6 +108,22 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
         _require(len(history.cycles) < MAX_CYCLES
                  and sum(len(c.reports) for c in history.cycles) < MAX_REPORTS, "rotation bound")
         bound, qrow, srow = _next_snapshot(gate, history, order, snapshot, manifest, quote, now)
+        base = base_profile(db)
+        if base and base.s1:
+            _require(base.repeat and type(comparator) is S1Step
+                     and comparator.observation == quote and len(comparator.ready) == 1,
+                     "missing fresh S1 decision")
+            ready = comparator.ready[0]
+            strategy, scope, short, _ = base.repeat
+            _require(ready in comparator.unblocked and ready.observation == quote
+                     and ready.tip == comparator.tip and ready.strategy == strategy
+                     and ready.scope == scope, "S1 rotation provenance")
+            bracket = freeze_order(ready, base.friction, short_allowed=short)
+            bound = replace(bound, evidence=canonical_json([
+                "s1-cycle-v1", base.key, bound.evidence, ready.signal.signal_id, asdict(bracket)
+            ]))
+        else:
+            _require(comparator is None, "unexpected comparator")
         _remember_trigger(db, qrow, srow)
         # The entire old report sequence and its intent are sealed above. Only
         # recycle their active slots, never attempts, archive, audit or quote IDs.
@@ -111,7 +131,7 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
         db.execute("DELETE FROM outbox WHERE token=?", (life.token,))
         db.execute("DELETE FROM intents WHERE token=?", (life.token,))
         db.execute("UPDATE uncertainty SET latched=0,incident=0,seal=?", (_digest([]),))
-        token = gate._reserve(db, order, bound, now)
+        token = gate._reserve(db, order, bound, now, rotating=True)
         db.execute("CREATE TABLE IF NOT EXISTS cycle_bindings("
                    "token TEXT PRIMARY KEY,prior_tip TEXT NOT NULL,manifest TEXT NOT NULL,"
                    "quote_body TEXT NOT NULL,seen_body TEXT NOT NULL)")

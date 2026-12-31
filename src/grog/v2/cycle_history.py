@@ -11,6 +11,7 @@ from fractions import Fraction
 from grog.domain.ids import canonical_json
 from grog.v2.accounting import Fact
 from grog.v2.domain import _digest, _uint
+from grog.v2.execution_profile import base_profile, rotation_profile
 from grog.v2.lifecycle import ClosedCycle, Lifecycle, Proof
 from grog.v2.risk import Gate, Policy, Request, Snapshot, _require, assess
 
@@ -252,7 +253,7 @@ def _binding_evidence(tip, manifest, quote_row, seen_row):
     return _digest(["rotation-evidence-v1", tip, manifest, quote_row, seen_row])
 
 
-def _check_binding(db, token, tip, snapshot, created):
+def _check_binding(db, token, tip, snapshot, created, base, signals, policy, order):
     row = db.execute(
         "SELECT prior_tip,manifest,quote_body,seen_body FROM cycle_bindings WHERE token=?",
         (token,),
@@ -275,9 +276,16 @@ def _check_binding(db, token, tip, snapshot, created):
         _uint("rotation source time", srow[3])
     except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError("invalid cycle binding") from exc
+    evidence = snapshot.evidence
+    if base and base.repeat:
+        profile, evidence, signal = rotation_profile(base, evidence)
+        _require(profile.trigger_seq == qrow[0] and signal not in signals,
+                 "S1 trigger or signal reuse")
+        signals.add(signal)
+        profile.check_request(policy, order, snapshot, created)
     _require(
         prior == tip and qrow[2] == created and srow[3] == snapshot.quote_observed
-        and snapshot.evidence == _binding_evidence(tip, manifest, qrow, srow),
+        and evidence == _binding_evidence(tip, manifest, qrow, srow),
         "rotation evidence mismatch",
     )
     _require(
@@ -338,10 +346,19 @@ def _active_prefix(db, gate, token):
     tokens = {c.closed.proof.token for c in cycles[1:]} | {token}
     _require({r[0] for r in db.execute("SELECT token FROM cycle_bindings")} == tokens,
              "rotation binding history")
+    base = base_profile(db)
+    signals = set()
+    if base and base.s1:
+        _require(base.repeat, "single S1 cycle only")
+        first = cycles[0]
+        base.check_request(gate.policy, first.closed.request, first.closed.snapshot,
+                           first.created_at)
+        signals.add(base.repeat[3])
     for previous, cycle in zip(cycles, cycles[1:], strict=False):
         _check_binding(db, cycle.closed.proof.token, previous.chain, cycle.closed.snapshot,
-                       cycle.created_at)
-    _check_binding(db, token, prefix.tip, snapshot, created)
+                       cycle.created_at, base, signals, gate.policy, cycle.closed.request)
+    _check_binding(db, token, prefix.tip, snapshot, created, base, signals, gate.policy,
+                   Request(**json.loads(request)))
     return prefix
 
 
