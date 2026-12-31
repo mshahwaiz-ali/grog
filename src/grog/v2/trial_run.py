@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from grog.domain.ids import canonical_json
-from grog.v2.cycle_history import archive_cycle, genesis
+from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, genesis
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest
 from grog.v2.lifecycle import Lifecycle
@@ -37,20 +37,44 @@ class Prepared:
     receipt: Receipt
 
 
-def _publish(root, body):
+def _publish(root, body, *, name=None):
     data = canonical_json(body).encode("ascii") + b"\n"
     digest = sha256(data).hexdigest()
     with NamedTemporaryFile(dir=root) as out:
         out.write(data)
         out.flush()
         os.fsync(out.fileno())
-        os.link(out.name, root / digest)
+        os.link(out.name, root / (name or digest))
     fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
     return digest
+
+
+def _claim_path(registry, attempt):
+    # Registry keys have already been verified by _registered.
+    path = registry.path.resolve()
+    return path.with_name(f".{path.name}.{attempt}.claim")
+
+
+def _claim(registry, attempt, tip, gate, opening, accounts):
+    """Exclusive durable single-host claim. Never clear an interrupted attempt."""
+    path = _claim_path(registry, attempt)
+    fixtures = _digest([asdict(opening), [asdict(a) for a in accounts]])
+    body = dict(schema="trial-claim-v1", attempt=attempt, plan=registry.plan.key,
+                before=tip, policy=gate.policy.key, fixtures=fixtures)
+    try:
+        return _publish(path.parent, body, name=path.name)
+    except FileExistsError as exc:
+        raise ValueError("trial already claimed") from exc
+
+
+def _verify_claim(registry, key, body):
+    path = _claim_path(registry, key)
+    _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 4096
+             and sha256(path.read_bytes()).hexdigest() == body["claim"], "trial claim mismatch")
 
 
 def _registered(registry, tip, key):
@@ -79,7 +103,9 @@ def read_receipt(registry: Registry, attempt: str, *, expected_tip: str, artifac
     """Resolve a lost FINISH reply without submitting another trial or terminal event."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is not None, "unfinished attempt")
-    _verify_artifact(artifacts, attempt, record)
+    body = _verify_artifact(artifacts, attempt, record)
+    if "claim" in body:
+        _verify_claim(registry, attempt, body)
     return Receipt(expected_tip, record.artifact, record.outcome, record.reason)
 
 
@@ -158,13 +184,16 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
     _require(record.outcome is None, "terminal attempt")
     _require(artifacts.is_dir() and not artifacts.is_symlink()
              and artifacts.resolve() != options["root"].resolve(), "separate artifact directory")
-    _require(type(accounts) is tuple and all(type(a) is Snapshot for a in accounts),
+    _require(type(accounts) is tuple and len(accounts) < MAX_CYCLES
+             and all(type(a) is Snapshot for a in accounts),
              "account fixtures")
     gate = options["gate"]
     with gate._transaction() as db:
         _require(not db.execute("SELECT 1 FROM audit").fetchone()
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
-    body = dict(schema="checked-h1-result-v1", attempt=attempt, registry=expected_tip,
+    _require(type(options["snapshot"]) is Snapshot, "opening fixture")
+    claim = _claim(registry, attempt, expected_tip, gate, options["snapshot"], accounts)
+    body = dict(schema="checked-h1-result-v1", attempt=attempt, registry=expected_tip, claim=claim,
                 policy=gate.policy.key, qualified=False, trips=[])
     try:
         outcome, reason = _replay(registry, attempt, expected_tip, accounts, options, body)
@@ -196,6 +225,7 @@ def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> 
         _require(observed == receipt, "terminal conflict")
         return observed
     _require(_registered(registry, before, key).outcome is None, "already terminal")
+    _verify_claim(registry, key, body)
     predicted = _terminal_tip(view, key, receipt.outcome, receipt.artifact, receipt.reason)
     _require(predicted == receipt.tip, "incorrect terminal tip")
     tip = registry.finish(key, receipt.outcome, receipt.artifact, receipt.reason,

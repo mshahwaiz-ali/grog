@@ -95,3 +95,26 @@ def test_conflicting_finish_never_replaced(tmp_path):
     with pytest.raises(ValueError, match="tip mismatch"):
         commit_trial(registry, prepared, artifacts=args["artifacts"])
     assert registry.view(other).attempts[0].outcome is Outcome.ABORTED
+
+
+def test_independent_store_cannot_repeat_prepared_attempt(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    prepared = prepare_trial(**args)
+    gate = args["gate"]
+    fresh = type(gate).create(tmp_path / "second.grogrisk", gate.policy)
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="already claimed"):
+        prepare_trial(**(args | {"gate": fresh, "artifacts": other}))
+    assert not fresh.status().attempts and not list(other.iterdir())
+    assert commit_trial(args["registry"], prepared, artifacts=args["artifacts"]) == prepared.receipt
+
+
+def test_claim_corruption_blocks_finish(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    prepared = prepare_trial(**args)
+    claim, = tmp_path.glob(".*.claim")
+    claim.write_bytes(b"bad")
+    with pytest.raises(ValueError, match="claim mismatch"):
+        commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
+    assert args["registry"].view(prepared.before).attempts[0].outcome is None
