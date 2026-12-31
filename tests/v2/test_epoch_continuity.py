@@ -337,3 +337,57 @@ def test_controller_rejects_overlap_even_with_fresh_gate(tmp_path):
         run_contracts([lambda _: first, lambda _: second])
     assert second["gate"].status().attempts == 0
     assert second["registry"].view(second["expected_tip"]).attempts[0].outcome is None
+
+
+@pytest.mark.parametrize("closeout", [False, True])
+def test_explicit_contract_expiry(tmp_path, closeout):
+    from grog.v2.trial_run import run_contracts
+
+    args = args_for(tmp_path, contract_id="EXP", closeout=closeout)
+    gate = args["gate"]
+    expiry = gate.policy.book.contract.grid.expiry_ms
+    for invalid in (expiry - 1, expiry + 1, float(expiry)):
+        with pytest.raises(ValueError, match="contract deadline"):
+            run_trial(**args, contract_expiry_ms=invalid)
+    assert not list(tmp_path.glob(".*.claim"))
+    args["contract_expiry_ms"] = expiry
+    result, = run_contracts([lambda _: args] if closeout else [lambda _: args, lambda _: None])
+    body = json.loads((args["artifacts"] / result.artifact).read_bytes())
+    assert body["contract_expiry_ms"] == expiry
+    assert body["expiry_state"]["position"] == body["position"] == (0 if closeout else 2)
+    with gate._transaction() as db:
+        clock, = db.execute("SELECT clock FROM control").fetchone()
+        assert clock < expiry if closeout else clock == expiry
+        reason = "flat contract expiry" if closeout else "unresolved contract expiry"
+        entries = db.execute("SELECT at FROM audit WHERE reason=?", (reason,)).fetchall()
+        assert entries == [(expiry,)]
+        assert db.execute("SELECT max(at) FROM quotes").fetchone()[0] < expiry
+    if closeout:
+        assert result.outcome is Outcome.COMPLETE and len(body["trips"]) == 1
+    else:
+        assert result.outcome is Outcome.FAILED and result.reason == "unresolved contract expiry"
+        assert body["expiry_state"]["reduce_at"] < expiry and gate.status().halted
+        assert body["unresolved"] and not body["trips"] and "cash" not in body
+
+
+def test_no_signal_at_explicit_expiry(tmp_path):
+    args = args_for(tmp_path, contract_id="FLAT", breakout=False)
+    gate = args["gate"]
+    expiry = gate.policy.book.contract.grid.expiry_ms
+    result = run_trial(**args, contract_expiry_ms=expiry)
+    body = json.loads((args["artifacts"] / result.artifact).read_bytes())
+    assert result.reason == "no signal" and gate.status().attempts == 0
+    assert body["expiry_state"] == dict(position=0, pending=0, unknown=False, reduce_at=None)
+    assert "economics" not in body and not gate.status().halted
+
+
+def test_partial_fill_at_contract_expiry(tmp_path):
+    args = args_for(tmp_path, contract_id="PART", partial=True)
+    gate = args["gate"]
+    expiry = gate.policy.book.contract.grid.expiry_ms
+    result = run_trial(**args, contract_expiry_ms=expiry)
+    body = json.loads((args["artifacts"] / result.artifact).read_bytes())
+    assert result.reason == "unresolved contract expiry"
+    assert body["position"] == 1 and body["pending"] == 0
+    assert body["expiry_state"]["reduce_at"] < expiry
+    assert body["halted"] and gate.status().halted and not body["trips"]

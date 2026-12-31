@@ -146,6 +146,19 @@ def _validate_terminal(body, manifest, plan):
                             repeat=model == "checked-s1-repeat-v1")
         _require(pin == pins["simulator"] and friction.case == body["stress"],
                  "terminal simulator")
+    if "contract_expiry_ms" in body:
+        at = body["contract_expiry_ms"]
+        _require(type(at) is int and at == part.window.end, "expiry boundary")
+        if complete or body["reason"] == "unresolved contract expiry":
+            state = body.get("expiry_state")
+            _require(type(state) is dict and type(state.get("position")) is int
+                     and type(state.get("pending")) is int and type(state.get("unknown")) is bool
+                     and all(state[k] == body.get(k) for k in ("position", "pending", "unknown")),
+                     "expiry evidence")
+            if complete:
+                _flat_terminal(body)
+            else:
+                _require(body.get("unresolved") is True, "expiry containment")
     if not complete:
         _require(body.get("halted") is True, "failed trial containment")
     elif body["reason"] == "no signal":
@@ -256,12 +269,19 @@ def _summarize(body, gate, history, result):
 
 
 def _finish_replay(gate, life, steps, tip, body):
+    if "contract_expiry_ms" in body:
+        state = steps.contract_deadline(body["contract_expiry_ms"])
+        body["expiry_state"] = dict(position=state.position, pending=state.pending,
+                                    unknown=state.unknown, reduce_at=state.reduce_at)
     body["marks"] = steps.verified_marks()
     proof = steps.statement.proof
     view = life.view()
     body.update(report=proof.tip, position=view.position, pending=view.pending,
                 unknown=view.unknown, halted=gate.status().halted, archive=tip)
     if view.position or view.pending or view.unknown or view.breach or view.replacement is not None:
+        if "expiry_state" in body:
+            body.update(store=recovery_pin(life), halted=True, unresolved=True)
+            return Outcome.FAILED, "unresolved contract expiry", None
         _halt(gate, "unresolved trial EOF")
         body.update(store=recovery_pin(life), halted=True)
         return Outcome.FAILED, "unresolved exposure", None
@@ -274,6 +294,16 @@ def _finish_replay(gate, life, steps, tip, body):
     if result.halted:
         return Outcome.FAILED, "halted", history
     return Outcome.COMPLETE, "reconciled synthetic replay", history
+
+
+def _no_signal(gate, body):
+    if "contract_expiry_ms" in body:
+        with gate._transaction() as db:
+            _require(not db.execute("SELECT 1 FROM intents").fetchone(), "unexpected intent")
+            gate._audit(db, "flat contract expiry", body["contract_expiry_ms"])
+        body.update(position=0, pending=0, unknown=False,
+                    expiry_state=dict(position=0, pending=0, unknown=False, reduce_at=None))
+    return Outcome.COMPLETE, "no signal"
 
 
 def _s1_ready(step):
@@ -301,7 +331,7 @@ def _replay_s1(registry, attempt, expected_tip, accounts, options, body):
         if life is None:
             _require(not accounts, "unused account snapshots")
             reasons["no-signal"] += 1
-            return Outcome.COMPLETE, "no signal"
+            return _no_signal(gate, body)
         reasons["signal"] += 1
         for step in steps:
             ready = _s1_ready(step)
@@ -355,7 +385,7 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
     ):
         if life is None:
             _require(not accounts, "unused account snapshots")
-            return Outcome.COMPLETE, "no signal"
+            return _no_signal(gate, body)
         for step in steps:
             p = steps.statement.proof
             if step.frame:
@@ -410,6 +440,12 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
                 policy=gate.policy.key, qualified=False, trips=[])
+    if "contract_expiry_ms" in options:
+        expiry = options.pop("contract_expiry_ms")
+        contract = gate.policy.book.contract
+        _require(type(expiry) is int and expiry == part.window.end == contract.valid_until
+                 == contract.grid.expiry_ms, "contract deadline")
+        body["contract_expiry_ms"] = expiry
     if schema == "checked-s1-result-v1":
         body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
                              else "checked-s1-first-v1")

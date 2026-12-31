@@ -2,7 +2,15 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — sequential contracts and interrupted claims
+## Current continuation — explicit synthetic expiry
+
+Baseline f9a4e71. **8/15 accepted (53.3%). B3a partial. G01 draft.**
+Checked H1 replay now covers explicit contract expiry for open, partial,
+closed and no-signal cases. Earlier timers run without fabricated quotes.
+See [31](31-b3a.md). Next verify filled S1 transitions and extend the
+registered development study. Keep holdout sealed and preserve five stashes.
+
+## Prior continuation — sequential contracts and interrupted claims
 
 Baseline 807ab8ebf0bb1871959e6719d1f102f0b7360f47. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** See [31](31-b3a.md) for offline

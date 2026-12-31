@@ -93,7 +93,7 @@ def _duplicate(life, source, q):
 
 
 class _Schedule:
-    """Advance only through observed receipt time. No synthetic tail at EOF."""
+    """Advance through observed receipts or an explicit contract deadline."""
 
     def __init__(self, age, trigger, expiry, statement, flatten, strategy, bracket):
         self.bracket = bracket
@@ -105,7 +105,11 @@ class _Schedule:
         self.timeout = trigger.stamp.event_time_ms + age + 1
 
     def before(self, life, q, *, duplicate=False):
-        now = q.stamp.received_time_ms
+        self.advance(life, q.stamp.received_time_ms)
+        if not duplicate:
+            self.timeout = q.stamp.event_time_ms + self.age + 1
+
+    def advance(self, life, now):
         while True:
             witness = self.statement
             ack = cancel = None
@@ -149,8 +153,6 @@ class _Schedule:
                 _require(not state.unknown and not state.breach, "unresolved timer")
                 life.reconcile(witness.proof)
             self.statement = witness
-        if not duplicate:
-            self.timeout = q.stamp.event_time_ms + self.age + 1
 
     def stream(self, steps, active):
         for step in steps:
@@ -211,6 +213,25 @@ class _Remaining:
     @property
     def statement(self):
         return self._schedule.statement
+
+    def contract_deadline(self, at):
+        """Drain earlier timers without inventing a final quote or execution."""
+        life = self._active()
+        contract = life.gate.policy.book.contract
+        _require(self.exhausted and type(at) is int
+                 and at == contract.valid_until == contract.grid.expiry_ms,
+                 "contract deadline")
+        self._schedule.advance(life, at - 1)
+        state = life.view()
+        if (state.position or state.pending or state.unknown or state.breach
+                or state.replacement is not None):
+            state = life.supervise_clock(at)
+            life.gate.halt("unresolved contract expiry", at)
+        else:
+            # A flat trade's label must stay inside its half-open partition.
+            with life.gate._transaction() as db:
+                life.gate._audit(db, "flat contract expiry", at)
+        return state
 
     def verified_marks(self):
         _require(self.exhausted and self._marks is not None, "unfinished marks")
