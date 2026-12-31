@@ -280,6 +280,31 @@ class Gate:
     def _audit(db, reason, now):
         db.execute("INSERT INTO audit(reason,at) VALUES(?,?)", (reason, now))
 
+    def recover(self, now: int) -> Status:
+        """Explicit startup barrier. Never infer failure from an absent attempt."""
+        _uint("clock", now)
+        with self._transaction() as db:
+            db.execute("UPDATE control SET halted=1,clock=max(clock,?)", (now,))
+            row = db.execute("SELECT request,snapshot,created,token FROM intents").fetchone()
+            if row:
+                request, snapshot, created, token = row
+                _require(token == _digest([self.policy.key, request, snapshot, created]), "binding")
+                budget = assess(
+                    self.policy,
+                    Request(**json.loads(request)),
+                    Snapshot(**json.loads(snapshot)),
+                    created,
+                )
+                db.execute(
+                    "UPDATE outbox SET state='UNKNOWN',reserved=max(reserved,?),"
+                    "notional=max(notional,?),margin=max(margin,?)",
+                    (budget.risk, budget.notional, budget.margin),
+                )
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='uncertainty'").fetchone():
+                db.execute("UPDATE uncertainty SET latched=1")
+            self._audit(db, "restart reconciliation required", now)
+        return self.status()
+
     def halt(self, reason: str, now: int):
         _text("reason", reason)
         _uint("clock", now)
@@ -400,6 +425,10 @@ class Gate:
         return exposure
 
     def _observe(self, db, token, fact, protected_steps):
+        _require(
+            not db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone(),
+            "lifecycle owns observations",
+        )
         p = self.policy
         _require(
             type(fact) is Fact and fact.kind is Kind.FILL and fact.scope == p.book.scope,

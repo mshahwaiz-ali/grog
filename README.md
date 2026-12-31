@@ -1,13 +1,13 @@
 # GROG V2 — Autonomous quantitative gold trading
 
-Status: **B0 accepted; T0 published at e8ab3e3. Offline B1 verified. [B2a accounting](docs/27-b2a.md) and [B2b entry risk](docs/28-b2b.md) are synthetic only. No V2 trading runtime exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
+Status: **B0 accepted; T0 published at e8ab3e3. Offline B1 verified. [B2a accounting](docs/27-b2a.md) and [B2b entry risk](docs/28-b2b.md) feed the [B2c offline simulator](docs/29-b2c.md). No external order route exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
 GROG's purpose is to research, qualify and operate an autonomous gold trading engine that can enter, manage and exit positions without per-trade human intervention, within explicit risk and venue constraints. Profitability is an empirical question; no strategy is guaranteed to profit or avoid losses.
 
 Start with the [owner decision](docs/20-market-decision.md), [first study](docs/21-first-study.md), [one-chat build cards](docs/22-chat-build.md) and [technology comparison](docs/23-technology.md). The [implementation checkpoint](docs/24-implementation-checkpoint.md) records the current gate and evidence.
 
 ## Current reality
 
-The unchanged V1 code at the reset baseline [060fc328](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873) remains a manual/research workstation. It contains causal market data and analysis, a deterministic signal replay, a local journal, and a read-only MT5 reference-data integration. It does not place or manage broker orders. The isolated V2 candidate in `src/grog/v2/` covers synthetic quotes, metadata, durable ingestion and closed bid bars. See [B1 evidence](docs/26-b1.md). Existing launch commands, configuration restrictions and safety tests still describe that legacy implementation, not a V2 release.
+The unchanged V1 code at the reset baseline [060fc328](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873) remains a manual/research workstation. It contains causal market data and analysis, a deterministic signal replay, a local journal, and a read-only MT5 reference-data integration. It does not place or manage broker orders. The isolated V2 candidate in `src/grog/v2/` covers synthetic quotes, metadata, durable ingestion, closed bid bars, exact accounting, entry risk and a simulated order lifecycle. See [B1 evidence](docs/26-b1.md). Existing launch commands, configuration restrictions and safety tests still describe that legacy implementation, not a V2 release.
 
 The new direction supersedes the V1 manual-only, S1-only, scalping and mandatory desktop requirements. Keep valuable code and Git history. Do not disable legacy safeguards to pretend autonomous execution is implemented.
 

@@ -1,6 +1,6 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. Current handoff in [28](28-b2b.md). B1 and B2a published at 676d0b5. Historical gate: approved T0 documentation published at `e8ab3e397566212c1edf42667ca1a0d9d054b659`, parent `677ce042e96499983deb9356dbd173b3c43b3ff4`. GitHub main verified after push. Offline [B1 candidate and verification](26-b1.md) pending review. No B2 or external authority. B1.1 remains a preserved offline prototype (partial N01 / F01 / K01), not an accepted milestone. [25](25-t0-evaluation.md) records the results and limitations.
+Date: 2026-12-31. Current handoff in [29](29-b2c.md). B2b published at 89b7e2d. B2c is synthetic only. Next is B2d offline integration. No venue qualification or external authority. Earlier entries below are historical.
 
 ## Baseline and owner evidence
 
@@ -63,3 +63,7 @@ B2a fixture checks passed. Ruff clean, 157 focused and 1,040 combined tests pass
 ## B2b offline handoff — 2026-12-31
 
 B1 and B2a published together at `676d0b564ffb3b2f087b621d123703e832a1415b` after owner approval. [B2b N04](28-b2b.md) synthetic checks passed. Ruff clean, 230 focused and 1,113 combined tests passed. Standalone exhaustive sizing agreed across 40,000 cases. Next card B2c must handle partial/cancel/late events, unknown reconciliation, protection, restart and the full [crash matrix](22-chat-build.md). Preserve the initial entry-only evidence and the no-network boundary. No independent venue qualification or strategy results.
+
+## B2c handoff — 2026-12-31
+
+Base `89b7e2d57f6fc09a783d162dd2e0308fbdf3c963`. [29](29-b2c.md) records the N05/N06 synthetic lifecycle, failure cases and recovery results. Ruff clean, 42 lifecycle tests within 272 V2 tests and 1,155 combined passed. Five process windows, 50 restore comparisons and a SQLite quota fault were checked. Next is B2d, a headless offline session with a separately derived statement, mandatory startup recovery, operator controls, closure and no-network verification. No real venue data or orders. Preserve all prior gates.

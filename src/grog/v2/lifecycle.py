@@ -1,0 +1,551 @@
+"""Bounded, single-entry synthetic order history in the existing risk transaction."""
+
+import json
+import os
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass, replace
+from decimal import Decimal, localcontext
+from enum import StrEnum
+from fractions import Fraction
+from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from grog.domain.ids import canonical_json
+from grog.v2.accounting import Fact, Kind, project
+from grog.v2.boundary import Manifest
+from grog.v2.domain import QuoteEvent, _digest, _uint
+from grog.v2.ledger import _decode
+from grog.v2.risk import Gate, Request, Snapshot, _require, assess
+
+
+class Action(StrEnum):
+    TRIGGER = "TRIGGER"
+    ACK = "ACK"
+    REJECTED = "REJECTED"
+    ENTRY = "ENTRY"
+    CANCEL_REQUEST = "CANCEL_REQUEST"
+    CANCELLED = "CANCELLED"
+    EXPIRED = "EXPIRED"
+    REPLACE_REQUEST = "REPLACE_REQUEST"
+    REPLACED = "REPLACED"
+    REPLACE_REJECTED = "REPLACE_REJECTED"
+    EXIT = "EXIT"
+    STOP = "STOP"
+    CORRECTION = "CORRECTION"
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    token: str
+    seq: int
+    at: int
+    action: Action
+    deal: Fact | None = None
+    stop: int | None = None
+    protected: int = 0
+
+    def __post_init__(self):
+        _uint("sequence", self.seq, 1)
+        _uint("report time", self.at)
+        _uint("protected", self.protected)
+        _require(type(self.action) is Action and self.seq <= 4096, "unsupported report")
+        if self.stop is not None:
+            _uint("stop", self.stop, 1)
+        economic = self.action in (Action.ENTRY, Action.STOP, Action.EXIT, Action.CORRECTION)
+        if economic:
+            _require(type(self.deal) is Fact and self.deal.at <= self.at, "invalid deal")
+            kind = Kind.REVISE_FEE if self.action is Action.CORRECTION else Kind.FILL
+            _require(self.deal.kind is kind, "unexpected deal kind")
+        else:
+            _require(self.deal is None, "unexpected deal")
+        if self.action not in (
+            Action.ENTRY,
+            Action.STOP,
+            Action.EXIT,
+            Action.REPLACED,
+            Action.REPLACE_REQUEST,
+        ):
+            _require(self.stop is None and not self.protected, "unexpected stop")
+
+    def body(self):
+        return canonical_json(
+            [
+                self.token,
+                self.seq,
+                self.at,
+                self.action,
+                self.deal.record() if self.deal else None,
+                self.stop,
+                self.protected,
+            ]
+        )
+
+    @classmethod
+    def decode(cls, body):
+        token, seq, at, action, deal, stop, protected = json.loads(body)
+        f = _decode(canonical_json(deal)) if deal is not None else None
+        event = cls(token, seq, at, Action(action), f, stop, protected)
+        _require(event.body() == body, "noncanonical report")
+        return event
+
+
+@dataclass(frozen=True, slots=True)
+class Proof:
+    token: str
+    watermark: int
+    tip: str
+    phase: str
+    filled: int
+    position: int
+    stop: int | None
+    protected: int
+    cash: Fraction
+
+
+@dataclass(frozen=True, slots=True)
+class View(Proof):
+    pending: int
+    unknown: bool
+    at: int
+    replacement: int | None = None
+    triggered: bool = False
+    terminal_at: int | None = None
+    breach: bool = False
+
+
+def _step(v, e, o):
+    """Apply a contiguous observation. Deal identity deduplication precedes this step."""
+    a = e.action
+    if a is Action.ACK:
+        _require(v.phase == "SUBMITTED", "invalid acknowledgement")
+        return replace(v, phase="WORKING")
+    if a is Action.REJECTED:
+        _require(v.phase == "SUBMITTED" and not v.filled, "invalid rejection")
+        return replace(v, phase="REJECTED", terminal_at=e.at)
+    if a is Action.CANCEL_REQUEST:
+        _require(v.phase in ("WORKING", "PARTIAL"), "no cancellable entry")
+        return replace(v, phase="CANCEL_PENDING")
+    if a in (Action.CANCELLED, Action.EXPIRED):
+        _require(v.phase in ("WORKING", "PARTIAL", "CANCEL_PENDING"), "unexpected terminal")
+        _require(a is not Action.EXPIRED or e.at >= o.expiry, "premature expiry")
+        return replace(v, phase=a.value, terminal_at=e.at)
+    sign = 1 if o.side == "BUY" else -1
+    if a is Action.REPLACE_REQUEST:
+        _require(
+            v.stop and v.position and e.stop and not v.replacement and not e.protected,
+            "replacement",
+        )
+        _require((e.stop - v.stop) * sign > 0, "stop widening")
+        return replace(v, replacement=e.stop)
+    if a is Action.REPLACE_REJECTED:
+        _require(v.replacement is not None, "no pending replacement")
+        return replace(v, replacement=None, breach=True)
+    if a is Action.REPLACED:
+        _require(
+            v.replacement and e.stop == v.replacement and e.protected == abs(v.position),
+            "unconfirmed replacement",
+        )
+        return replace(v, stop=e.stop, protected=e.protected, replacement=None)
+    if a is Action.TRIGGER:
+        _require(v.position and v.stop and v.protected == abs(v.position), "missing protection")
+        return replace(v, triggered=True)
+    if a is Action.CORRECTION:
+        return v
+    qty = e.deal.steps * sign
+    position = v.position + e.deal.steps
+    filled = v.filled
+    phase = v.phase
+    if a is Action.ENTRY:
+        _require(
+            qty > 0
+            and filled + qty <= o.quantity
+            and phase in ("WORKING", "PARTIAL", "CANCEL_PENDING", "CANCELLED", "EXPIRED"),
+            "entry quantity or state",
+        )
+        _require(
+            e.deal.at < o.expiry and (v.terminal_at is None or e.deal.at <= v.terminal_at),
+            "late execution",
+        )
+        filled += qty
+        if filled == o.quantity:
+            phase = "FILLED"
+        elif phase == "WORKING":
+            phase = "PARTIAL"
+    else:
+        _require(qty < 0 and position * sign >= 0, "exit exceeds owned position")
+        if a is Action.STOP:
+            _require(v.stop and v.protected >= -qty, "unverified stop")
+    expected = (v.stop or o.stop) if position else None
+    breach = e.protected != abs(position) or e.stop != expected
+    return replace(
+        v,
+        phase=phase,
+        position=position,
+        filled=filled,
+        stop=e.stop,
+        protected=e.protected,
+        breach=v.breach or breach,
+        triggered=bool(position and (v.triggered or a is Action.STOP)),
+        replacement=v.replacement if position else None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Lifecycle:
+    gate: Gate
+    token: str
+
+    def _open(self, db):
+        row = db.execute(
+            "SELECT request,snapshot,created,at,state FROM intents "
+            "JOIN attempts USING(token) JOIN outbox USING(token) WHERE token=?",
+            (self.token,),
+        ).fetchone()
+        _require(row is not None, "no matching simulated attempt")
+        request, snapshot, created, at, state = row
+        _require(
+            _digest([self.gate.policy.key, request, snapshot, created]) == self.token, "binding"
+        )
+        _require(not db.execute("SELECT 1 FROM fills").fetchone(), "legacy fixture history")
+        fresh = not db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone()
+        db.execute("CREATE TABLE IF NOT EXISTS reports(seq INTEGER PRIMARY KEY,body TEXT NOT NULL)")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS uncertainty(id INTEGER PRIMARY KEY "
+            "CHECK(id=1),latched,incident,seal)"
+        )
+        if fresh:
+            _require(state in ("SUBMITTED", "UNKNOWN"), "lost order history")
+            db.execute(
+                "INSERT INTO uncertainty VALUES(1,?,0,?)", (int(state == "UNKNOWN"), _digest([]))
+            )
+        seal = db.execute("SELECT seal FROM uncertainty").fetchone()
+        _require(
+            seal == (_digest(db.execute("SELECT seq,body FROM reports ORDER BY seq").fetchall()),),
+            "history mismatch",
+        )
+        db.execute("CREATE TABLE IF NOT EXISTS quotes(seq INTEGER PRIMARY KEY,digest,at,source)")
+        db.execute("CREATE TABLE IF NOT EXISTS seen(id PRIMARY KEY,payload,number,stamp)")
+        return Request(**json.loads(request)), Snapshot(**json.loads(snapshot)), at
+
+    def _rebuild(self, db, ctx):
+        o, s, at = ctx
+        book = self.gate.policy.book
+        latched, incident = db.execute("SELECT latched,incident FROM uncertainty").fetchone()
+        v = View(
+            self.token,
+            0,
+            self.token,
+            "SUBMITTED",
+            0,
+            0,
+            None,
+            0,
+            s.equity * Fraction(book.quantum),
+            o.quantity,
+            bool(latched or incident),
+            at,
+        )
+        facts = {}
+        signatures = {}
+        for seq, body in db.execute("SELECT seq,body FROM reports ORDER BY seq"):
+            if seq != v.watermark + 1:
+                v = replace(v, unknown=True)
+                break
+            e = Report.decode(body)
+            _require(e.token == self.token and e.seq == seq and e.at >= v.at, "report ordering")
+            if e.stop is not None:
+                book.price(e.stop)
+            if e.deal:
+                _require(e.deal.scope == book.scope and e.deal.at >= at, "foreign fill")
+                signature = (e.deal, e.action, e.stop, e.protected)
+                prior = signatures.get(e.deal.identity)
+                if prior is not None:
+                    _require(prior == signature, "conflicting deal")
+                else:
+                    signatures[e.deal.identity] = signature
+                    facts[e.deal.identity] = e.deal
+                    v = _step(v, e, o)
+            else:
+                v = _step(v, e, o)
+            v = replace(v, watermark=seq, tip=_digest([v.tip, body]), at=e.at)
+        if facts:
+            row = project(book, facts.values())[-1]
+            _require(row.position == v.position, "position divergence")
+            v = replace(v, cash=v.cash + row.cash - Fraction(book.initial))
+        pending = o.quantity - v.filled if v.unknown or v.terminal_at is None else 0
+        return replace(v, pending=pending), facts
+
+    def _save(self, db, ctx):
+        o, s, at = ctx
+        p = self.gate.policy
+        v, facts = self._rebuild(db, ctx)
+        budget = assess(p, o, s, at)
+        risk = v.pending * (budget.risk // o.quantity)
+        notional = v.pending * (budget.notional // o.quantity)
+        sign = 1 if o.side == "BUY" else -1
+        tick = int(p.tick_units)
+        if v.position:
+            entries = [f for f in facts.values() if f.kind is Kind.FILL and f.steps * sign > 0]
+            distance = max(max(0, (f.ticks - o.stop) * sign) for f in entries)
+            charge = max(
+                ceil(2 * Fraction(f.fee) / Fraction(p.book.quantum) / abs(f.steps)) for f in entries
+            )
+            # Revisions retain the maximum fee stress seen for the group.
+            for revision in facts.values():
+                if revision.kind is Kind.REVISE_FEE:
+                    charge = max(
+                        charge, ceil(2 * Fraction(revision.fee) / Fraction(p.book.quantum))
+                    )
+            risk += abs(v.position) * (
+                (distance + p.gap_ticks) * tick + max(charge, p.round_trip_fee)
+            )
+            notional += abs(v.position) * max(f.ticks for f in entries) * tick
+        margin = max(
+            ceil(Fraction(notional, 10)),
+            (v.pending + abs(v.position))
+            * int(Fraction(p.book.margin_per_step) / Fraction(p.book.quantum)),
+        )
+        if v.unknown:
+            risk = max(risk, budget.risk)
+            notional = max(notional, budget.notional)
+            margin = max(margin, budget.margin)
+            db.execute("UPDATE uncertainty SET latched=1")
+        for n in (risk, notional, margin):
+            _uint("risk", n)
+        post = s.equity - s.other_risk - risk
+        if (
+            v.unknown
+            or v.breach
+            or risk * 400 > s.equity
+            or (risk + s.other_risk) * 200 > s.equity
+            or notional > s.equity
+            or margin + p.buffer > s.available_margin
+            or (s.margin_used + margin) * 5 > s.equity
+            or post * 100 < max(s.daily_base * 99, s.weekly_base * 98, s.peak * 95)
+        ):
+            db.execute("UPDATE control SET halted=1")
+        db.execute(
+            "UPDATE outbox SET reserved=?,notional=?,margin=?,state=?",
+            (risk, notional, margin, "UNKNOWN" if v.unknown else v.phase),
+        )
+        return v
+
+    def view(self):
+        with self.gate._transaction() as db:
+            return self._rebuild(db, self._open(db))[0]
+
+    def _insert(self, db, ctx, event):
+        prior = db.execute("SELECT body FROM reports WHERE seq=?", (event.seq,)).fetchone()
+        if prior:
+            _require(prior == (event.body(),), "conflicting sequence")
+        else:
+            before, _ = self._rebuild(db, ctx)
+            if before.terminal_at is not None and event.action is Action.ENTRY:
+                db.execute("UPDATE uncertainty SET latched=1")
+            if event.action in (Action.EXIT, Action.STOP, Action.TRIGGER) and before.pending:
+                db.execute("UPDATE control SET halted=1")
+            db.execute("INSERT INTO reports VALUES(?,?)", (event.seq, event.body()))
+            seal = _digest(db.execute("SELECT seq,body FROM reports ORDER BY seq").fetchall())
+            db.execute("UPDATE uncertainty SET seal=?", (seal,))
+            self.gate._audit(db, event.action.value, event.at)
+        return self._save(db, ctx)
+
+    def apply(self, event: Report):
+        """Record an observed synthetic report, including out-of-order delivery."""
+        _require(type(event) is Report and event.token == self.token, "foreign report")
+        failure = None
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            db.execute("SAVEPOINT delivery")
+            try:
+                result = self._insert(db, ctx, event)
+            except ValueError as exc:
+                db.execute("ROLLBACK TO delivery")
+                db.execute("UPDATE uncertainty SET latched=1,incident=1")
+                self.gate._audit(db, canonical_json([str(exc), event.body()]), event.at)
+                self._save(db, ctx)
+                failure = exc
+            db.execute("RELEASE delivery")
+        if failure:
+            raise failure
+        return result
+
+    def reconcile(self, proof: Proof):
+        """Require matching complete ordered venue history and an independent snapshot."""
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            v, _ = self._rebuild(db, ctx)
+            failure = None
+            try:
+                _require(
+                    type(proof) is Proof
+                    and v.watermark
+                    and not v.breach
+                    and db.execute("SELECT count(*) FROM reports").fetchone() == (v.watermark,)
+                    and db.execute("SELECT incident FROM uncertainty").fetchone() == (0,),
+                    "incomplete history",
+                )
+                _require(
+                    type(proof.cash) in (int, Fraction) and type(proof.position) is int, "bad proof"
+                )
+                for n in (proof.filled, proof.protected, proof.watermark):
+                    _uint("proof", n)
+                _require(
+                    all(getattr(proof, k) == getattr(v, k) for k in Proof.__annotations__),
+                    "inconsistent snapshot",
+                )
+                if proof.stop is not None:
+                    _uint("stop", proof.stop, 1)
+            except ValueError as exc:
+                failure = exc
+                db.execute("UPDATE uncertainty SET latched=1")
+                self.gate._audit(db, str(exc), v.at)
+            else:
+                db.execute("UPDATE uncertainty SET latched=0")
+                self.gate._audit(db, "snapshot reconciled", v.at)
+            result = self._save(db, ctx)
+        if failure:
+            raise failure
+        return result
+
+    def quote(self, manifest: Manifest, q: QuoteEvent):
+        """One synthetic market observation, one use of its displayed liquidity."""
+        try:
+            return self._quote(manifest, q)
+        except ValueError as exc:
+            if str(exc) != "early quote":
+                self.gate.halt("quote rejected", q.stamp.received_time_ms)
+            raise
+
+    def _quote(self, manifest, q):
+        p = self.gate.policy
+        _require(type(manifest) is Manifest and manifest.contract == p.book.contract, "manifest")
+        manifest.check(q)
+        stamp = q.stamp
+        _require(stamp.received_time_ms - stamp.event_time_ms <= p.max_age, "stale")
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            o, s, attempted = ctx
+            v, _ = self._rebuild(db, ctx)
+            seq = stamp.arrival_sequence
+            digest = _digest(q.canonical_record())
+            previous = db.execute("SELECT digest FROM quotes WHERE seq=?", (seq,)).fetchone()
+            if previous:
+                _require(previous == (digest,), "conflicting quote")
+                return v
+            last = db.execute(
+                "SELECT seq,at,source FROM quotes ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            stream = _digest([stamp.stream.record(), manifest.adapter_version])
+            if last:
+                n, at, source = last
+                _require(
+                    seq == n + 1 and stamp.received_time_ms >= at and source == stream,
+                    "quote ordering",
+                )
+            _require(stamp.event_time_ms > attempted and stamp.event_time_ms >= v.at, "early quote")
+            _require(v.phase != "SUBMITTED", "unconfirmed order")
+            if v.unknown:
+                _require(
+                    db.execute("SELECT incident FROM uncertainty").fetchone() == (0,)
+                    and db.execute("SELECT count(*) FROM reports").fetchone() == (v.watermark,)
+                    and v.position
+                    and v.stop
+                    and v.protected == abs(v.position),
+                    "unconfirmed protection",
+                )
+            db.execute(
+                "INSERT INTO quotes VALUES(?,?,?,?)", (seq, digest, stamp.received_time_ms, stream)
+            )
+            seen = db.execute("SELECT payload FROM seen WHERE id=?", (q.event_id,)).fetchone()
+            if seen:
+                _require(seen == (q.payload_hash,), "conflicting quote payload")
+                return v
+            latest = db.execute(
+                "SELECT number,stamp FROM seen ORDER BY number DESC LIMIT 1"
+            ).fetchone()
+            if latest:
+                _require(
+                    stamp.source_sequence == latest[0] + 1 and stamp.event_time_ms >= latest[1],
+                    "source gap",
+                )
+            db.execute(
+                "INSERT INTO seen VALUES(?,?,?,?)",
+                (q.event_id, q.payload_hash, stamp.source_sequence, stamp.event_time_ms),
+            )
+            sign = 1 if o.side == "BUY" else -1
+            close = q.bid_ticks if sign > 0 else q.ask_ticks
+            stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
+            if stop and v.position:
+                _require(v.protected == abs(v.position), "protection mismatch")
+                size = q.bid_size_steps if sign > 0 else q.ask_size_steps
+                qty = -sign * min(abs(v.position), size or 0)
+                price = close
+                action = Action.STOP
+            elif v.unknown:
+                return v
+            elif v.pending and stamp.received_time_ms >= o.expiry:
+                return self._insert(
+                    db,
+                    ctx,
+                    Report(self.token, v.watermark + 1, stamp.received_time_ms, Action.EXPIRED),
+                )
+            elif (
+                v.pending
+                and v.phase in ("WORKING", "PARTIAL")
+                and not db.execute("SELECT halted FROM control").fetchone()[0]
+            ):
+                size = q.ask_size_steps if sign > 0 else q.bid_size_steps
+                price = q.ask_ticks if sign > 0 else q.bid_ticks
+                qty = sign * min(v.pending, size or 0)
+                if (price - o.adverse_entry) * sign > 0 or (close - o.stop) * sign <= 0:
+                    return v
+                action = Action.ENTRY
+            else:
+                return v
+            if not qty:
+                if action is Action.STOP and not v.triggered:
+                    return self._insert(
+                        db,
+                        ctx,
+                        Report(self.token, v.watermark + 1, stamp.received_time_ms, Action.TRIGGER),
+                    )
+                return v
+            with localcontext(prec=100):
+                fee = Decimal(abs(qty) * p.round_trip_fee) * p.book.quantum / 2
+            f = Fact(
+                p.book.scope, "sim-" + digest, stamp.received_time_ms, Kind.FILL, qty, price, fee
+            )
+            protected = abs(v.position + qty)
+            level = (v.stop or o.stop) if protected else None
+            return self._insert(
+                db,
+                ctx,
+                Report(
+                    self.token, v.watermark + 1, stamp.received_time_ms, action, f, level, protected
+                ),
+            )
+
+    def backup(self, path: Path, expected_tip: str, now: int):
+        """Publish an independently checked disarmed recovery copy, never overwrite a store."""
+        _require(path.suffix == ".grogrisk", "backup suffix")
+        with TemporaryDirectory(dir=path.parent) as temp:
+            target = Path(temp) / "restored.grogrisk"
+            uri = self.gate.path.resolve().as_uri() + "?mode=ro"
+            with (
+                closing(sqlite3.connect(uri, uri=True)) as src,
+                closing(sqlite3.connect(target)) as dst,
+            ):
+                src.backup(dst)
+                _require(dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "integrity")
+            restored = Lifecycle(Gate(target, self.gate.policy), self.token)
+            state = restored.view()
+            _require(state.tip == expected_tip and state.at <= now, "wrong checkpoint")
+            restored.gate.recover(now)
+            with restored.gate._transaction() as db:
+                replayed = restored._save(db, restored._open(db))
+                _require(replayed.tip == expected_tip and replayed.unknown, "unsafe restore")
+            os.link(target, path)
+        return Lifecycle(Gate(path, self.gate.policy), self.token)
