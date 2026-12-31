@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 from collections import Counter
 from dataclasses import asdict, dataclass
 from fractions import Fraction
@@ -324,15 +325,16 @@ def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, sche
                              else "checked-s1-first-v1")
     try:
         outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
-    except ValueError as exc:
-        outcome, reason = Outcome.FAILED, "replay validation failed"
+    except (ValueError, TimeoutError) as exc:
+        outcome, reason = Outcome.FAILED, (
+            "replay timeout" if type(exc) is TimeoutError else "replay validation failed")
         body["error_digest"] = sha256(str(exc).encode()).hexdigest()
         life = _halt(gate, reason)
         body.update(halted=True, unresolved=True)
         if life:
             try:
                 body["store"] = recovery_pin(life)
-            except ValueError:
+            except (ValueError, sqlite3.OperationalError):
                 body["store"] = None
     body.update(outcome=outcome, reason=reason,
                 verdict="INSUFFICIENT" if outcome is Outcome.COMPLETE else "REJECT",
@@ -351,11 +353,14 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
 
 
 def prepare_s1_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
-                     accounts: tuple[Snapshot, ...] = (), repeat=True, **options) -> Prepared:
+                     accounts: tuple[Snapshot, ...] = (), repeat=True, lose_reply=False,
+                     **options) -> Prepared:
     """Registered checked S1 result. Failed, cancelled and unfilled cycles remain."""
     _require(options.get("strategy") is None and type(repeat) is bool, "S1 report required")
+    _require(type(lose_reply) is bool, "reply mode")
     return _prepare(registry, attempt, expected_tip, artifacts, accounts,
-                    {**options, "repeat": repeat}, "checked-s1-result-v1", _replay_s1)
+                    {**options, "repeat": repeat, "lose_reply": lose_reply},
+                    "checked-s1-result-v1", _replay_s1)
 
 
 def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> Receipt:

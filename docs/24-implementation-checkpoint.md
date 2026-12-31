@@ -2,7 +2,19 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — checked S1 terminal candidate
+## Current continuation — registered S1 lifecycle evidence
+
+Parent 8e9612d4aa2969c51731faa8e270c138b6569bf1. **8/15 accepted (53.3%).
+B3a partial. G01 draft.** Read the lifecycle entry at the end of
+[31](31-b3a.md). A registered repeated stream now archives one partial cycle
+and one full cycle. Their terminal cash, marks and inventory row match
+reconcile_archive. This prefix has no occupied or blocked READY. A 120-second
+silence cancels the working entry before its 300-second M5 expiry. The next
+acknowledgement becomes unknown and cannot be reconciled. A lost first reply
+stays REJECT. H1 results are unchanged. No three-cycle filled proof, combined
+regression or B3a acceptance. Continue items 2–5 below. Preserve five stashes.
+
+## Prior continuation — checked S1 terminal candidate
 
 Parent 84611598672d395ad16bd9a1bbc64dd202f8d712. **8/15 accepted (53.3%).
 B3a partial. G01 draft.** Read the checked S1 terminal entry at the end of

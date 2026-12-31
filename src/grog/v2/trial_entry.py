@@ -275,7 +275,8 @@ class _Remaining:
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
-                snapshot: Snapshot, checked=False, repeat=False, _trace=None):
+                snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
+                _trace=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -378,7 +379,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                                   (q.event_id, q.payload_hash, stamp.source_sequence,
                                    stamp.event_time_ms))
                 gate._audit(db, canonical_json(["trial-v1", attempt, order.intent, token]), now)
-            gate.dispatch(token, order, bound, now)
+            gate.dispatch(token, order, bound, now, lose_reply=lose_reply)
             life = Lifecycle(gate, token)
             age = min(friction.max_age_ms, gate.policy.max_age)
             statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
