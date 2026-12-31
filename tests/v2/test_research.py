@@ -51,6 +51,35 @@ def test_development_cells_are_ordered_and_exclude_holdout():
         r.walk_forward(PLAN, None)
 
 
+def test_registered_walk_keeps_a_failed_forward_cell(tmp_path):
+    registry = r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
+    tip = PLAN.key
+    for phase, partition in ((r.Phase.TRAIN, FOLD.train), (r.Phase.FORWARD, FOLD.forward)):
+        manifest = replace(DUMMY, plan=PLAN.key, attempt=phase.value, phase=phase,
+                           input_digest=partition.digest)
+        tip = registry.begin(manifest, expected_tip=tip)
+
+    def finish(active, attempt, expected):
+        outcome = r.Outcome.FAILED if attempt.phase is r.Phase.FORWARD else r.Outcome.COMPLETE
+        return active.finish(attempt.key, outcome, "a" * 64, attempt.phase.value,
+                             expected_tip=expected)
+
+    tip, results = r.run_registered_walk(registry, tip, finish)
+    assert [item[2] for item in results] == [r.Outcome.COMPLETE, r.Outcome.FAILED]
+    assert registry.view(tip).attempts[1].reason == "FORWARD"
+    with pytest.raises(ValueError, match="registered cell"):
+        r.run_registered_walk(registry, tip, finish)
+
+
+def test_control_uses_a_different_strategy_and_stress():
+    pins = tuple((name, FLAT if name == "strategy" else "b" * 64 if name == "simulator" else value)
+                 for name, value in BASE.pins)
+    control = replace(BASE, attempt="control", pins=pins)
+    assert r.control_comparison(BASE, control) == (BASE.key, control.key)
+    with pytest.raises(ValueError, match="control identity"):
+        r.control_comparison(BASE, replace(BASE, attempt="same"))
+
+
 def test_one_segment_keeps_its_historical_digest():
     one = digest(TRAIN)
     assert r.input_pin((one,)) == one

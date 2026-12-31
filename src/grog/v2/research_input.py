@@ -139,6 +139,31 @@ def open_epoch_replay(
         yield epoch, quotes
 
 
+def contract_boundary(previous, current):
+    """A later contract starts flat and rewarms. Cash is not reset here."""
+    from grog.v2.boundary import Contract
+
+    if type(previous) is not Contract or type(current) is not Contract:
+        raise ValueError("contract boundary")
+    if previous.grid.identity.symbol != current.grid.identity.symbol:
+        raise ValueError("instrument changed")
+    if current.valid_from < previous.valid_until:
+        raise ValueError("overlapping contract")
+    if current.known_at > current.valid_from:
+        raise ValueError("future contract")
+    return {"flat": True, "rewarm": True, "cash": "continuous",
+            "gap_ms": current.valid_from - previous.valid_until}
+
+
+def session_rewarm(previous, current):
+    """A later session continues only when it starts at the previous end."""
+    if type(previous) is not SessionWindow or type(current) is not SessionWindow:
+        raise ValueError("session boundary")
+    if current.start < previous.end:
+        raise ValueError("overlapping session")
+    return current.start > previous.end
+
+
 def _segment_sources(source, segments):
     """One manifest keeps the historical call. A set must share its contract."""
     if segments is None:

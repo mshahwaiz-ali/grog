@@ -414,6 +414,43 @@ def walk_forward(plan, execute):
     return tuple(results)
 
 
+def run_registered_walk(registry, tip, execute):
+    """Finish one active registered attempt per development cell, in order."""
+    if type(registry) is not Registry or not callable(execute):
+        raise ValueError("registered walk")
+    current = tip
+    results = []
+    for fold, phase, partition in development_cells(registry.plan):
+        view = registry.view(current)
+        matches = [item for item in view.attempts
+                   if item.outcome is None and item.manifest.phase is phase
+                   and item.manifest.fold == fold
+                   and item.manifest.input_digest == partition.digest]
+        if len(matches) != 1:
+            raise ValueError("registered cell")
+        attempt = matches[0].manifest
+        current = execute(registry, attempt, current)
+        finished = [item for item in registry.view(current).attempts
+                    if item.manifest.key == attempt.key]
+        if len(finished) != 1 or finished[0].outcome is None:
+            raise ValueError("cell not terminal")
+        results.append((fold, phase, finished[0].outcome, finished[0].reason))
+    return current, tuple(results)
+
+
+def control_comparison(primary, control):
+    """Same cell, different strategy and simulator stress. No result ranking."""
+    if type(primary) is not Manifest or type(control) is not Manifest:
+        raise ValueError("control comparison")
+    if (primary.phase, primary.fold, primary.input_digest) != (
+            control.phase, control.fold, control.input_digest):
+        raise ValueError("control cell")
+    pins, other = dict(primary.pins), dict(control.pins)
+    if pins["strategy"] == other["strategy"] or pins["simulator"] == other["simulator"]:
+        raise ValueError("control identity")
+    return primary.key, control.key
+
+
 def copy_verified(root: Path, digest: str, max_bytes: int, destination: Path) -> int:
     """Copy one content-addressed development file before its bytes are parsed."""
     _pin(digest)

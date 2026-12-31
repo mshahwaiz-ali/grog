@@ -2,17 +2,24 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — ordered multi-segment epochs
+## Current continuation — registered walk evidence
+
+Parent c28ba798a7e168cb4149e7ce24e314c521ea8bfc. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** run_registered_walk finishes one active
+attempt per train and forward cell and keeps a failed forward outcome.
+control_comparison requires another strategy and simulator pin in that cell.
+A later contract must start flat, rewarm and keep cash continuous. A session
+gap requires rewarm. The current V2 suite passed 639 tests in 235.03s. That
+is not the historical full-repository regression and not B3a acceptance.
+External G01 evidence remains absent. Two contracts are not yet one epoch.
+Preserve five stashes.
+
+## Prior continuation — ordered multi-segment epochs
 
 Parent b04f63667fe5dbd35f7f94580efae22d9237fbae. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** read_epoch accepts an ordered segment
-tuple. One file still uses its historical digest and open_development.
-Two files keep their own digests, combine only through segment-set-v1, and
-reconstruct the same bars. A changed contract is rejected. development_cells
-lists train then forward and excludes the holdout. walk_forward calls a
-supplied executor for those cells only. A session gap is omitted from the schedule. The small two-segment
-read is bounded below one second. The three-cycle S1 call measured 28.85s.
-Contract changes, combined regression and B3a acceptance remain open.
+tuple. One file still uses its historical digest. Two files keep their own
+digests and reconstruct the same bars. A changed contract is rejected.
 Preserve five stashes.
 
 ## Prior continuation — predicted stressed S1 reduction

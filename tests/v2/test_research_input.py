@@ -1,12 +1,12 @@
 """Synthetic cross-boundary checks using real B1 ingestion and research registry."""
 
 import sqlite3
-from time import perf_counter
 from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
+from time import perf_counter
 
 import pytest
 
@@ -22,7 +22,15 @@ from grog.v2.domain import (
     StreamRole,
 )
 from grog.v2.ingest import ingest, verify, verify_bars
-from grog.v2.research_input import _schedule, calendar_pin, contract_pin, read_epoch, scope_pin
+from grog.v2.research_input import (
+    _schedule,
+    calendar_pin,
+    contract_boundary,
+    contract_pin,
+    read_epoch,
+    scope_pin,
+    session_rewarm,
+)
 from grog.v2.strategy import HOUR, Features, Rule, SessionWindow, Strategy
 
 H = HOUR
@@ -165,6 +173,20 @@ def test_two_segments_match_one_file_and_skip_the_gap(tmp_path):
     selected, starts = _schedule(r.Window(0, 6 * H), sessions)
     assert [item.start for item in selected] == [0, 4 * H]
     assert starts == (0, H, 4 * H, 5 * H)
+
+
+def test_contract_gap_and_session_gap_require_a_flat_rewarm():
+    first = replace(source_for(b"one", sessions=(SessionWindow(0, 2 * H, 2 * H - 1),)).contract,
+                    valid_until=4 * H)
+    later = replace(first, valid_from=4 * H, known_at=4 * H, valid_until=8 * H,
+                    sessions=(Session(4 * H, 6 * H),))
+    assert contract_boundary(first, later) == {
+        "flat": True, "rewarm": True, "cash": "continuous", "gap_ms": 0}
+    with pytest.raises(ValueError, match="overlapping contract"):
+        contract_boundary(first, replace(later, valid_from=first.valid_until - 1))
+    assert session_rewarm(SessionWindow(0, H, H - 1), SessionWindow(H, 2 * H, 2 * H - 1)) is False
+    assert session_rewarm(SessionWindow(0, H, H - 1),
+                          SessionWindow(2 * H, 3 * H, 3 * H - 1)) is True
 
 
 def test_no_eof_flush_and_unobserved_tail_rejected(tmp_path):
