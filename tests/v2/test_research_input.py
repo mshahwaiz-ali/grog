@@ -165,7 +165,7 @@ def test_two_segments_match_one_file_and_skip_the_gap(tmp_path):
     assert result.input_digest == pin != digest(files[0])
     assert [bar.start for bar in result.bars] == [0, H, 2 * H]
     changed = replace(sources[1], contract=replace(sources[1].contract, account="B"))
-    with pytest.raises(ValueError, match="segment contract changed"):
+    with pytest.raises(ValueError, match="overlapping contract"):
         read_epoch(registry, manifest.key, expected_tip=tip, root=root,
                    max_bytes=sum(map(len, files)) + 1, source=sources[0], sessions=DEFAULT,
                    segments=(sources[0], changed))
@@ -173,6 +173,139 @@ def test_two_segments_match_one_file_and_skip_the_gap(tmp_path):
     selected, starts = _schedule(r.Window(0, 6 * H), sessions)
     assert [item.start for item in selected] == [0, 4 * H]
     assert starts == (0, H, 4 * H, 5 * H)
+
+
+def test_segments_drive_decisions_walk_and_reject_holdout(tmp_path):
+    import json
+
+    from test_risk import S
+
+    from grog.v2.accounting import Book
+    from grog.v2.decision_stream import open_decisions
+    from grog.v2.evaluation import Friction, Stress
+    from grog.v2.ledger import create_empty
+    from grog.v2.research import run_registered_walk
+    from grog.v2.risk import Gate, Policy
+    from grog.v2.strategy import Rule, Strategy
+    from grog.v2.trial_entry import simulator_pin
+    from grog.v2.trial_run import commit_trial, prepare_trial
+
+    events = full()
+    parts = [b"".join(map(wire, events[:3])), b"".join(map(wire, events[3:]))]
+    contract = replace(source_for(parts[0]).contract, settlement="variation-v1",
+                       fees="aggregate-half-up-v1", tax="zero-v1", margin="fixed-v1")
+    sources = [replace(source_for(parts[0]), contract=contract)]
+    sources.append(replace(sources[0], input_sha256=digest(parts[1])))
+    outside = wire(tick(1, 0))
+    forward_source = replace(sources[0], input_sha256=digest(outside))
+    root = tmp_path / "development"
+    root.mkdir()
+    for blob in (*parts, outside):
+        (root / digest(blob)).write_bytes(blob)
+    strategy = Strategy(Rule.S2)
+    book = Book(contract, "walk", Decimal(100000), Decimal(".01"), Decimal(25), 10)
+    policy = Policy(book, 10, 10, 400, 0, 500)
+    friction = Friction(Stress.BASE, 1, 10, 0, 1, 1)
+    pin = r.input_pin((sources[0].input_sha256, sources[1].input_sha256))
+    train = r.Partition(W, pin)
+    forward = r.Partition(r.Window(W.end + H, W.end + 2 * H), forward_source.input_sha256)
+    fold = r.Fold(train, forward)
+    holdout = r.Partition(r.Window(forward.window.end + H, forward.window.end + 2 * H),
+                          digest(b"sealed"))
+    (root / holdout.digest).write_bytes(b"sealed")
+    pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
+    pins.update(calendar=calendar_pin(sources[0], DEFAULT), strategy=strategy.key,
+                contract=contract_pin(sources[0]), policy=policy.key,
+                simulator=simulator_pin(friction, False, checked=True))
+    rows = []
+    cells = (("train", r.Phase.TRAIN, train), ("forward", r.Phase.FORWARD, forward))
+    for attempt, phase, part in cells:
+        rows.append(r.Manifest("b" * 64, attempt, phase, 0, part.digest, r.Evidence.SYNTHETIC,
+                               "c" * 40, tuple((key, pins[key]) for key in r.PIN_NAMES), 4201))
+    plan = r.Plan("d" * 64, scope_pin(sources[0]), pins["calendar"], H, (fold,), holdout,
+                  (strategy.key,), (rows[0].profile,), strategy.key)
+    rows = [replace(item, plan=plan.key) for item in rows]
+    registry = r.Registry.create(tmp_path / "registry.grogresearch", plan)
+    tip = plan.key
+    for item in rows:
+        tip = registry.begin(item, expected_tip=tip)
+    with open_decisions(registry, rows[0].key, expected_tip=tip, root=root,
+                        max_bytes=sum(map(len, parts)) + 1, source=sources[0], sessions=DEFAULT,
+                        strategy=strategy, segments=tuple(sources)) as steps:
+        assert len(tuple(steps)) == len(events)
+    with pytest.raises(ValueError, match="holdout segment"):
+        read_epoch(registry, rows[0].key, expected_tip=tip, root=root,
+                   max_bytes=sum(map(len, parts)) + len(outside) + 1, source=sources[0],
+                   sessions=DEFAULT, segments=(sources[0], replace(
+                       sources[1], input_sha256=holdout.digest)))
+
+    def replay(active, attempt, expected):
+        cell = tmp_path / attempt.attempt
+        cell.mkdir()
+        gate = Gate.create(cell / "trial.grogrisk", policy)
+        create_empty(cell / "opening.grogledger", book)
+        snapshot = replace(S, scope=book.scope)
+        selected = sources if attempt.phase is r.Phase.TRAIN else None
+        prepared = prepare_trial(
+            active, attempt.key, expected_tip=expected, artifacts=cell, root=root,
+            max_bytes=sum(map(len, parts)) + 1, source=sources[0] if selected else forward_source,
+            sessions=DEFAULT, strategy=strategy, friction=friction, short_allowed=False, gate=gate,
+            ledger=cell / "opening.grogledger", snapshot=snapshot,
+            segments=tuple(sources) if selected else None)
+        return commit_trial(active, prepared, artifacts=cell).tip
+
+    tip, results = run_registered_walk(registry, tip, replay)
+    assert [(phase, outcome) for _, phase, outcome, _ in results] == [
+        (r.Phase.TRAIN, r.Outcome.COMPLETE), (r.Phase.FORWARD, r.Outcome.FAILED)]
+    assert all(item.outcome is not None for item in registry.view(tip).attempts)
+    train_body = json.loads(next((tmp_path / "train").iterdir()).read_bytes())
+    assert train_body["schema"] == "checked-h1-result-v1" and train_body["reason"] == "no signal"
+    assert "economics" not in train_body and train_body["qualified"] is False
+
+
+def test_later_contract_rewarms_and_keeps_cash_continuous(tmp_path):
+    from dataclasses import asdict
+
+    from grog.v2.domain import _digest
+    from grog.v2.strategy import Rule, Strategy
+    first_events = [tick(1, 0), tick(2, H - 1), tick(3, H)]
+    second_events = [tick(4, 2 * H), tick(5, 3 * H - 1), tick(6, 3 * H)]
+    files = [b"".join(map(wire, first_events)), b"".join(map(wire, second_events))]
+    early = (SessionWindow(0, 2 * H, 2 * H - 1),)
+    late = (SessionWindow(2 * H, 4 * H, 4 * H - 1),)
+    first = replace(source_for(files[0], sessions=early).contract, valid_until=2 * H)
+    second = replace(first, valid_from=2 * H, known_at=2 * H, valid_until=4 * H,
+                     sessions=(Session(2 * H, 4 * H),))
+    sources = [replace(source_for(files[0], sessions=early), contract=first)]
+    sources.append(replace(source_for(files[1], sessions=late), contract=second,
+                           input_sha256=digest(files[1])))
+    root = tmp_path / "development"
+    root.mkdir()
+    for blob in files:
+        (root / digest(blob)).write_bytes(blob)
+    sessions = early + late
+    pin = r.input_pin(tuple(item.input_sha256 for item in sources))
+    part = r.Partition(r.Window(0, 4 * H), pin)
+    fold = r.Fold(part, r.Partition(r.Window(5 * H, 6 * H), "1" * 64))
+    holdout = r.Partition(r.Window(7 * H, 8 * H), digest(b"sealed"))
+    strategy = Strategy(Rule.S2).key
+    calendar = _digest(["g01-b1-calendar-v2", [asdict(item) for item in sessions]])
+    pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
+    pins.update(calendar=calendar, strategy=strategy, contract=contract_pin(sources[0]))
+    manifest = r.Manifest("b" * 64, "transition", r.Phase.TRAIN, 0, pin, r.Evidence.SYNTHETIC,
+                          "c" * 40, tuple((key, pins[key]) for key in r.PIN_NAMES), 4201)
+    plan = r.Plan("d" * 64, scope_pin(sources[0]), calendar, H, (fold,), holdout, (strategy,),
+                  (manifest.profile,), strategy)
+    manifest = replace(manifest, plan=plan.key)
+    registry = r.Registry.create(tmp_path / "registry.grogresearch", plan)
+    tip = registry.begin(manifest, expected_tip=plan.key)
+    # One B1 store has one stream policy. A changed contract cannot be appended to it.
+    with pytest.raises(ValueError, match="changed stream policy"):
+        read_epoch(registry, manifest.key, expected_tip=tip, root=root,
+                   max_bytes=sum(map(len, files)) + 1, source=sources[0], sessions=sessions,
+                   segments=tuple(sources))
+    assert contract_boundary(first, second)["cash"] == "continuous"
+    assert contract_boundary(first, second)["rewarm"] is True
 
 
 def test_contract_gap_and_session_gap_require_a_flat_rewarm():

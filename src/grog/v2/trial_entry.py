@@ -276,7 +276,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
-                _trace=None):
+                segments=None, _trace=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -338,7 +338,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
                         max_bytes=max_bytes, source=source, sessions=sessions,
                         strategy=strategy, first_postclose_delay_ms=first_postclose_delay_ms,
-                        on_duplicate=on_duplicate) as steps:
+                        on_duplicate=on_duplicate, segments=segments) as steps:
         for step in steps:
             q = step.observation
             stamp = q.stamp

@@ -2,17 +2,17 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — registered walk evidence
+## Current continuation — replayed segment walk
 
-Parent c28ba798a7e168cb4149e7ce24e314c521ea8bfc. **8/15 accepted
-(53.3%). B3a partial. G01 draft.** run_registered_walk finishes one active
-attempt per train and forward cell and keeps a failed forward outcome.
-control_comparison requires another strategy and simulator pin in that cell.
-A later contract must start flat, rewarm and keep cash continuous. A session
-gap requires rewarm. The current V2 suite passed 639 tests in 235.03s. That
-is not the historical full-repository regression and not B3a acceptance.
-External G01 evidence remains absent. Two contracts are not yet one epoch.
-Preserve five stashes.
+Parent f25efb2ba014fc5ddeacf6610bcf78523fefe8c9. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** Ordered segment files now pass through
+decision replay and checked H1 preparation. The registered walk reads those
+files, commits a no-signal train receipt, and retains the failed forward
+attempt. A segment whose digest is the holdout is rejected before replay.
+A later contract cannot share one B1 store: ingest reports changed stream
+policy. The separate boundary still requires flat rewarm and continuous cash.
+External G01 evidence remains absent. B3a is not accepted. Preserve five
+stashes.
 
 ## Prior continuation — ordered multi-segment epochs
 

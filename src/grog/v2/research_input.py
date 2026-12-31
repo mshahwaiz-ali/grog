@@ -92,6 +92,8 @@ class Epoch:
     last_event_ms: int
     last_receipt_ms: int
     bars: tuple[Bar, ...]
+    cash: str = "continuous"
+    rewarm_at: int | None = None
 
     def frames(self) -> Iterator[DecisionFrame]:
         features = DecisionFeatures(self.scope, self.sessions, start_at=self.start_at)
@@ -165,23 +167,27 @@ def session_rewarm(previous, current):
 
 
 def _segment_sources(source, segments):
-    """One manifest keeps the historical call. A set must share its contract."""
+    """One manifest keeps the historical call. A later contract must pass the boundary."""
     if segments is None:
-        return (source,)
+        return (source,), None
     if (type(segments) is not tuple or len(segments) < 2 or segments[0] != source
             or any(type(item) is not B1Manifest for item in segments)):
         raise ValueError("segment set")
-    identity = scope_pin(source), contract_pin(source)
-    if any((scope_pin(item), contract_pin(item)) != identity for item in segments):
-        raise ValueError("segment contract changed")
-    return segments
+    rewarm = None
+    for previous, current in zip(segments, segments[1:], strict=False):
+        if contract_pin(current) == contract_pin(previous):
+            continue
+        boundary = contract_boundary(previous.contract, current.contract)
+        if boundary["cash"] != "continuous" or not boundary["rewarm"]:
+            raise ValueError("contract transition")
+        rewarm = current.contract.valid_from
+    return segments, rewarm
 
 
 @contextmanager
 def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 replay, on_duplicate=None, segments=None):
     policy = scope_pin(source)
-    calendar = calendar_pin(source, sessions)
     plan = registry.plan
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -191,14 +197,24 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
     registered.check(plan)
     partition = plan.partition(registered.phase, registered.fold)
     window = partition.window
-    manifests = _segment_sources(source, segments)
+    manifests, rewarm_at = _segment_sources(source, segments)
+    if any(item.input_sha256 == plan.holdout.digest for item in manifests):
+        raise ValueError("holdout segment")
+    if rewarm_at is None:
+        calendar = calendar_pin(source, sessions)
+    else:
+        expected = tuple((s.start, s.end) for item in manifests for s in item.contract.sessions)
+        if tuple((s.start, s.end) for s in sessions) != expected:
+            raise ValueError("calendar differs from B1 contract")
+        calendar = _digest(["g01-b1-calendar-v2", [asdict(s) for s in sessions]])
     c = source.contract
     if (registered.evidence is not Evidence.SYNTHETIC
             or policy != plan.scope or calendar != plan.calendar
             or dict(registered.pins)["contract"] != contract_pin(source)
             or input_pin(tuple(item.input_sha256 for item in manifests)) != partition.digest):
         raise ValueError("B1 input differs from registered synthetic scope")
-    if not max(c.valid_from, c.known_at) <= window.start < window.end <= c.valid_until:
+    covered = manifests[-1].contract.valid_until
+    if not max(c.valid_from, c.known_at) <= window.start < window.end <= covered:
         raise ValueError("partition crosses contract validity or known-at boundary")
     selected, expected = _schedule(window, sessions)
     with TemporaryDirectory() as temp, ExitStack() as stack:
@@ -249,5 +265,6 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
             "segment-manifests-v1", [item.fingerprint for item in manifests]]))
         epoch = Epoch(attempt, expected_tip, partition.digest, fingerprint, state["chain"],
                      scope, window, selected, expected[0], len(expected),
-                     remaining[0] if remaining else None, state["time"], state["receipt"], bars)
+                     remaining[0] if remaining else None, state["time"], state["receipt"], bars,
+                     "continuous", rewarm_at)
         yield epoch, quotes

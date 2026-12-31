@@ -25,6 +25,7 @@ class DecisionStep:
 
 def _steps(epoch, observations, comparator):
     features = DecisionFeatures(epoch.scope, epoch.sessions, start_at=epoch.start_at)
+    warmed = epoch.rewarm_at is None
     bars = iter(epoch.bars)
     pending = next(bars, None)
     sessions = iter(epoch.sessions)
@@ -35,6 +36,9 @@ def _steps(epoch, observations, comparator):
         while session and stamp.event_time_ms >= session.end:
             session = next(sessions, None)
         cutoff = session.flatten_at if session and stamp.event_time_ms >= session.start else None
+        if not warmed and stamp.event_time_ms >= epoch.rewarm_at:
+            features = DecisionFeatures(epoch.scope, epoch.sessions, start_at=epoch.rewarm_at)
+            warmed = True
         frame = None
         if pending and pending.seq <= stamp.arrival_sequence:
             if (pending.seq != stamp.arrival_sequence or pending.available != stamp.received_time_ms
@@ -50,10 +54,11 @@ def _steps(epoch, observations, comparator):
 @contextmanager
 def open_decisions(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                    strategy: Strategy | None = None, on_duplicate=None,
-                   first_postclose_delay_ms: int | None = None) -> Iterator[Iterator[DecisionStep]]:
+                   first_postclose_delay_ms: int | None = None,
+                   segments=None) -> Iterator[Iterator[DecisionStep]]:
     """Exactly one registered H1 strategy or frozen S1. Exhaustion never finishes a trial."""
     options = dict(expected_tip=expected_tip, root=root, max_bytes=max_bytes,
-                   source=source, sessions=sessions)
+                   source=source, sessions=sessions, segments=segments)
     if strategy is None:
         replay = open_s1_replay(registry, attempt,
                                 first_postclose_delay_ms=first_postclose_delay_ms,
