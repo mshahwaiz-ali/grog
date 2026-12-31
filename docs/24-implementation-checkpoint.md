@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — one checked account
+## Current continuation — post-roll fill and calendar bases
+
+Parent `f3739a66af0c7aa7fd7270662db7fe1fd926f7e6`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- One contract fills on the twelve-bar stop, then fills again on the next risk day. The same-day opening keeps both bases. The next session resets the daily base to that closing cash and keeps the weekly base and the historical peak. The following contract rewarms, fills, and opens at the second closing cash. It keeps the daily base from the first close, the weekly base and the peak. It does not start a new risk day.
+- Each terminal is reconciled. The cost residual is 0. The chain closes at the last terminal cash and its peak stays at genesis. The session report net is that change from 100,000. Both reports stay unqualified.
+- An adverse hold marks the open position at the widened 109/112 book and then reconciles flat. The earlier abstentions are unchanged. The 624-cell roster was not started. The previously recorded gate-substitution regression is already fixed.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — one checked account
 
 Parent `854fa899762508b35e1c74e173c690e40df9493c`. **8/15 accepted. B3a partial. G01 draft.** The account below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

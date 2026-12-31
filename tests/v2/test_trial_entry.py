@@ -77,7 +77,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
-          short=False, stop_out=False, quiet=None):
+          short=False, stop_out=False, quiet=None, periods=()):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -160,7 +160,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     # Hourly bars need the quote gap to remain inside the fixture age. H is one bar.
     # H + 2 covers that bar plus the one-millisecond receipt. The default age stays 10.
     wide = held or stop_out
-    policy = replace(P, book=book, max_age=H + 2 if wide else H if trailing else P.max_age)
+    policy = replace(P, book=book, risk_periods=periods,
+                     max_age=H + 2 if wide else H if trailing else P.max_age)
     carried = None
     if carried_from is not None:
         from grog.v2.trial_run import authenticate_opening
