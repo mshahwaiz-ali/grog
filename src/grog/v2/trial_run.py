@@ -17,7 +17,13 @@ from tempfile import NamedTemporaryFile
 from grog.domain.ids import canonical_json
 from grog.v2.accounting import Book
 from grog.v2.comparisons import PREDISPATCH_VETO, classify_terminal
-from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, baseline_pair, genesis, read_history
+from grog.v2.cycle_history import (
+    MAX_CYCLES,
+    _closed_baselines,
+    archive_cycle,
+    genesis,
+    read_history,
+)
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
 from grog.v2.evaluation import Friction, RoundTrip, Stress, loss_excess, summarize
@@ -944,13 +950,7 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         snap = last.snapshot
         daily, weekly = snap.daily_base, snap.weekly_base
         if same_contract and prior.risk_periods and not halted:
-            idx = contract.session_index(last.attempted_at)
-            closed = max(last.report_at, history.cycles[-1].control_clock,
-                         (last.last_quote or (0, 0))[1])
-            daily, weekly = baseline_pair(
-                prior, daily, weekly, cash_units, halted, idx,
-                closed < contract.sessions[idx].end, now,
-            )
+            daily, weekly = _closed_baselines(prior, last, now)
         peak = control_peak
     _chain_marks(prior_gate, prior.book, cash, window.start, window.end,
                  body=body, history=history)
@@ -1208,30 +1208,19 @@ def rotation_snapshot(policy, history, quote, now, *, side, gate=None, proof=Non
                  and proof.phase in ("FILLED", "REJECTED", "CANCELLED", "EXPIRED")
                  and gate is not None, "rotation proof")
         cash = Fraction(proof.cash)
+        _require(gate.policy == policy, "rotation policy")
+        life = Lifecycle(gate, proof.token)
         with gate._transaction() as db:
-            control_peak = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
-            raw, created, clock = db.execute(
-                "SELECT snapshot,created,clock FROM intents,control WHERE control.id=1"
+            closed = life._closed_cycle(db, proof)
+            control_peak, clock = db.execute(
+                "SELECT peak,clock FROM control WHERE id=1"
             ).fetchone()
-            last = db.execute("SELECT seq,at FROM quotes ORDER BY seq DESC LIMIT 1").fetchone()
-        live = Snapshot(**json.loads(raw))
-        revision = live.revision + 1
-        same_session = (policy.book.contract.session_index(now)
-                        == policy.book.contract.session_index(created))
-        if same_session:
-            daily, weekly = live.daily_base, live.weekly_base
-        else:
-            previous = type("Archived", (), {})()
-            closed = type("Closed", (), {})()
-            closed.attempted_at = created
-            closed.snapshot = live
-            closed.halted = bool(gate.status().halted)
-            closed.report_at = proof.watermark and now
-            closed.last_quote = None if last is None else (last[0], last[1])
-            previous.closed = closed
-            previous.control_clock = clock
-            daily, weekly = _baselines(policy, previous, now)
-        control_peak = max(control_peak, live.peak)
+            _require(not closed.halted and now > max(
+                clock, closed.report_at, (closed.last_quote or (0, 0))[1]),
+                "rotation decision continuity")
+            revision = closed.snapshot.revision + 1
+            daily, weekly = _closed_baselines(policy, closed, now)
+            control_peak = max(control_peak, closed.snapshot.peak)
     quanta = cash / unit
     _require(quanta.denominator == 1 and quanta > 0, "rotation cash")
     equity = int(quanta)

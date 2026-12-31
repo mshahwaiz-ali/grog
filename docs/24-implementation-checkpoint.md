@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — frozen S1 calendar and interruption evidence (candidate)
+## Current continuation — cross-session flat proof and multi-roll path (candidate)
+
+1 January 2027. Parent `46fcad90290f09fdfab90906b6cc8b63181b150f`. Owner verified A3: **41 passed, 12 deselected in 33.29s; 70 passed in 61.36s; Ruff and diff check passed; five stashes retained.** Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
+
+- Source inspection found that a causal rotation used the next decision time as the prior close time. The shared risk-baseline check also conflated subsequent idle quote/control clocks with the timestamp proving flat exposure. The candidate derives the actual reconciled closed-cycle proof and uses its terminal report time for same-contract day/week resets. The separate strict quote/control ordering and flat, halt, policy, ledger and reservation checks remain.
+- Add checked long gain followed by short loss after a scheduled session boundary (adjacent/day and gapped/week variants), and a forward gain/idle/loss path across three distinct contracts, explicit expiry, exact cash, peak and duration reconciliation. These are deterministic synthetic price fixtures, not strategy performance.
+- Candidate execution pending. No reproduced baseline failure or new test pass claimed. Same-contract idle-window baseline advancement and broader mixed-session paths, capacity and economic research remain open.
+
+## Prior continuation — frozen S1 calendar and interruption evidence (verified focused paths)
 
 1 January 2027. Parent `c1d00513b60882c844d5f0a9bffc408aee0ef856`. A2's local focused run passed **174 tests in 9.61s**. Ruff found one import-order issue plus a command-path typo; import order is corrected here, local lint verification pending. **8/15 accepted, B3a partial, G01 draft, V0 open.**
 

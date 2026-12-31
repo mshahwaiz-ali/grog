@@ -114,7 +114,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
           short=False, stop_out=False, quiet=None, periods=(), open_fault=None,
-          event_calendar=None, event_ticks=()):
+          event_calendar=None, event_ticks=(), closeout_bid=112):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -152,8 +152,9 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         events[-1] = replace(events[-1], ask_size_steps=1)
     if quiet is None and closeout:
         for offset in ((17, 18, 19) if tie else (10, 12, 13)):
-            events.append(replace(tick(len(events) + 1, origin + 100 * H + offset, 112),
-                                  bid_size_steps=2, ask_size_steps=2))
+            events.append(replace(
+                tick(len(events) + 1, origin + 100 * H + offset, closeout_bid),
+                bid_size_steps=2, ask_size_steps=2))
     if quiet is None and silence:
         events.append(replace(tick(104, origin + 100 * H + 30, 110),
                               bid_size_steps=2, ask_size_steps=2))

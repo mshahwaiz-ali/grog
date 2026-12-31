@@ -85,23 +85,29 @@ def baseline_pair(policy, daily, weekly, cash_units, halted, prior_index, closed
             cash_units if week != new_week else weekly)
 
 
-def _baselines(policy, previous, now):
-    """Only callable on a reconciled, flat archive. No cash flows or rearm."""
+def _closed_baselines(policy, cycle, now):
+    """Only for a verified flat cycle, never an inferred or requested exit."""
     c = policy.book.contract
-    cycle = previous.closed
     first = c.session_index(cycle.attempted_at)
+    _require(first >= 0 and cycle.report_at >= cycle.attempted_at, "session continuity")
     s = cycle.snapshot
     if c.session_index(now) == first:
-        _require(first >= 0, "session continuity")
         return s.daily_base, s.weekly_base
-    closed = max(cycle.report_at, previous.control_clock, (cycle.last_quote or (0, 0))[1])
-    closed_before_end = closed < c.sessions[first].end
+    # A complete report history establishes when exposure became flat.
+    # Subsequent idle quotes advance observation clocks, not the flat boundary.
+    # Rotation still independently checks quote/control ordering.
+    closed_before_end = cycle.report_at < c.sessions[first].end
     cash = Fraction(cycle.proof.cash) / Fraction(policy.book.quantum)
     _require(cash.denominator == 1 and cash > 0, "unreconciled reset cash")
     return baseline_pair(
         policy, s.daily_base, s.weekly_base, int(cash), cycle.halted, first,
         closed_before_end, now,
     )
+
+
+def _baselines(policy, previous, now):
+    """Only callable on a reconciled, flat archive. No cash flows or rearm."""
+    return _closed_baselines(policy, previous.closed, now)
 
 
 def _record(gate, history, token, body, chain, opening_bases):

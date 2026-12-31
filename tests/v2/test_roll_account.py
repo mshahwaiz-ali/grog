@@ -404,3 +404,58 @@ def test_registered_capacity_stop_retains_incident(tmp_path):
     assert tip == log.tip() and args["gate"].status().halted
     with pytest.raises(ValueError, match="partial path"):
         log.performance_curve(args["strategy"].key, "BASE")
+
+
+def test_gain_idle_loss_across_two_checked_rolls(tmp_path):
+    """Actual signed fills and a no-signal epoch, not supplied economic outcomes."""
+    origins = tuple((3 + 102 * i) * H for i in range(3))
+    windows = tuple(_window(f"roll-{i}", start, start + 101 * H, f"C{i + 1}")
+                    for i, start in enumerate(origins))
+    strategy = Strategy(Rule.S2)
+    template = _template((_chain(strategy.key, "BASE", "b" * 64, windows),))
+    template["genesis_equity"] = "100000"
+    log = ChainLog.create(tmp_path / "rolls.sqlite", template)
+    made = []
+
+    def build(previous):
+        i = len(made)
+        start = origins[i]
+        end = windows[i]["end"]
+        cash = GENESIS
+        if previous is not None:
+            result = _body(previous, previous["receipt"])
+            cash = Fraction(result.get("cash", previous["gate"].policy.book.initial))
+        args = args_for(
+            tmp_path / f"cell-{i}", phase=Phase.FORWARD, origin=start,
+            contract_id=windows[i]["contract"], contract_until=end, breakout=i != 1,
+            closeout=i != 1, closeout_bid=200 if i == 0 else 112, initial=_money(cash),
+            carried_from=None if previous is None else dict(previous, now=start))
+        args["contract_expiry_ms"] = end
+        made.append(args)
+        return args
+
+    receipts, _, tip = run_registered_forward(log, [build] * 3)
+    assert len(receipts) == 3 and all(r.outcome is Outcome.COMPLETE for r in receipts)
+    gain, idle, loss = [_body(a, r) for a, r in zip(made, receipts, strict=True)]
+    after_gain, final = Fraction(gain["cash"]), Fraction(loss["cash"])
+    assert after_gain > GENESIS and final < after_gain
+    assert idle["reason"] == "no signal" and "economics" not in idle
+    assert made[1]["gate"].status().attempts == 0
+    assert all(body["expiry_state"]["position"] == 0 for body in (gain, idle, loss))
+    assert all(body["qualified"] is False for body in (gain, idle, loss))
+    for args in made[1:]:
+        carried = args["gate"].carried()
+        assert carried.rewarm and carried.cash == exact_units(_money(after_gain), Decimal(".01"))
+        assert carried.peak >= carried.cash and not carried.halted
+    assert Fraction(loss["economics"]["opening"]) == after_gain
+    net = Fraction(gain["economics"]["net"]) + Fraction(loss["economics"]["net"])
+    assert net == final - GENESIS
+    assert log.tip() == tip
+    curve = log.performance_curve(strategy.key, "BASE")
+    assert len(curve["slots"]) == 3 and Fraction(curve["cash"]) == final
+    assert Fraction(curve["peak"]) >= after_gain and curve["qualified"] is False
+    points = tuple(point for args, window, cash in zip(
+        made, windows, (after_gain, after_gain, final), strict=True)
+                   for point in _path_marks(args["gate"], window, cash))
+    marks = tuple(EquityMark(at, i, equity) for i, (at, equity) in enumerate(points, 1))
+    assert curve["slots"][-1]["underwater_ms"] == drawdown(marks).duration_ms
