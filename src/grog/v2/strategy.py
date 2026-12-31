@@ -101,10 +101,48 @@ class Frame:
         return self.count >= WARMUP and self.atr is not None and self.atr > 0
 
     def breakout(self, length):
-        for n, high, low in self.channels:
-            if n == length:
-                return (self.bar.close > high) - (self.bar.close < low)
-        return 0
+        return _breakout(self.bar, self.channels, length)
+
+    def stop_distance(self, atr_half_units):
+        return ceil(self.atr * atr_half_units / 2)
+
+
+def _breakout(bar, channels, length):
+    for n, high, low in channels:
+        if n == length:
+            return (bar.close > high) - (bar.close < low)
+    return 0
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionFrame:
+    """Compact exact decision observables, not rounded indicator measurements.
+
+    The three ATR distances are exact ceilings at 1.5, 2 and 2.5 ATR.
+    No growing rational state is retained in emitted frames. Like Frame,
+    this is a proposal input, not authenticated market evidence.
+    """
+
+    bar: Bar
+    tip: str
+    count: int
+    expires: int
+    distances: tuple[int, int, int] | None
+    cross: int
+    momentum: int
+    channels: tuple[tuple[int, int, int], ...]
+
+    @property
+    def ready(self):
+        return self.count >= WARMUP and self.distances is not None and self.distances[0] > 0
+
+    def breakout(self, length):
+        return _breakout(self.bar, self.channels, length)
+
+    def stop_distance(self, atr_half_units):
+        if self.distances is None or atr_half_units not in (3, 4, 5):
+            raise ValueError("unavailable or unregistered ATR distance")
+        return self.distances[atr_half_units - 3]
 
 
 def _ema(previous, closes, period, count):
@@ -165,7 +203,7 @@ class Features:
                 return
         self._session = self._start = None
 
-    def push(self, bar: Bar) -> Frame:
+    def push(self, bar: Bar) -> Frame | DecisionFrame:
         if self._failed:
             raise ValueError("epoch blocked; rebuild from verified data")
         if (
@@ -190,9 +228,20 @@ class Features:
         momentum = 0 if len(past) < 20 else (
             (bar.close > past[-20].close) - (bar.close < past[-20].close)
         )
-        if previous is not None:
-            tr = max(bar.high - bar.low, abs(bar.high - previous.close),
-                     abs(bar.low - previous.close))
+        tr = None if previous is None else max(
+            bar.high - bar.low, abs(bar.high - previous.close), abs(bar.low - previous.close)
+        )
+        expires = min(bar.end + HOUR, self._session.flatten_at)
+        tip = _hash([self._tip, asdict(bar)])
+        frame = self._frame(bar, tr, closes, count, expires, tip, momentum, channels)
+        self._tip = tip
+        self._previous, self._count = bar, count
+        self._bars.append(bar)
+        self._advance()
+        return frame
+
+    def _frame(self, bar, tr, closes, count, expires, tip, momentum, channels):
+        if tr is not None:
             if self._atr is None:
                 self._ranges.append(tr)
                 if len(self._ranges) == 14:
@@ -206,15 +255,85 @@ class Features:
             cross = int(self._fast <= self._slow and fast > slow) - int(
                 self._fast >= self._slow and fast < slow
             )
-        expires = min(bar.end + HOUR, self._session.flatten_at)
-        self._tip = _hash([self._tip, asdict(bar)])
-        frame = Frame(bar, self._tip, count, expires, self._atr, fast, slow,
-                      cross, momentum, channels)
         self._fast, self._slow = fast, slow
-        self._previous, self._count = bar, count
-        self._bars.append(bar)
-        self._advance()
-        return frame
+        return Frame(bar, tip, count, expires, self._atr, fast, slow, cross, momentum, channels)
+
+
+class DecisionFeatures(Features):
+    """Exact decision stream without Fraction reductions or cross-products.
+
+    Keep unreduced integer numerators and a shared EMA denominator. Integer
+    widths grow linearly, bounded by the inherited 50,000-bar epoch cap;
+    this is not constant-bit arithmetic. Only compact decisions leave state.
+    The original Features remains the independent Fraction oracle.
+    """
+
+    def __init__(self, scope: str, sessions: tuple[SessionWindow, ...], *,
+                 start_at: int | None = None):
+        super().__init__(scope, sessions, start_at=start_at)
+        self._atr_num = self._ema_fast_num = self._ema_slow_num = 0
+        self._atr_den = self._ema_den = 1
+        self._relation = 0
+
+    def _atr_distances(self, tr, count):
+        if tr is not None:
+            if count <= 15:
+                self._ranges.append(tr)
+                if count == 15:
+                    self._atr_num, self._atr_den = sum(self._ranges), 14
+            else:
+                weighted = tr * self._atr_den
+                if self._atr_num == weighted:
+                    # Exact equilibrium, not an indicator reset or approximation.
+                    self._atr_num, self._atr_den = tr, 1
+                else:
+                    self._atr_num = 13 * self._atr_num + weighted
+                    self._atr_den *= 14
+        if count < 15:
+            return None
+        twice_den = 2 * self._atr_den
+        return tuple((m * self._atr_num + twice_den - 1) // twice_den for m in (3, 4, 5))
+
+    def _ema_cross(self, closes, count):
+        close = closes[-1]
+        if count < 20:
+            return 0
+        if count == 20:
+            self._ema_fast_num, self._ema_den = sum(closes[-20:]), 20
+        elif count <= 50:
+            self._ema_fast_num = 19 * self._ema_fast_num + 2 * close * self._ema_den
+            self._ema_den *= 21
+        if count < 50:
+            return 0
+        if count == 50:
+            # Exact SMA50 seed; align both denominators without reduction.
+            self._ema_slow_num = sum(closes[-50:]) * self._ema_den
+            self._ema_fast_num *= 50
+            self._ema_den *= 50
+        elif self._ema_fast_num == self._ema_slow_num == close * self._ema_den:
+            # Both exact EMAs are at equilibrium with this input.
+            self._ema_fast_num = self._ema_slow_num = close
+            self._ema_den = 1
+        else:
+            # lcm(21, 51) = 357. 19/21 = 323/357; 49/51 = 343/357.
+            weighted = close * self._ema_den
+            self._ema_fast_num = 323 * self._ema_fast_num + 34 * weighted
+            self._ema_slow_num = 343 * self._ema_slow_num + 14 * weighted
+            self._ema_den *= 357
+        relation = int(self._ema_fast_num > self._ema_slow_num) - int(
+            self._ema_fast_num < self._ema_slow_num
+        )
+        cross = 0 if count == 50 else (
+            int(self._relation <= 0 and relation > 0)
+            - int(self._relation >= 0 and relation < 0)
+        )
+        self._relation = relation
+        return cross
+
+    def _frame(self, bar, tr, closes, count, expires, tip, momentum, channels):
+        distances = self._atr_distances(tr, count)
+        cross = self._ema_cross(closes, count)
+        return DecisionFrame(bar, tip, count, expires, distances, cross, momentum, channels)
 
 
 class Rule(StrEnum):
@@ -245,7 +364,7 @@ class Strategy:
     def key(self):
         return _hash(["g01-strategy-v1", self.rule.value, self.channel, self.atr_half_units])
 
-    def direction(self, frame: Frame):
+    def direction(self, frame: Frame | DecisionFrame):
         if self.rule is Rule.S2:
             return frame.breakout(self.channel)
         if self.rule is Rule.EMA:
@@ -290,7 +409,7 @@ def _intent(strategy, frame, action, side, reason, *, distance=None, stop=None, 
                   distance, stop, position_id)
 
 
-def decide(strategy: Strategy, frame: Frame, *, occupied: bool, short_allowed: bool,
+def decide(strategy: Strategy, frame: Frame | DecisionFrame, *, occupied: bool, short_allowed: bool,
            entries_allowed: bool) -> Intent:
     """Pure entry proposal. Risk must price the actual adverse quote and size separately."""
     for flag in (occupied, short_allowed, entries_allowed):
@@ -306,7 +425,7 @@ def decide(strategy: Strategy, frame: Frame, *, occupied: bool, short_allowed: b
     else:
         side = strategy.direction(frame)
         if side and (side > 0 or short_allowed):
-            distance = ceil(frame.atr * strategy.atr_half_units / 2)
+            distance = frame.stop_distance(strategy.atr_half_units)
             if not 0 < distance <= MAX_INT:
                 return _intent(strategy, frame, Action.NONE, 0, "invalid-stop-distance")
             return _intent(strategy, frame, Action.ENTER, side, "signal", distance=distance)
@@ -351,7 +470,7 @@ class Position:
             raise ValueError("protection loosened")
 
 
-def manage(strategy: Strategy, frame: Frame, position: Position, *,
+def manage(strategy: Strategy, frame: Frame | DecisionFrame, position: Position, *,
            adjustment_pending: bool, exit_pending: bool) -> tuple[Position, Intent]:
     """Pure close/monotone stop proposal; no synthetic confirmation or fill."""
     for flag in (adjustment_pending, exit_pending):
@@ -392,7 +511,7 @@ def manage(strategy: Strategy, frame: Frame, position: Position, *,
         return updated, proposal(Action.EXIT, "opposite-signal")
     if adjustment_pending:
         return updated, proposal(Action.NONE, "adjustment-pending")
-    distance = ceil(frame.atr * strategy.atr_half_units / 2)
+    distance = frame.stop_distance(strategy.atr_half_units)
     candidate = best - position.side * distance
     if 0 < candidate <= MAX_INT and (candidate - position.confirmed_stop) * position.side > 0:
         return updated, proposal(Action.TIGHTEN, "trailing-stop", stop=candidate)
