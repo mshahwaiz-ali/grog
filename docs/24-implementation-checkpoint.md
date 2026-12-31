@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — one account across the regime catalog
+## Current continuation — checked twelve-bar hold
+
+Parent `e59b4f5ae513d5242f3907afc50beb6dadece606`. **8/15 accepted. B3a partial. G01 draft.** The hold below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- One checked H1 stream enters on the breakout and stays open across later hourly bars. The twelfth eligible hold exits through the order path. The audit reason is `time-stop`. The stream finishes flat. The attempt count stays 1.
+- The fixture age for that stream is one bar plus the receipt offset. An hourly quote is then not an observation timeout. The default 10 ms age is unchanged, and the trailing fixture still uses one bar. Risk ceilings did not move.
+- The other ten regime rows remain ledger projections. They are not this checked stream. The 624-cell roster was not started.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — one account across the regime catalog
 
 Parent `05d90aa07a62ede965e2cf32e4ec2caf1bb34027`. **8/15 accepted. B3a partial. G01 draft.** The path below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

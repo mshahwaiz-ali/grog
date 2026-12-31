@@ -101,6 +101,8 @@ def supervise(life: Lifecycle, proof: Proof, strategy: st.Strategy, *, scope: st
         db.execute("INSERT INTO management VALUES(?,?,?) ON CONFLICT(token) DO UPDATE "
                    "SET body=excluded.body,seal=excluded.seal", (life.token, body, seal))
         db.execute("UPDATE control SET clock=?", (now,))
+        exit_reason = intent.reason if intent and intent.action is st.Action.EXIT else None
         life.gate._audit(db, canonical_json(["management-v1", life.token, seal,
-                                             intent.identity if intent else None]), now)
+                                             intent.identity if intent else None,
+                                             exit_reason]), now)
         return Managed(position, intent, v)

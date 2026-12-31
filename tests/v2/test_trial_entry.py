@@ -24,14 +24,23 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
-          stress=Stress.BASE, contract_from=None, contract_until=None):
-    end = origin + (102 if repeated or trailing else 101) * H
+          stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False):
+    end = origin + (116 if time_stop else 102 if repeated or trailing else 101) * H
     cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = calendar or (SessionWindow(origin, end, cutoff),)
-    events = [replace(tick(i + 1, origin + i * H, 110 if breakout and i >= 99 else 100 + i % 2),
-                      bid_size_steps=2, ask_size_steps=2) for i in range(101)]
-    events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
-                          bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
+    hours = 116 if time_stop else 101
+    events = []
+    for i in range(hours):
+        price = 110 if breakout and i >= 99 else 100 + i % 2
+        events.append(replace(tick(len(events) + 1, origin + i * H, price),
+                              bid_size_steps=2, ask_size_steps=2))
+        if time_stop and i == 100:
+            # Fill before the entry deadline. The next hour would expire a working order.
+            events.append(replace(tick(len(events) + 1, origin + i * H + 10, price),
+                                  bid_size_steps=2, ask_size_steps=2))
+    if not time_stop:
+        events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
+                              bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
     if early:
         events[101] = replace(tick(102, origin + 100 * H + 1, 110),
                               bid_size_steps=2, ask_size_steps=2)
@@ -81,7 +90,9 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                 source=source, phase=phase)
     book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,
                 Decimal(".01"), Decimal(25), 10)
-    policy = replace(P, book=book, max_age=H if trailing else P.max_age)
+    # Hourly bars need the quote gap to remain inside the fixture age. H is one bar.
+    # H + 2 covers that bar plus the one-millisecond receipt. The default age stays 10.
+    policy = replace(P, book=book, max_age=H + 2 if time_stop else H if trailing else P.max_age)
     carried = None
     if carried_from is not None:
         from grog.v2.trial_run import authenticate_opening
@@ -90,7 +101,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
             expected_tip=carried_from["receipt"].tip, artifacts=carried_from["artifacts"],
             book=book, prior_gate=carried_from["gate"], now=carried_from.get("now", 1))
     friction = F if stress is Stress.BASE else replace(F, case=stress)
-    friction = replace(friction, max_age_ms=H) if trailing else friction
+    friction = replace(friction, max_age_ms=H + 2 if time_stop else H) if (
+        trailing or time_stop) else friction
     pins = dict(case.manifest.pins)
     pins.update(policy=policy.key, simulator=simulator_pin(friction, False, checked=checked))
     m = replace(case.manifest, pins=tuple(pins.items()))
@@ -285,6 +297,27 @@ def test_checked_expiry_wins_equal_cancel_then_archive(tmp_path):
         statement = reconcile_archive(life.gate, expected_tip=h.tip)
         assert statement.halted and statement.cash * 100 == 9999610
         assert statement.trips[0].net * 100 == -390
+
+
+def test_checked_twelve_bar_hold_exits_on_time_stop(tmp_path):
+    import json
+    import sqlite3
+
+    _, args = setup(tmp_path, checked=True, time_stop=True)
+    with open_first(**args) as (life, steps):
+        for _step in steps:
+            steps.match()
+        assert steps.exhausted and life.view().position == 0
+        archived = archive_cycle(
+            life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+    actions = [Report.decode(body).action for _, body in archived.cycles[0].reports]
+    assert actions.count(Action.REDUCE) >= 1 and actions[-1] in (Action.EXIT, Action.STOP)
+    with sqlite3.connect(args["gate"].path) as db:
+        raw = [row[0] for row in db.execute("SELECT reason FROM audit")]
+    exits = [json.loads(row)[4] for row in raw
+             if row.startswith('["management-v1"') and len(json.loads(row)) > 4]
+    assert "time-stop" in exits
+    assert args["gate"].status().attempts == 1
 
 
 def test_registered_trailing_effective_only_after_ack(tmp_path):
