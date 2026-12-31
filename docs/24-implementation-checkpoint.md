@@ -2,6 +2,51 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
+## Current continuation checkpoint — synthetic B3a
+
+Published baseline c8200975984620137bf169d9abfde7085fab77e9. Verified runtime
+tree at 593ce2f5045aaeb4315227b6a69ccc50d044d161 after 18 increments.
+Locked CPython 3.11.16. From the checkout, .venv/bin/ruff check src/grog/v2
+tests/v2 passed and .venv/bin/python -m pytest -q --tb=short tests/v2 passed
+577 tests in 17.58s. git diff --check c820097..HEAD clean. Prior combined
+regressions remain historical. Reserve a fresh combined run for acceptance.
+The original staged rotation was preserved in an additional stash before
+fast-forwarding. Four earlier stashes retained. Do not apply them over main.
+
+**8/15 accepted (53.3%). B3a partial. G01 draft.** Read the current gates in
+[31](31-b3a.md) and the increment evidence below them. No study performance,
+external evidence, holdout access, real orders, demo authorization or approved
+venue. Continue offline only. Check remote main and preserve new local work.
+
+1. Start with trial_entry.open_first and tests/v2/test_trial_entry.py.
+   The registered H1 stream dispatches the first eligible proposal and
+   supports later rotation. The harness still supplies synthetic ACKs,
+   account snapshots and view-derived proofs. Implement a separate causal
+   simulated statement and acknowledgement source for complete runs. Use
+   session._independent as a bounded reference, never certify a view against
+   itself. Preserve latency, deduplication, pending reservations and stops.
+2. Integrate management.supervise at actual timer and feature watermarks.
+   Merge scheduled flatten, replacement and cancellation confirmations with
+   expiry, watchdog, quote and report delivery. Enforce one matched or rotated
+   observation before advancing. Reconcile unresolved EOF, missed receipts,
+   partial positions, unknown outcomes, late reports and disarmed restarts.
+   Bind trial progress to independently retained registry, archive and
+   recovery_pin tips. Verify restart equivalence across transaction windows.
+3. S1 candidates carry the original READY and live eligibility. Implement
+   one-use OMS routing including cancellation on later block/invalidation,
+   original M5 deadline and frozen exit semantics. Preserve legacy parameters,
+   M5/M15/H1 and 250 H1 warm-up. No ranking of unmatched execution models.
+4. Extend verified inputs across segments/contracts and test calendar gaps,
+   idle sessions, rewarm and purge. Keep separately pinned risk periods and
+   continuous high-water across folds. Validate accounting and marks against
+   independent fixture expectations for every stress case. Measure full
+   runtime and storage under the current archive limits before scaling.
+5. Connect trial_inventory to retry-safe terminal artifacts and walk-forward
+   reporting. Never turn iterator exhaustion, a registry COMPLETE label or
+   arithmetic agreement into qualification. Keep all failed/aborted attempts.
+   Collect external prerequisites only under separate authorization. Do not
+   open holdout or freeze G01. B3b and venue milestones remain gated.
+
 ## Baseline and owner evidence
 
 - Verified remote main before changes: 23ca7cb64db0a9ebcb8fbddfb1b0e22b74787b4d; tree 72ef71a2eaff488366142b1930dbd78949d192ad.
