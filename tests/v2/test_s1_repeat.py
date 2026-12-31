@@ -518,6 +518,13 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path, event_bound):
     assert body["decisions"]["signal"] == 2
     assert body["decisions"].get("occupied", 0) == body["decisions"].get(
         "ambiguous-or-blocked", 0) == 0
+    if not event_bound:
+        costs = body["cost_explanation"]
+        exits = [row for row in costs["attribution"] if row["action"] == "EXIT"]
+        assert len(exits) == 2 and all(
+            row["decision_kind"] == "target" and row["decision_seq"] == row["arrival_seq"]
+            and row["delay"] == "0" for row in exits)
+        assert costs["coverage"]["complete"] == costs["coverage"]["fills"]
     path = tmp_path / "cells.jsonl"
     assert export_inventory(options["registry"], receipt.tip, path,
                             artifacts=options["artifacts"]).complete == 1

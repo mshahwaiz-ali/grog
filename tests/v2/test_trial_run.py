@@ -463,16 +463,16 @@ def test_direct_finish_checks_original_store(tmp_path):
     assert args["registry"].view(prepared.before).attempts[0].outcome is None
 
 
-def test_cost_v2_partial_fill_and_prepared_store_binding(tmp_path):
+def test_cost_v3_partial_fill_and_prepared_store_binding(tmp_path):
     from copy import deepcopy
 
-    from grog.v2.execution_cost import COST_SCHEMA, attribute_execution
+    from grog.v2.execution_cost import EXIT_COST_SCHEMA, attribute_execution
     from grog.v2.trial_run import _check_prepared_store, _require_cost_explanation
 
     args = args_for(tmp_path, closeout=True, partial=True)
     prepared = prepare_trial(**args)
     body = json.loads((args["artifacts"] / prepared.receipt.artifact).read_bytes())
-    assert body["cost_schema"] == COST_SCHEMA
+    assert body["cost_schema"] == EXIT_COST_SCHEMA
     assert body["execution"]["partial"] == 1
     shown = body["cost_explanation"]
     rows = shown["attribution"]
@@ -481,8 +481,9 @@ def test_cost_v2_partial_fill_and_prepared_store_binding(tmp_path):
     assert shown["coverage"]["complete"] == sum(r["action"] == "ENTRY" for r in rows)
     assert all(r["decision_at"] is None and r["spread"] is None and r["delay"] is None
                for r in rows if r["action"] != "ENTRY")
-    assert attribute_execution(rows)["gross"] == body["economics"]["gross"]
-    assert attribute_execution(rows)["turnover"] == body["economics"]["turnover"]
+    found = attribute_execution(rows, schema=EXIT_COST_SCHEMA)
+    assert found["gross"] == body["economics"]["gross"]
+    assert found["turnover"] == body["economics"]["turnover"]
 
     # A fabricated benchmark can be internally consistent; the original store
     # rather than arithmetic alone must decide whether it is authentic.
@@ -490,7 +491,7 @@ def test_cost_v2_partial_fill_and_prepared_store_binding(tmp_path):
     cost = altered["cost_explanation"]
     entry = next(r for r in cost["attribution"] if r["action"] == "ENTRY")
     entry["decision_ask"] += 1
-    recomputed = attribute_execution(cost["attribution"])
+    recomputed = attribute_execution(cost["attribution"], schema=EXIT_COST_SCHEMA)
     cost["attribution"] = recomputed["rows"]
     for field in ("shortfall", "coverage", "known_components", "fx_basis"):
         cost[field] = recomputed[field]

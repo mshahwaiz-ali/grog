@@ -28,7 +28,12 @@ from grog.v2.cycle_history import (
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
 from grog.v2.evaluation import Friction, RoundTrip, Stress, loss_excess, summarize
-from grog.v2.execution_cost import COST_SCHEMA, attribute_execution, collect_execution
+from grog.v2.execution_cost import (
+    COST_SCHEMA,
+    EXIT_COST_SCHEMA,
+    attribute_execution,
+    collect_execution,
+)
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import idle_pin, recovery_pin
 from grog.v2.research import (
@@ -236,7 +241,7 @@ def _validate_terminal(body, manifest, plan):
         _require(body["reason"] == "reconciled synthetic replay" and body.get("halted") is False
                  and body["execution"]["closed"] == len(body["trips"]), "terminal execution")
     if "cost_schema" in body:
-        _require(body["cost_schema"] == COST_SCHEMA, "cost schema")
+        _require(body["cost_schema"] in (COST_SCHEMA, EXIT_COST_SCHEMA), "cost schema")
         if "economics" in body:
             _require("cost_explanation" in body, "missing cost explanation")
     if "economics" in body:
@@ -395,7 +400,7 @@ def _halt(gate, reason):
     return Lifecycle(gate, row[0]) if row else None
 
 
-def _execution_evidence(db, gate, history):
+def _execution_evidence(db, gate, history, *, schema=COST_SCHEMA):
     """Use the original archive, receipt marks and frozen scenario."""
     from grog.v2.execution_profile import base_profile
     from grog.v2.lifecycle import Report
@@ -403,7 +408,7 @@ def _execution_evidence(db, gate, history):
     profile = base_profile(db)
     _require(profile is not None, "missing cost profile")
     return collect_execution(db, history, gate.policy.book.tick_value,
-                             profile.friction.spread, Report.decode)
+                             profile.friction.spread, Report.decode, schema=schema)
 
 
 def _summarize(body, gate, history, result):
@@ -418,8 +423,10 @@ def _summarize(body, gate, history, result):
     opening = Fraction(gate.policy.book.initial)
     _require(opening + metrics.net == result.cash == Fraction(body["marks"]["last"]),
              "marked closing reconciliation")
+    schema = body["cost_schema"]
     with gate._transaction() as db:
-        attributed = attribute_execution(_execution_evidence(db, gate, history))
+        attributed = attribute_execution(
+            _execution_evidence(db, gate, history, schema=schema), schema=schema)
     _require(attributed["gross"] == str(metrics.gross)
              and attributed["turnover"] == str(metrics.turnover), "cost flow reconciliation")
     body["economics"] = dict(
@@ -647,7 +654,7 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
                 policy=gate.policy.key, opening_carry=_carry_digest(gate),
-                qualified=False, trips=[], mark_schema="mark-v2", cost_schema=COST_SCHEMA)
+                qualified=False, trips=[], mark_schema="mark-v2", cost_schema=EXIT_COST_SCHEMA)
     event_calendar = options.get("event_calendar")
     s1 = schema == "checked-s1-result-v1"
     repeat = s1 and options["repeat"]
@@ -790,8 +797,8 @@ def _require_cost_explanation(body):
         _require("cost_schema" not in body and shown.get("shortfall") == "unknown",
                  "cost explanation")
         return
-    if body.get("cost_schema") == COST_SCHEMA:
-        recomputed = attribute_execution(shown["attribution"])
+    if body.get("cost_schema") in (COST_SCHEMA, EXIT_COST_SCHEMA):
+        recomputed = attribute_execution(shown["attribution"], schema=body["cost_schema"])
         _require(recomputed["gross"] == econ["gross"] and recomputed["turnover"] == econ["turnover"]
                  and all(shown.get(k) == recomputed[k]
                          for k in ("coverage", "known_components", "fx_basis")),
@@ -1436,11 +1443,13 @@ def _check_prepared_store(db, gate, body):
     rows = db.execute("SELECT token FROM outbox").fetchall()
     _require(len(rows) == 1 and body.get("store") == _checkpoint(
         Lifecycle(gate, rows[0][0]), db), "prepared store")
-    if body.get("cost_schema") == COST_SCHEMA and "economics" in body:
+    if body.get("cost_schema") in (COST_SCHEMA, EXIT_COST_SCHEMA) and "economics" in body:
         from grog.v2.cycle_history import _load
 
         history = _load(db, gate, body["archive"])
-        attributed = attribute_execution(_execution_evidence(db, gate, history))
+        schema = body["cost_schema"]
+        attributed = attribute_execution(
+            _execution_evidence(db, gate, history, schema=schema), schema=schema)
         _require(body["cost_explanation"]["attribution"] == attributed["rows"],
                  "prepared cost evidence")
 

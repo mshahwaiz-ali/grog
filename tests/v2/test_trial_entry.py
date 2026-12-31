@@ -507,6 +507,23 @@ def test_old_stop_wins_inflight_replace(tmp_path, depth):
         assert actions[-1] == Action.STOP
         assert sum(f.steps for f in h.facts) == 0
 
+        from grog.v2.execution_cost import EXIT_COST_SCHEMA, attribute_execution
+        from grog.v2.trial_run import _execution_evidence
+
+        with life.gate._transaction() as db:
+            rows = _execution_evidence(db, life.gate, h, schema=EXIT_COST_SCHEMA)
+        costs = attribute_execution(rows, schema=EXIT_COST_SCHEMA)
+        stops = [row for row in costs["rows"] if row["action"] == "STOP"]
+        assert len(stops) == (2 if depth == 1 else 1)
+        assert all(row["decision_kind"] == "stop" and row["decision_bid"] == 90
+                   and row["decision_ask"] == 91 for row in stops)
+        assert len({row["decision_seq"] for row in stops}) == 1
+        assert costs["coverage"]["complete"] == costs["coverage"]["fills"]
+        if depth < 2:
+            assert stops[-1]["decision_seq"] < stops[-1]["arrival_seq"]
+        else:
+            assert stops[-1]["decision_seq"] == stops[-1]["arrival_seq"]
+
 
 def test_mark_audit_loss_detected_even_when_cash_matches(tmp_path):
     _, args = setup(tmp_path, checked=True, closeout=True)

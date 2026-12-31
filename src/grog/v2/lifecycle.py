@@ -887,6 +887,17 @@ class Lifecycle:
                 action = Action.ENTRY
             else:
                 return v
+            # Bind the actual observed trigger in the same transaction as the
+            # report. No trigger quote is invented for a timer-driven reduction.
+            if profile is not None and (
+                (action is Action.STOP and not v.triggered)
+                or (action is Action.EXIT and take_profit and qty)
+            ):
+                kind = "stop" if action is Action.STOP else "target"
+                self.gate._audit(db, canonical_json([
+                    "exit-benchmark-v1", self.token, v.watermark + 1, kind, seq,
+                    stamp.event_time_ms, stamp.received_time_ms, q.bid_ticks, q.ask_ticks,
+                ]), stamp.received_time_ms)
             if not qty:
                 if action is Action.STOP and not v.triggered:
                     return self._insert(
