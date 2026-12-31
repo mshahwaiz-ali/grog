@@ -13,7 +13,16 @@ from grog.v2.accounting import Fact
 from grog.v2.domain import _digest, _uint
 from grog.v2.execution_profile import base_profile, rotation_profile
 from grog.v2.lifecycle import ClosedCycle, Lifecycle, Proof
-from grog.v2.risk import Gate, Policy, Request, Snapshot, _require, assess
+from grog.v2.risk import (
+    CarriedRisk,
+    Gate,
+    Policy,
+    Request,
+    Snapshot,
+    _require,
+    assess,
+    check_anchored_opening,
+)
 
 MAX_CYCLES = 128
 MAX_REPORTS = 4096
@@ -166,13 +175,16 @@ def _record(gate, history, token, body, chain, opening_bases):
         _require((s.daily_base, s.weekly_base) == _baselines(p, prev, at)
                  and s.peak >= prev.control_peak, "risk baseline continuity")
     else:
-        daily, weekly = opening_bases
-        if daily is None:
-            _require(s.equity == s.daily_base == s.weekly_base == s.peak,
-                     "archive opening baselines")
+        if type(opening_bases) is CarriedRisk:
+            check_anchored_opening(p, opening_bases, s, created)
         else:
-            _require(s.daily_base == daily and s.weekly_base == weekly and s.peak >= s.equity,
-                     "archive opening baselines")
+            daily, weekly = opening_bases
+            if daily is None:
+                _require(s.equity == s.daily_base == s.weekly_base == s.peak,
+                         "archive opening baselines")
+            else:
+                _require(s.daily_base == daily and s.weekly_base == weekly and s.peak >= s.equity,
+                         "archive opening baselines")
     life = Lifecycle(gate, token)
     v, facts = life._replay((o, s, at), rows, False, prior_facts=history.facts)
     _require(v.watermark == len(rows) and not v.unknown and not v.breach and not v.pending
@@ -199,13 +211,16 @@ def _extend(gate, history, seq, token, body, chain, opening_bases):
                    Fraction(cycle.closed.proof.cash))
 
 
-def _opening_bases(db):
+def _opening_bases(db, gate):
+    carry = gate._anchored_carry(db)
+    if carry is not None:
+        return carry
     return db.execute("SELECT daily_base, weekly_base FROM control WHERE id=1").fetchone()
 
 
 def _load(db, gate, expected_tip):
     history = _empty(gate)
-    opening_bases = _opening_bases(db)
+    opening_bases = _opening_bases(db, gate)
     tables = {n for (n,) in db.execute(
         "SELECT name FROM sqlite_master WHERE name IN ('cycle_archive','cycle_head')"
     )}
@@ -263,7 +278,7 @@ def _archive(db, life, proof, history, *, archive_limit=None):
     _require(size + len(body) <= MAX_ARCHIVE_BYTES, "archive storage bound")
     seq = len(history.cycles) + 1
     chain = _chain(history.tip, seq, life.token, body)
-    after = _extend(gate, history, seq, life.token, body, chain, _opening_bases(db))
+    after = _extend(gate, history, seq, life.token, body, chain, _opening_bases(db, gate))
     if not history.cycles:
         db.execute("CREATE TABLE IF NOT EXISTS cycle_archive("
                    "seq INTEGER PRIMARY KEY,token TEXT UNIQUE,body TEXT NOT NULL,chain TEXT)")
@@ -344,6 +359,14 @@ def _active_prefix(db, gate, token):
             ).fetchone()),
             "missing cycle binding",
         )
+        carry = gate._anchored_carry(db)
+        if carry is not None:
+            row = db.execute(
+                "SELECT snapshot,created FROM intents WHERE token=?", (token,)
+            ).fetchone()
+            _require(row is not None, "missing opening intent")
+            snapshot, created = row
+            check_anchored_opening(gate.policy, carry, Snapshot(**json.loads(snapshot)), created)
         return None
     head = db.execute("SELECT tip FROM cycle_head WHERE id=1").fetchone() if _exists(
         db, "cycle_head"

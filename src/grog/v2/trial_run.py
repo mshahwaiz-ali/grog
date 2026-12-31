@@ -38,7 +38,7 @@ from grog.v2.research import (
     Outcome,
     Registry,
 )
-from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, through_floor
+from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, carried_opening_bases, through_floor
 from grog.v2.strategy import Action, decide
 from grog.v2.trial_entry import check_epoch_window, open_first, s1_model, simulator_pin
 
@@ -1200,10 +1200,10 @@ def opening_snapshot(policy, ledger, quote, now, *, side, carried=None):
         equity = daily = weekly = peak = initial
     else:
         _require(type(carried) is CarriedRisk and carried.cash == initial, "cash continuity")
-        equity, daily, weekly, peak = (
-            carried.cash, carried.daily_base, carried.weekly_base, carried.peak)
+        equity, peak = carried.cash, carried.peak
         if carried.halted or through_floor(equity, 95, peak):
             raise ValueError("carried drawdown halt")
+        daily, weekly = carried_opening_bases(policy, carried, now)
     depth = quote.ask_size_steps if side == "BUY" else quote.bid_size_steps
     _require(type(depth) is int and depth > 0, "missing depth")
     return Snapshot(

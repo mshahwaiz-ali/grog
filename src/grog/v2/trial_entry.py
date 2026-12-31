@@ -14,7 +14,7 @@ from grog.v2.fixture_statement import FixtureStatement
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.management import supervise
 from grog.v2.marked_statement import MarkedStatement
-from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
+from grog.v2.risk import Request, Snapshot, _require, capacity, carried_opening_bases, reconcile
 from grog.v2.s1_order import freeze_order
 from grog.v2.strategy import Action, Strategy, decide
 
@@ -350,6 +350,18 @@ def check_epoch_window(gate, window):
                      "unknown risk session")
 
 
+def _first_snapshot(policy, carried, snapshot, now):
+    """Derive only the risk-period bases; retain independently supplied quote facts."""
+    if carried is None or carried.risk_anchor_ms is None:
+        return snapshot
+    daily, weekly = carried_opening_bases(policy, carried, now)
+    _require(type(snapshot) is Snapshot
+             and (snapshot.daily_base, snapshot.weekly_base) in (
+                 (carried.daily_base, carried.weekly_base), (daily, weekly)),
+             "opening fixture bases")
+    return replace(snapshot, daily_base=daily, weekly_base=weekly)
+
+
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
@@ -372,6 +384,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
              "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
     check_epoch_window(gate, window)
+    carried = gate.carried()
     life = None
 
     def rotate(step, proof, account, archive_tip):
@@ -433,6 +446,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 current = step.comparator
                 if not current.ready or not step.before_cutoff:
                     continue
+                snapshot = _first_snapshot(gate.policy, carried, snapshot, now)
                 bracket, order = _s1_order(gate.policy, step, friction, short_allowed, snapshot)
                 ready = current.ready[0]
                 config = (ready.strategy, ready.scope, short_allowed,
@@ -448,20 +462,10 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                     _trace(intent)
                 if intent.action is not Action.ENTER:
                     continue
+                snapshot = _first_snapshot(gate.policy, carried, snapshot, now)
                 profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
                 order = _open_order(gate.policy, profile, intent, step, snapshot)
-            carried = gate.carried()
-            if carried is not None and gate.policy.risk_periods:
-                # A first signal in a later period needs a fresh opening basis.
-                # The fixed opening snapshot cannot silently borrow an old base.
-                contract = gate.policy.book.contract
-                first, current = (contract.session_index(at) for at in (window.start, now))
-                _require(0 <= first <= current, "unknown risk session")
-                day, week = gate.policy.risk_periods[first]
-                later_day, later_week = gate.policy.risk_periods[current]
-                _require((day == later_day or carried.daily_base == carried.cash)
-                         and (week == later_week or carried.weekly_base == carried.cash),
-                         "opening risk period advanced")
+            _require(gate.carried() == carried, "opening carry changed")
             bound = reconcile(gate.policy, order, snapshot, source, q, ledger,
                               gate.policy.book.scope, now, opening=carried is None,
                               carried=carried)

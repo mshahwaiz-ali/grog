@@ -340,6 +340,46 @@ class CarriedRisk:
             raise ValueError("carried risk") from exc
 
 
+def carried_opening_bases(policy: Policy, carried: CarriedRisk, now: int):
+    """Derive first-entry risk bases from flat cash and the authenticated calendar.
+
+    The carry remains the immutable partition-opening evidence. A later decision
+    within that partition may advance a day/week, but not cash or peak.
+    """
+    _require(type(carried) is CarriedRisk, "carried opening")
+    daily, weekly = carried.daily_base, carried.weekly_base
+    if carried.risk_anchor_ms is None:
+        return daily, weekly
+    from grog.v2.cycle_history import baseline_pair
+
+    _uint("opening decision", now)
+    contract = policy.book.contract
+    _require(carried.next_scope == policy.book.scope
+             and carried.risk_periods == policy.risk_periods
+             and carried.account == contract.account
+             and carried.currency == contract.account_currency
+             and carried.cash == exact_units(policy.book.initial, policy.book.quantum),
+             "opening carry identity")
+    _require(not carried.halted and not through_floor(carried.cash, 95, carried.peak),
+             "carried drawdown halt")
+    anchor = carried.risk_anchor_ms
+    first = contract.session_index(anchor)
+    _require(carried.prior_end_ms <= anchor <= now and first >= 0,
+             "opening risk anchor")
+    return baseline_pair(policy, daily, weekly, carried.cash, False, first, True, now)
+
+
+def check_anchored_opening(policy, carried, snapshot, now):
+    """Validate the token-bound first decision independently of its caller."""
+    daily, weekly = carried_opening_bases(policy, carried, now)
+    _require(type(snapshot) is Snapshot and snapshot.scope == policy.book.scope
+             and snapshot.equity == carried.cash == snapshot.available_margin
+             and snapshot.peak == carried.peak
+             and not snapshot.other_risk and not snapshot.margin_used
+             and (snapshot.daily_base, snapshot.weekly_base) == (daily, weekly),
+             "opening carry snapshot")
+
+
 @dataclass(frozen=True, slots=True)
 class Gate:
     path: Path
@@ -472,6 +512,20 @@ class Gate:
                      "carried clock regression")
         return link
 
+    def _anchored_carry(self, db):
+        """The stored control bases remain the original anchor, not mutable resets."""
+        raw, daily, weekly = db.execute(
+            "SELECT carried,daily_base,weekly_base FROM control WHERE id=1"
+        ).fetchone()
+        if raw is None:
+            return None
+        carry = CarriedRisk.from_json(raw)
+        if carry.risk_anchor_ms is None:
+            return None
+        _require((daily, weekly) == (carry.daily_base, carry.weekly_base)
+                 and carry.to_json() == raw, "opening carry controls")
+        return carry
+
     @staticmethod
     def _audit(db, reason, now):
         db.execute("INSERT INTO audit(reason,at) VALUES(?,?)", (reason, now))
@@ -596,6 +650,13 @@ class Gate:
             raise ValueError("outstanding_reservation")
         from grog.v2.execution_profile import read_profile
 
+        if not rotating:
+            carry = self._anchored_carry(db)
+            if carry is not None:
+                _require(not db.execute("SELECT 1 FROM attempts").fetchone()
+                         and not db.execute("SELECT 1 FROM outbox").fetchone(),
+                         "missing active cycle")
+                check_anchored_opening(self.policy, carry, s, now)
         budget = assess(self.policy, o, s, now)
         profile = read_profile(db)
         if rotating and profile and profile.repeat:
@@ -790,9 +851,9 @@ def reconcile(
         _require(not history.rows and expected_tip == p.book.scope, "invalid opening ledger")
         initial = exact_units(p.book.initial, p.book.quantum)
         _require(initial == carried.cash == s.equity, "cash continuity")
+        daily, weekly = carried_opening_bases(p, carried, now)
         _require(
-            s.peak == carried.peak and s.daily_base == carried.daily_base
-            and s.weekly_base == carried.weekly_base,
+            s.peak == carried.peak and (s.daily_base, s.weekly_base) == (daily, weekly),
             "baseline continuity",
         )
         _require(

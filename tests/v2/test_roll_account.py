@@ -8,7 +8,7 @@ from fractions import Fraction
 import pytest
 from test_account_chain import _chain, _template
 from test_account_chain import _window as _plain_window
-from test_trial_entry import H, _management_exits
+from test_trial_entry import H, _management_exits, setup
 from test_trial_run import args_for
 
 from grog.v2 import trial_run
@@ -551,8 +551,91 @@ def test_idle_epoch_advances_only_authenticated_risk_periods(tmp_path, gap):
         opening()
 
 
-@pytest.mark.parametrize("gain", [False, True])
-def test_delayed_first_signal_cannot_borrow_an_old_risk_period(tmp_path, gain):
+@pytest.mark.parametrize("prior_path", ["idle", "gain", "loss"])
+@pytest.mark.parametrize("new_week", [False, True])
+def test_delayed_first_signal_uses_authenticated_risk_period(tmp_path, prior_path, new_week):
+    from grog.v2.cycle_history import read_history
+    from grog.v2.risk import Snapshot
+    from grog.v2.trial_run import opening_snapshot
+
+    first = 3 * H
+    second = first + 101 * H
+    third = second + 99 * H
+    end = second + 101 * H
+    sessions = (SessionWindow(first, second, first + 100 * H + 10),
+                SessionWindow(second, third, third - 100),
+                SessionWindow(third, end, second + 100 * H + 10))
+    periods = ((0, 0), (0, 0), (1, int(new_week)))
+    common = dict(contract_id="C1", contract_from=first, contract_until=end,
+                  calendar=sessions, periods=periods, phase=Phase.FORWARD)
+    prior = args_for(tmp_path / "prior", origin=first, breakout=prior_path != "idle",
+                     closeout=prior_path != "idle",
+                     closeout_bid=200 if prior_path == "gain" else 112, **common)
+    receipt = run_trial(**prior)
+    assert receipt.outcome is Outcome.COMPLETE
+    body = _body(prior, receipt)
+    cash = Fraction(body.get("cash", prior["gate"].policy.book.initial))
+    if prior_path == "gain":
+        assert cash > GENESIS
+    elif prior_path == "loss":
+        assert cash < GENESIS
+    else:
+        assert body["reason"] == "no signal" and cash == GENESIS
+    carried_from = dict(registry=prior["registry"], attempt=prior["attempt"], receipt=receipt,
+                        artifacts=prior["artifacts"], gate=prior["gate"], now=second)
+    q, args = setup(tmp_path / "later", origin=second, initial=_money(cash), checked=True,
+                    closeout=True, carried_from=carried_from, **common)
+    del args["checked"]
+    args["artifacts"] = tmp_path / "later" / "artifacts"
+    args["artifacts"].mkdir()
+    link = args["gate"].carried()
+    assert link.risk_anchor_ms == second
+    assert link.daily_base == link.weekly_base == 10_000_000
+    assert args["snapshot"].observed >= third
+    derived = opening_snapshot(args["gate"].policy, args["ledger"], q,
+                               q.stamp.received_time_ms, side="BUY", carried=link)
+    assert derived.daily_base == link.cash
+    assert derived.weekly_base == (link.cash if new_week else link.weekly_base)
+    assert derived.peak == link.peak
+    # Exercise both claim shapes: the original anchored pair, and a caller
+    # snapshot already independently derived at the actual decision.
+    if new_week:
+        args["snapshot"] = derived
+    result = run_trial(**args)
+    terminal = _body(args, result)
+    gate = args["gate"]
+    assert result.outcome is Outcome.COMPLETE and gate.status().attempts == 1
+    assert terminal["position"] == 0 and not gate.status().halted
+    units = exact_units(_money(cash), gate.policy.book.quantum)
+    expected = (units, units if new_week else 10_000_000)
+    assert gate.carried() == link
+    with gate._transaction() as db:
+        raw, created = db.execute("SELECT snapshot,created FROM intents").fetchone()
+        assert db.execute("SELECT daily_base,weekly_base FROM control").fetchone() == (
+            link.daily_base, link.weekly_base)
+    decision = Snapshot(**json.loads(raw))
+    assert created == args["snapshot"].observed and created >= third
+    assert (decision.daily_base, decision.weekly_base) == expected
+    assert decision.equity == units and decision.peak == link.peak
+    history = read_history(gate, expected_tip=terminal["archive"])
+    assert history.cycles[0].closed.snapshot == decision
+    assert Fraction(terminal["economics"]["opening"]) == cash
+    assert terminal["cost_explanation"]["reconciliation_residual"] == "0"
+
+    # Archive verification must use the immutable original carry, not accept
+    # an arbitrary rewrite of the control's original baselines.
+    with gate._transaction() as db:
+        db.execute("UPDATE control SET daily_base=daily_base+1")
+    with pytest.raises(ValueError, match="opening carry controls"):
+        read_history(gate, expected_tip=terminal["archive"])
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("bases", "opening fixture bases"),
+    ("quote", "quote mismatch"),
+    ("peak", "baseline continuity"),
+])
+def test_delayed_first_entry_rejects_unverified_snapshot_facts(tmp_path, change, reason):
     from hashlib import sha256
 
     first = 3 * H
@@ -562,33 +645,30 @@ def test_delayed_first_signal_cannot_borrow_an_old_risk_period(tmp_path, gain):
     sessions = (SessionWindow(first, second, first + 100 * H + 10),
                 SessionWindow(second, third, third - 100),
                 SessionWindow(third, end, second + 100 * H + 10))
-    periods = ((0, 0), (0, 0), (1, 1))
     common = dict(contract_id="C1", contract_from=first, contract_until=end,
-                  calendar=sessions, periods=periods, phase=Phase.FORWARD)
-    prior = args_for(tmp_path / "prior", origin=first, breakout=gain, closeout=gain,
-                     closeout_bid=200, **common)
+                  calendar=sessions, periods=((0, 0), (0, 0), (1, 1)),
+                  phase=Phase.FORWARD)
+    prior = args_for(tmp_path / "prior", origin=first, closeout=True, closeout_bid=200, **common)
     receipt = run_trial(**prior)
     assert receipt.outcome is Outcome.COMPLETE
-    body = _body(prior, receipt)
-    cash = Fraction(body.get("cash", prior["gate"].policy.book.initial))
-    if gain:
-        assert cash > GENESIS
-    else:
-        assert body["reason"] == "no signal" and cash == GENESIS
-    carried_from = dict(registry=prior["registry"], attempt=prior["attempt"], receipt=receipt,
-                        artifacts=prior["artifacts"], gate=prior["gate"], now=second)
+    cash = Fraction(_body(prior, receipt)["cash"])
+    prior_link = dict(registry=prior["registry"], attempt=prior["attempt"], receipt=receipt,
+                      artifacts=prior["artifacts"], gate=prior["gate"], now=second)
     args = args_for(tmp_path / "later", origin=second, initial=_money(cash),
-                    closeout=True, carried_from=carried_from, **common)
-    link = args["gate"].carried()
-    assert link.risk_anchor_ms == second
-    assert link.daily_base == link.weekly_base == 10_000_000
-    assert args["snapshot"].observed >= third
+                    closeout=True, carried_from=prior_link, **common)
+    snap = args["snapshot"]
+    if change == "bases":
+        altered = replace(snap, daily_base=snap.daily_base + 1)
+    elif change == "quote":
+        altered = replace(snap, quote_observed=snap.quote_observed - 1)
+    else:
+        altered = replace(snap, peak=snap.peak + 1)
+    args["snapshot"] = altered
     result = run_trial(**args)
     terminal = _body(args, result)
-    if gain:
-        assert result.outcome is Outcome.FAILED and args["gate"].status().halted
-        assert args["gate"].status().attempts == 0
-        assert terminal["error_digest"] == sha256(b"opening risk period advanced").hexdigest()
-    else:
-        assert result.outcome is Outcome.COMPLETE and args["gate"].status().attempts == 1
-        assert terminal["position"] == 0
+    gate = args["gate"]
+    assert result.outcome is Outcome.FAILED and gate.status().halted
+    assert terminal["error_digest"] == sha256(reason.encode()).hexdigest()
+    assert gate.status().attempts == 0
+    with gate._transaction() as db:
+        assert not db.execute("SELECT 1 FROM intents").fetchone()

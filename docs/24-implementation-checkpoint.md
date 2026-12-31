@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — idle risk-period continuity (candidate)
+## Current continuation — causal first-entry risk basis (candidate)
+
+1 January 2027. Parent `80701d75d6f3b389c21b1edac87efaad967cd2bc`. Owner verified B2: **181 passed in 15.12s**, Ruff and diff checks passed, all five stashes retained. Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
+
+- Replace the B2 delayed-first-signal refusal with a deterministic risk-basis derivation from immutable anchored carry, actual verified decision time and flat cash. Apply before H1/S1 sizing, reconcile against the existing ledger and quote, validate again inside reservation and first-cycle dispatch/rebuild, and independently recompute in the archive. Preserve anchor control values and original claim digest; no new persistence schema. Only day/week bases can change; no automatic repair of wrong quote, cash, peak, flags or liquidity.
+- Existing linked opening-snapshot helper uses the same calendar derivation. Caller-supplied quote selection and the fixture's quote evidence remain independently checked; no arbitrary snapshot substitution. Generic low-level reservation still cannot advance bases on its own.
+- Candidate tests cover delayed first entry after idle/gain/loss, day-only/week resets, unchanged original carry, altered archive controls and substituted snapshot facts. Runtime and lint pending; no new pass count. Remaining broader registered path, calendar scalability and full roster capacity/economic/statistical work are not qualified.
+
+## Prior continuation — idle risk-period continuity (verified focused paths)
 
 1 January 2027. Parent `969021a84bf5d252361987a73aa56b12cd911a08`. Owner ran the B1 focused suite: **97 passed in 9.81s**; Ruff and diff check passed; five stashes retained. Eight of 15 cards accepted, B3a partial, G01 draft, V0 open.
 
