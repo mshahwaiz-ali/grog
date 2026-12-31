@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — cross-session flat proof and multi-roll path (candidate)
+## Current continuation — idle risk-period continuity (candidate)
+
+1 January 2027. Parent `969021a84bf5d252361987a73aa56b12cd911a08`. Owner ran the B1 focused suite: **97 passed in 9.81s**; Ruff and diff check passed; five stashes retained. Eight of 15 cards accepted, B3a partial, G01 draft, V0 open.
+
+- New same-contract idle carry uses the pinned idle store and verified calendar boundary to advance only applicable daily/weekly bases, preserving cash and historical peak. Refuse calendar metadata substitution, unknown opening sessions and unanchored calendar-bound execution. New explicit risk-calendar carry records bind an opening anchor to the actual next partition; v1/v2 storage and claim identities remain readable. The controller resolves from the destination partition, not the previous window's end in a holiday gap.
+- If a first signal is delayed into a later risk period and would need a different base, the fixed-opening implementation refuses it rather than silently borrowing stale bases. General causal first-entry snapshots across arbitrary multi-period partitions remain open.
+- New adjacent/gapped four-window gain/idle/loss tests verify exact accounting, unchanged same-day bases, day/week boundaries and tampering. A delayed first signal test distinguishes an unchanged valid basis from a stale profitable-period basis. Tests and lint pending. No new pass counts or acceptance claim.
+
+## Prior continuation — cross-session flat proof and multi-roll path (verified focused paths)
 
 1 January 2027. Parent `46fcad90290f09fdfab90906b6cc8b63181b150f`. Owner verified A3: **41 passed, 12 deselected in 33.29s; 70 passed in 61.36s; Ruff and diff check passed; five stashes retained.** Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
 

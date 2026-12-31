@@ -344,6 +344,10 @@ def check_epoch_window(gate, window):
     if carried is not None:
         _require(carried.prior_end_ms is not None and window.start >= carried.prior_end_ms,
                  "overlapping or undated epoch")
+        if gate.policy.risk_periods:
+            _require(carried.risk_anchor_ms == window.start, "risk anchor differs from window")
+            _require(gate.policy.book.contract.session_index(window.start) >= 0,
+                     "unknown risk session")
 
 
 @contextmanager
@@ -447,6 +451,17 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
                 order = _open_order(gate.policy, profile, intent, step, snapshot)
             carried = gate.carried()
+            if carried is not None and gate.policy.risk_periods:
+                # A first signal in a later period needs a fresh opening basis.
+                # The fixed opening snapshot cannot silently borrow an old base.
+                contract = gate.policy.book.contract
+                first, current = (contract.session_index(at) for at in (window.start, now))
+                _require(0 <= first <= current, "unknown risk session")
+                day, week = gate.policy.risk_periods[first]
+                later_day, later_week = gate.policy.risk_periods[current]
+                _require((day == later_day or carried.daily_base == carried.cash)
+                         and (week == later_week or carried.weekly_base == carried.cash),
+                         "opening risk period advanced")
             bound = reconcile(gate.policy, order, snapshot, source, q, ledger,
                               gate.policy.book.scope, now, opening=carried is None,
                               carried=carried)

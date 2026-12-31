@@ -265,6 +265,7 @@ class CarriedRisk:
     rewarm: bool
     prior_end_ms: int | None = None
     next_scope: str | None = None
+    risk_anchor_ms: int | None = None
 
     def __post_init__(self):
         if self.prior_end_ms is not None:
@@ -273,6 +274,9 @@ class CarriedRisk:
                      and set(self.next_scope) <= set("0123456789abcdef"), "opening scope")
         else:
             _require(self.next_scope is None, "undated opening scope")
+        if self.risk_anchor_ms is not None:
+            _uint("risk anchor", self.risk_anchor_ms)
+            _require(self.prior_end_ms is not None and self.risk_periods, "risk anchor")
         _uint("cash", self.cash, 1)
         _uint("peak", self.peak, 1)
         _uint("daily", self.daily_base, 1)
@@ -296,12 +300,15 @@ class CarriedRisk:
 
     def to_json(self) -> str:
         body = asdict(self)
+        if self.risk_anchor_ms is None:
+            body.pop("risk_anchor_ms")
         if self.prior_end_ms is None:
             body.pop("prior_end_ms")
             body.pop("next_scope")
             body["schema"] = "carried-risk-v1"
         else:
-            body["schema"] = "carried-risk-v2"
+            body["schema"] = ("carried-risk-v2" if self.risk_anchor_ms is None
+                              else "carried-risk-v3")
         body["risk_periods"] = [list(pair) for pair in self.risk_periods]
         return canonical_json(body)
 
@@ -310,11 +317,17 @@ class CarriedRisk:
         try:
             data = json.loads(raw)
             _require(type(data) is dict, "carried risk")
-            if data.get("schema") == "carried-risk-v2":
+            schema = data.get("schema")
+            if schema in ("carried-risk-v2", "carried-risk-v3"):
                 _require(data.get("prior_end_ms") is not None, "missing prior end")
+                if schema == "carried-risk-v3":
+                    _require(data.get("risk_anchor_ms") is not None, "missing risk anchor")
+                else:
+                    _require("risk_anchor_ms" not in data, "unexpected risk anchor")
             else:
-                _require(data.get("schema") == "carried-risk-v1"
-                         and not {"prior_end_ms", "next_scope"}.intersection(data),
+                _require(schema == "carried-risk-v1"
+                         and not {"prior_end_ms", "next_scope", "risk_anchor_ms"}.intersection(
+                             data),
                          "carried risk")
             periods = data.pop("risk_periods")
             data.pop("schema")
@@ -359,6 +372,10 @@ class Gate:
             _require(policy.risk_periods == carried.risk_periods, "carried calendar")
             if carried.next_scope is not None:
                 _require(carried.next_scope == policy.book.scope, "carried scope mismatch")
+            if carried.risk_anchor_ms is not None:
+                _require(carried.risk_anchor_ms >= carried.prior_end_ms
+                         and contract.session_index(carried.risk_anchor_ms) >= 0,
+                         "invalid risk anchor")
             halted, peak = int(carried.halted), carried.peak
             daily, weekly, link = carried.daily_base, carried.weekly_base, carried.to_json()
         with path.open("xb"):
@@ -374,7 +391,8 @@ class Gate:
             db.execute(
                 "INSERT INTO control(id,policy,halted,clock,peak,daily_base,weekly_base,carried)"
                 " VALUES(1,?,?,?,?,?,?,?)",
-                (policy.key, halted, (carried.prior_end_ms or 0) if carried else 0,
+                (policy.key, halted, max(carried.prior_end_ms or 0,
+                                         carried.risk_anchor_ms or 0) if carried else 0,
                  peak, daily, weekly, link),
             )
             db.execute("CREATE TABLE intents(token TEXT PRIMARY KEY,request,snapshot,created)")
@@ -449,7 +467,9 @@ class Gate:
         link = CarriedRisk.from_json(raw)
         if link.prior_end_ms is not None:
             _require(link.next_scope == self.policy.book.scope, "carried scope mismatch")
-            _require(type(clock) is int and clock >= link.prior_end_ms, "carried clock regression")
+            _require(type(clock) is int and clock >= max(link.prior_end_ms,
+                                                        link.risk_anchor_ms or 0),
+                     "carried clock regression")
         return link
 
     @staticmethod

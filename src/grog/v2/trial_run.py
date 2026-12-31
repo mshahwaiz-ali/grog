@@ -21,6 +21,7 @@ from grog.v2.cycle_history import (
     MAX_CYCLES,
     _closed_baselines,
     archive_cycle,
+    baseline_pair,
     genesis,
     read_history,
 )
@@ -164,7 +165,11 @@ def _verify_claim(registry, key, body):
 
 def _carry_digest(gate):
     carried = gate.carried()
-    return _digest(["trial-carry-v1", asdict(carried) if carried else None])
+    data = asdict(carried) if carried else None
+    # Keep the exact historical v1/v2 claim digest for unanchored carry records.
+    if data is not None and data["risk_anchor_ms"] is None:
+        data.pop("risk_anchor_ms")
+    return _digest(["trial-carry-v1", data])
 
 
 def _digest_body(body):
@@ -903,6 +908,12 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         contract_boundary(contract, nxt)
         rewarm = True
     window = registry.plan.partition(manifest.phase, manifest.fold).window
+    risk_anchor = None
+    if prior.risk_periods:
+        _require(nxt.session_index(now) >= 0, "unknown risk session")
+        if same_contract:
+            _require(nxt == contract, "changed risk calendar")
+        risk_anchor = now
     history = None
     status = prior_gate.status()
     _require(status.state in ("EMPTY", "FILLED", "CANCELLED", "EXPIRED", "REJECTED"),
@@ -915,6 +926,9 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         with prior_gate._transaction() as db:
             control_peak = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
             intents = db.execute("SELECT 1 FROM intents").fetchone()
+            _require(status.state == "EMPTY" and status.attempts == 0, "non-idle gate")
+            if "store" in body or prior.risk_periods:
+                _require(body.get("store") == idle_pin(db, prior.key), "idle store evidence")
         cash_units = exact_units(book.initial, book.quantum)
         inherited = prior_gate.carried()
         if inherited:
@@ -925,6 +939,14 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
             _require(not intents and control_peak in (0, cash_units), "no-trade peak")
             peak = daily = weekly = cash_units
         halted = False
+        if same_contract and prior.risk_periods:
+            # An idle result proves no exposure over the verified window, not a
+            # new account genesis. Only explicit later risk periods may reset.
+            if inherited is not None:
+                _require(inherited.risk_anchor_ms == window.start, "unanchored idle calendar")
+            first = contract.session_index(window.start)
+            daily, weekly = baseline_pair(prior, daily, weekly, cash_units, False,
+                                          first, True, now)
     else:
         _flat_terminal(body)
         cash = Fraction(body["cash"])
@@ -958,7 +980,7 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         cash_units, peak, daily, weekly, halted, contract.account, contract.account_currency,
         prior.max_age, prior.gap_ticks, prior.round_trip_fee, prior.buffer, prior.max_spread,
         prior.risk_periods, prior.key, attempt, expected_tip, receipt.artifact, rewarm,
-        window.end, book.scope,
+        window.end, book.scope, risk_anchor,
     )
 
 
@@ -1027,7 +1049,11 @@ def _contract_trials(factories, *, s1=False, before=None):
             _require(identity not in seen, "reused contract")
         expected = None
         if previous:
-            if same:
+            if gate.policy.risk_periods:
+                record = _registered(args["registry"], args["expected_tip"], args["attempt"])
+                part = args["registry"].plan.partition(record.manifest.phase, record.manifest.fold)
+                now = part.window.start
+            elif same:
                 with gate._transaction() as db:
                     now, = db.execute("SELECT clock FROM control WHERE id=1").fetchone()
             else:

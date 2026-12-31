@@ -459,3 +459,136 @@ def test_gain_idle_loss_across_two_checked_rolls(tmp_path):
                    for point in _path_marks(args["gate"], window, cash))
     marks = tuple(EquityMark(at, i, equity) for i, (at, equity) in enumerate(points, 1))
     assert curve["slots"][-1]["underwater_ms"] == drawdown(marks).duration_ms
+
+
+@pytest.mark.parametrize("gap", [0, H])
+def test_idle_epoch_advances_only_authenticated_risk_periods(tmp_path, gap):
+    from grog.v2.risk import CarriedRisk
+    from grog.v2.trial_entry import check_epoch_window
+
+    first = 3 * H
+    span = 101 * H
+    starts = tuple(first + i * (span + gap) for i in range(4))
+    sessions = tuple(SessionWindow(at, at + span, at + 100 * H + 10) for at in starts)
+    # Day one stays in the old week. The idle epoch then spans the week boundary
+    # in the account chain. A subsequent same-day session must not reset again.
+    periods = ((0, 0), (1, 0), (2, 1), (2, 1))
+    windows = tuple(_window(f"day-{i}", at, at + span, "C1")
+                    for i, at in enumerate(starts))
+    strategy = Strategy(Rule.S2)
+    template = _template((_chain(strategy.key, "BASE", "b" * 64, windows),))
+    template["genesis_equity"] = "100000"
+    log = ChainLog.create(tmp_path / "idle-chain.sqlite", template)
+    made = []
+
+    def build(previous):
+        i = len(made)
+        cash = GENESIS
+        if previous is not None:
+            body = _body(previous, previous["receipt"])
+            cash = Fraction(body.get("cash", previous["gate"].policy.book.initial))
+        args = args_for(
+            tmp_path / f"epoch-{i}", origin=starts[i], phase=Phase.FORWARD,
+            contract_id="C1", contract_from=first, contract_until=windows[-1]["end"],
+            calendar=sessions, periods=periods, initial=_money(cash),
+            breakout=i != 1, closeout=i != 1, closeout_bid=200 if i == 0 else 112,
+            carried_from=None if previous is None else dict(previous, now=starts[i]))
+        made.append(args)
+        return args
+
+    receipts, _, _ = run_registered_forward(log, [build] * 4)
+    assert len(receipts) == 4 and all(r.outcome is Outcome.COMPLETE for r in receipts)
+    gain, idle, loss, last = [_body(a, r) for a, r in zip(made, receipts, strict=True)]
+    cash = Fraction(gain["cash"])
+    units = exact_units(_money(cash), Decimal(".01"))
+    assert cash > GENESIS and idle["reason"] == "no signal"
+    assert made[1]["gate"].status().attempts == 0
+    idle_link, week_link, last_link = (args["gate"].carried() for args in made[1:])
+    assert idle_link.cash == week_link.cash == units
+    assert idle_link.daily_base == units and idle_link.weekly_base == 10_000_000
+    assert week_link.daily_base == week_link.weekly_base == units
+    assert last_link.cash < units and last_link.daily_base == last_link.weekly_base == units
+    assert idle_link.peak == week_link.peak == last_link.peak
+    for i, link in enumerate((idle_link, week_link, last_link), 1):
+        assert link.risk_anchor_ms == starts[i] and not link.rewarm
+        assert json.loads(link.to_json())["schema"] == "carried-risk-v3"
+        assert CarriedRisk.from_json(link.to_json()) == link
+    assert Fraction(last["cash"]) < Fraction(loss["cash"])
+    assert Fraction(log.performance_curve(strategy.key, "BASE")["cash"]) == Fraction(last["cash"])
+
+    gate = made[2]["gate"]
+    part = made[2]["registry"].plan.folds[0].forward.window
+    check_epoch_window(gate, part)
+    with pytest.raises(ValueError, match="risk anchor differs"):
+        check_epoch_window(gate, replace(part, start=part.start + 1))
+    # Older carry records remain decodable with the original schema and digest.
+    legacy = replace(week_link, risk_anchor_ms=None)
+    assert json.loads(legacy.to_json())["schema"] == "carried-risk-v2"
+    assert CarriedRisk.from_json(legacy.to_json()) == legacy
+    malformed = json.loads(week_link.to_json())
+    for bad in (None, True, -1):
+        with pytest.raises(ValueError, match="carried risk"):
+            CarriedRisk.from_json(json.dumps(malformed | {"risk_anchor_ms": bad}))
+
+    # An altered idle gate must not authorize a calendar reset.
+    prior = made[1]
+    idle_gate = prior["gate"]
+    book = made[2]["gate"].policy.book
+
+    def opening(destination=book, now=starts[2]):
+        return authenticate_opening(
+            prior["registry"], prior["attempt"], expected_tip=receipts[1].tip,
+            artifacts=prior["artifacts"], book=destination, prior_gate=idle_gate, now=now)
+
+    assert opening() == week_link
+    with pytest.raises(ValueError, match="changed risk calendar"):
+        opening(replace(book, contract=replace(book.contract, calendar="altered")))
+    with pytest.raises(ValueError, match="unknown risk session"):
+        opening(now=windows[-1]["end"])
+    with idle_gate._transaction() as db:
+        db.execute("INSERT INTO audit(reason,at) VALUES(?,?)", ("unexpected", starts[1]))
+    with pytest.raises(ValueError, match="idle store evidence"):
+        opening()
+
+
+@pytest.mark.parametrize("gain", [False, True])
+def test_delayed_first_signal_cannot_borrow_an_old_risk_period(tmp_path, gain):
+    from hashlib import sha256
+
+    first = 3 * H
+    second = first + 101 * H
+    third = second + 99 * H
+    end = second + 101 * H
+    sessions = (SessionWindow(first, second, first + 100 * H + 10),
+                SessionWindow(second, third, third - 100),
+                SessionWindow(third, end, second + 100 * H + 10))
+    periods = ((0, 0), (0, 0), (1, 1))
+    common = dict(contract_id="C1", contract_from=first, contract_until=end,
+                  calendar=sessions, periods=periods, phase=Phase.FORWARD)
+    prior = args_for(tmp_path / "prior", origin=first, breakout=gain, closeout=gain,
+                     closeout_bid=200, **common)
+    receipt = run_trial(**prior)
+    assert receipt.outcome is Outcome.COMPLETE
+    body = _body(prior, receipt)
+    cash = Fraction(body.get("cash", prior["gate"].policy.book.initial))
+    if gain:
+        assert cash > GENESIS
+    else:
+        assert body["reason"] == "no signal" and cash == GENESIS
+    carried_from = dict(registry=prior["registry"], attempt=prior["attempt"], receipt=receipt,
+                        artifacts=prior["artifacts"], gate=prior["gate"], now=second)
+    args = args_for(tmp_path / "later", origin=second, initial=_money(cash),
+                    closeout=True, carried_from=carried_from, **common)
+    link = args["gate"].carried()
+    assert link.risk_anchor_ms == second
+    assert link.daily_base == link.weekly_base == 10_000_000
+    assert args["snapshot"].observed >= third
+    result = run_trial(**args)
+    terminal = _body(args, result)
+    if gain:
+        assert result.outcome is Outcome.FAILED and args["gate"].status().halted
+        assert args["gate"].status().attempts == 0
+        assert terminal["error_digest"] == sha256(b"opening risk period advanced").hexdigest()
+    else:
+        assert result.outcome is Outcome.COMPLETE and args["gate"].status().attempts == 1
+        assert terminal["position"] == 0
