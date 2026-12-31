@@ -2,7 +2,19 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — post-roll fill and calendar bases
+## Current continuation — one controller for sessions and rolls
+
+Parent `481778eb97ee0696f7e6d34ddab5368b87e10121`. **8/15 accepted. B3a partial. G01 draft.** The path below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- `run_contracts` now carries a later session of the contract still open and a later contract on the same authenticated opening. The session clock is the carried gate clock. A roll still rewarms. A contract already left cannot be opened again. A failed terminal stops the sequence before the next factory runs.
+- One checked account fills on the same session, the next day, the next week, and the rolled contract. The same session keeps both bases and the peak. The next day resets only the daily base. The week boundary resets both bases to the prior close and keeps the peak. The roll opens on the week session's closing cash and keeps those week-opening bases. It does not start a risk day.
+- Each terminal residual is 0. The chain closes at the last cash and its peak stays at genesis. Its underwater duration equals the independent drawdown of the same marks. The session report net is that change from 100,000. Reports stay unqualified. The chain slots still store the template bases. The gate carry is the risk calendar.
+- A silence halt does not open the next session. The halted gate rejects a later reserve. Authenticating that flat close returns a halted carry, and a gate opened from it also rejects reserve.
+- The 624-cell roster was not started. About 0.7 GiB was available and swap was full. No combined suite was run. The gate-substitution regression recorded under 7fdc44e was fixed before f3739a6 and is not an open failure.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — post-roll fill and calendar bases
 
 Parent `f3739a66af0c7aa7fd7270662db7fe1fd926f7e6`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

@@ -327,6 +327,70 @@ def test_contract_sequence(tmp_path):
             assert carried.cash == 10_000_000 - min(i, 3) * 780
 
 
+def test_controller_rejects_a_return_to_a_closed_contract(tmp_path):
+    from test_trial_entry import H
+
+    from grog.v2.trial_run import run_contracts
+
+    made = []
+
+    def build(previous):
+        i = len(made)
+        origin = i * 101 * H
+        if previous:
+            previous["now"] = origin
+        contract = "C2" if i == 1 else "C1"
+        args = args_for(tmp_path / str(i), breakout=False, origin=origin, contract_id=contract,
+                        contract_from=origin, contract_until=origin + 101 * H,
+                        carried_from=previous)
+        made.append(args)
+        return args
+
+    with pytest.raises(ValueError, match="reused contract"):
+        run_contracts([build, build, build])
+    assert len(made) == 3 and made[2]["gate"].status().attempts == 0
+    assert made[0]["gate"].carried() is None and made[1]["gate"].carried().rewarm is True
+
+
+def test_controller_stops_before_the_session_after_a_halt(tmp_path):
+    from grog.v2.trial_run import run_contracts
+
+    seen = []
+    held = {}
+
+    def halt(previous):
+        seen.append(previous)
+        args = args_for(tmp_path / "halt", silence=True)
+        held.update(args)
+        return args
+
+    def later(previous):
+        seen.append(previous)
+        return args_for(tmp_path / "next", breakout=False)
+
+    receipts = run_contracts([halt, later])
+    assert seen == [None] and len(receipts) == 1
+    assert receipts[0].reason == "halted" and receipts[0].outcome is Outcome.FAILED
+    gate = held["gate"]
+    assert gate.status().halted and gate.status().attempts == 1
+    with pytest.raises(ValueError, match="halted"):
+        gate.reserve(ORDER, S, 1)
+    body = json.loads((held["artifacts"] / receipts[0].artifact).read_bytes())
+    assert body["terminal_class"] == "protective_halt" and body["qualified"] is False
+    cash = Fraction(body["cash"])
+    book = replace(gate.policy.book, initial=Decimal(cash.numerator) / Decimal(cash.denominator),
+                   run="blocked")
+    opened = authenticate_opening(
+        held["registry"], held["attempt"], expected_tip=receipts[0].tip,
+        artifacts=held["artifacts"], book=book, prior_gate=gate, now=1)
+    assert opened.halted and opened.peak >= opened.cash
+    blocked = Gate.create(tmp_path / "blocked.grogrisk", replace(gate.policy, book=book),
+                          carried=opened)
+    assert blocked.status().halted and blocked.status().attempts == 0
+    with pytest.raises(ValueError, match="halted"):
+        blocked.reserve(ORDER, S, 1)
+
+
 def test_controller_rejects_overlap_even_with_fresh_gate(tmp_path):
     from grog.v2.trial_run import run_contracts
 

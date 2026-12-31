@@ -825,26 +825,46 @@ def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts:
 
 
 def run_contracts(factories, *, s1=False):
-    """Build one registered H1 or S1 fixture at a time. Stop on any failed terminal."""
+    """One registered sequence of same-contract sessions and later contract rolls.
+
+    A repeated identity is the next session of the contract still open. A
+    different identity is a roll: it must rewarm, and a contract already left
+    cannot be opened again. A halted carry is not replayed. The sequence stops
+    on any failed terminal, before the next factory runs.
+    """
     _require(type(s1) is bool, "contract strategy mode")
     receipts = []
     previous = None
     seen = set()
+    open_id = None
     for build in factories:
         args = build(None if previous is None else dict(previous))
         gate = args["gate"]
         book = gate.policy.book
         identity = book.contract.grid.identity.contract_id
-        _require(identity not in seen, "reused contract")
-        seen.add(identity)
+        same = previous is not None and identity == open_id
+        if not same:
+            _require(identity not in seen, "reused contract")
         expected = None
         if previous:
+            if same:
+                with gate._transaction() as db:
+                    now, = db.execute("SELECT clock FROM control WHERE id=1").fetchone()
+            else:
+                now = book.contract.valid_from
             expected = authenticate_opening(
                 previous["registry"], previous["attempt"], expected_tip=receipts[-1].tip,
                 artifacts=previous["artifacts"], book=book, prior_gate=previous["gate"],
-                now=book.contract.valid_from)
-            _require(expected.rewarm and not expected.halted, "contract transition")
+                now=now)
+            _require(not expected.halted, "halted account")
+            if same:
+                _require(not expected.rewarm, "session transition")
+            else:
+                _require(expected.rewarm, "contract transition")
         _require(gate.carried() == expected, "contract opening mismatch")
+        if not same:
+            seen.add(identity)
+            open_id = identity
         if s1:
             prepared = prepare_s1_trial(**args)
             receipt = commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
