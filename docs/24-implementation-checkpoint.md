@@ -174,3 +174,5 @@ Exclusive per-attempt claims from 022e33f passed 11 checks. Preserve hidden clai
 Independent marked-path comparison from 0c67146 now guards checked terminal reports. [31](31-b3a.md) records full-path comparison and the corrected duration vector.
 
 Synthetic financial bridge and decision counts from ae94183 passed 64 focused tests after 612 integrated V2 tests on the parent. See [31](31-b3a.md).
+
+Checked inventory from 5cf3f5a passed 18 focused tests. See [31](31-b3a.md) for partition-digest veto and reporting scope.

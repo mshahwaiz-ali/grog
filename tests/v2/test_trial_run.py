@@ -152,3 +152,34 @@ def test_no_signal_has_no_invented_returns(tmp_path):
     body = json.loads((args["artifacts"] / result.artifact).read_bytes())
     assert body["decisions"] == {"warmup-or-zero-atr": 99, "no-signal": 1}
     assert not body["trips"] and "economics" not in body
+
+
+def test_checked_inventory_validates_before_publication(tmp_path):
+    from grog.v2.trial_inventory import export_inventory
+
+    args = args_for(tmp_path, closeout=True)
+    receipt = run_trial(**args)
+    path = tmp_path / "cells.jsonl"
+    registry, folder = args["registry"], args["artifacts"]
+    inventory = export_inventory(registry, receipt.tip, path, artifacts=folder)
+    assert inventory.complete == inventory.missing == 1
+    header, train, forward = map(json.loads, path.read_text().splitlines())
+    assert header["schema"] == "checked-inventory-v1"
+    assert not forward["attempts"]
+    row = train["attempts"][0]["result"]
+    assert row["verified"] and row["verdict"] == "INSUFFICIENT"
+    assert row["economics"]["net"] == "-39/5"
+    (folder / receipt.artifact).write_bytes(b"changed")
+    bad = tmp_path / "invalid.jsonl"
+    with pytest.raises(ValueError, match="artifact mismatch"):
+        export_inventory(registry, receipt.tip, bad, artifacts=folder)
+    assert not bad.exists()
+
+
+def test_sealed_digest_rejected_before_artifact_access(tmp_path):
+    args = args_for(tmp_path)
+    registry = args["registry"]
+    tip = registry.finish(args["attempt"], Outcome.FAILED, registry.plan.holdout.digest,
+                          "wrong pointer", expected_tip=args["expected_tip"])
+    with pytest.raises(ValueError, match="partition cannot"):
+        read_receipt(registry, args["attempt"], expected_tip=tip, artifacts=args["artifacts"])

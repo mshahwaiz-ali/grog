@@ -86,17 +86,21 @@ def _registered(registry, tip, key):
     return matches[0]
 
 
-def _verify_artifact(artifacts, attempt, receipt):
+def _verify_artifact(artifacts, attempt, receipt, plan):
     _require(len(receipt.artifact) == 64 and set(receipt.artifact) <= set("0123456789abcdef"),
              "artifact digest")
+    _require(receipt.artifact != plan.holdout.digest and all(
+        receipt.artifact not in (fold.train.digest, fold.forward.digest) for fold in plan.folds
+    ), "partition cannot be a trial artifact")
     path = artifacts / receipt.artifact
     _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 2**20,
              "invalid trial artifact")
     data = path.read_bytes()
     _require(sha256(data).hexdigest() == receipt.artifact, "trial artifact mismatch")
     body = json.loads(data)
-    _require(body["schema"] == "checked-h1-result-v1" and body["attempt"] == attempt
-             and body["outcome"] == receipt.outcome and body["reason"] == receipt.reason,
+    _require(type(body) is dict and body.get("schema") == "checked-h1-result-v1"
+             and body.get("attempt") == attempt and body.get("qualified") is False
+             and body.get("outcome") == receipt.outcome and body.get("reason") == receipt.reason,
              "terminal binding")
     return body
 
@@ -105,7 +109,7 @@ def read_receipt(registry: Registry, attempt: str, *, expected_tip: str, artifac
     """Resolve a lost FINISH reply without submitting another trial or terminal event."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is not None, "unfinished attempt")
-    body = _verify_artifact(artifacts, attempt, record)
+    body = _verify_artifact(artifacts, attempt, record, registry.plan)
     if "claim" in body:
         _verify_claim(registry, attempt, body)
     return Receipt(expected_tip, record.artifact, record.outcome, record.reason)
@@ -268,7 +272,7 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
 def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> Receipt:
     """Retry only the exact terminal write. Refuse changed or advanced history."""
     key, before, receipt = prepared.attempt, prepared.before, prepared.receipt
-    body = _verify_artifact(artifacts, key, receipt)
+    body = _verify_artifact(artifacts, key, receipt, registry.plan)
     _require(body["registry"] == before, "wrong preparation")
     try:
         view = registry.view(before)

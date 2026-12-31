@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from grog.domain.ids import canonical_json
 from grog.v2.research import Evidence, Outcome, Phase, Registry
+from grog.v2.trial_run import _verify_artifact, _verify_claim
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +30,30 @@ def _key(manifest):
     return (manifest.fold, manifest.phase, manifest.profile, dict(manifest.pins)["strategy"])
 
 
-def export_inventory(registry: Registry, expected_tip: str, path: Path) -> Inventory:
+def _result(registry, attempt, artifacts):
+    if attempt.outcome is None:
+        return {"state": "ACTIVE"}
+    if attempt.outcome is Outcome.ABORTED:
+        return {"state": "ABORTED", "verified": False}
+    m = attempt.manifest
+    body = _verify_artifact(artifacts, m.key, attempt, registry.plan)
+    part = registry.plan.partition(m.phase, m.fold)
+    required = dict(evidence="SYNTHETIC", input_digest=part.digest, window=asdict(part.window),
+                    phase=m.phase, fold=m.fold, profile=m.profile,
+                    strategy=dict(m.pins)["strategy"])
+    if any(body.get(k) != value for k, value in required.items()) or "claim" not in body:
+        raise ValueError("trial result outside registered cell")
+    _verify_claim(registry, m.key, body)
+    if attempt.outcome is Outcome.COMPLETE and body.get("policy") != dict(m.pins)["policy"]:
+        raise ValueError("completed result policy mismatch")
+    fields = ("verdict", "criterion", "decisions", "execution", "economics", "marks",
+              "halted", "position", "pending", "unknown", "unresolved", "breached_mark_counts")
+    return {"state": attempt.outcome, "verified": True,
+            **{k: body[k] for k in fields if k in body}}
+
+
+def export_inventory(registry: Registry, expected_tip: str, path: Path, *,
+                     artifacts: Path | None = None) -> Inventory:
     """Stream a full fold matrix from one checked snapshot, never selecting a winner."""
     if path.suffix != ".jsonl":
         raise ValueError("inventory JSONL required")
@@ -46,8 +70,10 @@ def export_inventory(registry: Registry, expected_tip: str, path: Path) -> Inven
         different = m.parent is not None and parents[m.parent] != key
         foreign += int(different)
         parents[m.key] = key
-        groups[key].append(dict(ordinal=ordinal, key=m.key, cross_cell_parent=different,
-                                **asdict(attempt)))
+        row = dict(ordinal=ordinal, key=m.key, cross_cell_parent=different, **asdict(attempt))
+        if artifacts is not None:
+            row["result"] = _result(registry, attempt, artifacts)
+        groups[key].append(row)
     digest = sha256()
     cells = missing = repeated = 0
     with NamedTemporaryFile(dir=path.parent) as out:
@@ -56,7 +82,8 @@ def export_inventory(registry: Registry, expected_tip: str, path: Path) -> Inven
             digest.update(line)
             out.write(line)
 
-        emit(dict(schema="synthetic-inventory-v1", plan=plan.key, tip=view.tip,
+        schema = "synthetic-inventory-v1" if artifacts is None else "checked-inventory-v1"
+        emit(dict(schema=schema, plan=plan.key, tip=view.tip,
                   primary=plan.primary, attempts=len(view.attempts)))
         for fold in range(len(plan.folds)):
             for phase in Phase:
