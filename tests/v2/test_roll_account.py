@@ -5,15 +5,17 @@ from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 
+import pytest
 from test_account_chain import _chain, _template, _window
 from test_trial_entry import H, _management_exits
 from test_trial_run import args_for
 
+from grog.v2 import trial_run
 from grog.v2.account_chain import ChainLog, require_transition
 from grog.v2.cost_explain import account_report
 from grog.v2.domain import exact_units
 from grog.v2.evaluation import EquityMark, SessionNet, Stress, drawdown
-from grog.v2.research import Outcome
+from grog.v2.research import Outcome, Phase
 from grog.v2.strategy import Rule, SessionWindow, Strategy
 from grog.v2.trial_run import authenticate_opening, run_registered_forward, run_trial
 
@@ -33,7 +35,8 @@ def _prepare(path, origin, contract, start, until, sessions, periods, *, cash=No
              previous=None, stress=Stress.BASE):
     changes = dict(
         time_stop=True, origin=origin, contract_id=contract, contract_from=start,
-        contract_until=until, calendar=sessions, periods=periods, stress=stress)
+        contract_until=until, calendar=sessions, periods=periods, stress=stress,
+        phase=Phase.FORWARD)
     if cash is not None:
         changes["initial"] = _money(cash)
     if previous is not None:
@@ -53,21 +56,22 @@ def _marks(gate):
             """SELECT reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq""")]
 
 
-def test_controller_carries_the_session_and_the_roll(tmp_path):
+def test_controller_carries_the_session_and_the_roll(tmp_path, monkeypatch):
+    first_at = 3 * H
     day = SPAN * H
-    week_at = 2 * day
-    roll_at = 3 * day
-    covered = 6 * day
+    week_at = first_at + 2 * day
+    roll_at = first_at + 3 * day
+    covered = first_at + 6 * day
     periods = ((0, 0), (1, 0), (2, 1))
-    same_contract = _sessions(0, 3, day)
+    same_contract = _sessions(first_at, 3, day)
     rolled_contract = _sessions(roll_at, 3, day)
     made = []
 
     def build(previous):
         i = len(made)
-        origin = i * day
+        origin = first_at + i * day
         if i < 3:
-            contract, start, until, sessions = "C1", 0, roll_at, same_contract
+            contract, start, until, sessions = "C1", first_at, roll_at, same_contract
         else:
             contract, start, until, sessions = "C2", roll_at, covered, rolled_contract
         cash = None
@@ -80,14 +84,28 @@ def test_controller_carries_the_session_and_the_roll(tmp_path):
         return args
 
     windows = (
-        _window("day0", 0, day, "C1"),
-        _window("day1", day, week_at, "C1"),
+        _window("day0", first_at, first_at + day, "C1"),
+        _window("day1", first_at + day, week_at, "C1"),
         _window("week", week_at, roll_at, "C1"),
         _window("roll", roll_at, roll_at + day, "C2"),
     )
     template = _template((_chain(Strategy(Rule.S2).key, "BASE", "b" * 64, windows),))
     template["genesis_equity"] = "100000"
     log = ChainLog.create(tmp_path / "chain.sqlite", template)
+    original = trial_run.run_trial
+
+    def checked(**args):
+        state = log.verify()["chains"][args["strategy"].key, "BASE", "A"]
+        binding = state["open"]
+        assert binding["window"] == windows[state["index"]]["id"]
+        assert binding["predecessor"] == state["last_forward"]
+        assert binding["snapshot"]["bid"] == args["snapshot"].bid
+        assert binding["snapshot"]["ask"] == args["snapshot"].ask
+        assert binding["observed"] == args["snapshot"].observed
+        assert binding["phase"] == "FORWARD"
+        return original(**args)
+
+    monkeypatch.setattr(trial_run, "run_trial", checked)
     receipts, _recorded, _tip = run_registered_forward(log, [build, build, build, build])
     assert len(made) == len(receipts) == 4
     bodies = [_body(args, receipt) for args, receipt in zip(made, receipts, strict=True)]
@@ -117,7 +135,7 @@ def test_controller_carries_the_session_and_the_roll(tmp_path):
     same_day = authenticate_opening(
         made[0]["registry"], made[0]["attempt"], expected_tip=receipts[0].tip,
         artifacts=made[0]["artifacts"], book=replace(book, initial=_money(day0), run="same"),
-        prior_gate=made[0]["gate"], now=H)
+        prior_gate=made[0]["gate"], now=first_at + H)
     assert same_day.daily_base == same_day.weekly_base == same_day.peak == units
     assert same_day.rewarm is False
     next_day, next_week, rolled = (args["gate"].carried() for args in made[1:])
@@ -144,12 +162,12 @@ def test_controller_carries_the_session_and_the_roll(tmp_path):
     assert int(curve["slots"][3]["authenticated_risk"]["daily_base"]) == day1_units
     assert curve["slots"][3]["authenticated_risk"]["rewarm"] is True
     state = log.verify()["chains"][made[0]["strategy"].key, "BASE", "A"]
-    marks = (EquityMark(0, 1, GENESIS),) + tuple(
+    marks = (EquityMark(first_at, 1, GENESIS),) + tuple(
         EquityMark(window["end"] - 1, i, cash)
         for i, (window, cash) in enumerate(zip(windows, closes, strict=True), 2))
     path = drawdown(marks)
-    assert state["underwater_ms"] == path.duration_ms == marks[-1].at
-    assert state["peak_at"] == 0
+    assert state["underwater_ms"] == path.duration_ms == marks[-1].at - first_at
+    assert state["peak_at"] == first_at
     nets = tuple(Fraction(body["economics"]["net"]) for body in bodies)
     sessions = tuple(SessionNet(window["start"], net, 1)
                      for window, net in zip(windows, nets, strict=True))
@@ -178,3 +196,61 @@ def test_adverse_hold_marks_the_open_position(tmp_path):
         assert receipt.outcome is Outcome.FAILED
         assert body["terminal_class"] in ("protective_halt", "unresolved_exposure")
         assert body["verdict"] == "REJECT"
+
+
+def _forward_fixture(tmp_path, *, phase=Phase.FORWARD, **changes):
+    args = args_for(tmp_path / "trial", origin=3 * H, phase=phase, **changes)
+    book = args["gate"].policy.book
+    record = args["registry"].view(args["expected_tip"]).attempts[0].manifest
+    part = args["registry"].plan.partition(record.phase, record.fold)
+    window = _window("forward", part.window.start, part.window.end,
+                     book.contract.grid.identity.contract_id)
+    return args, record, window
+
+
+def _forward_log(tmp_path, args, record, windows, scenario="BASE"):
+    template = _template((_chain(args["strategy"].key, scenario, record.profile, windows),))
+    template["genesis_equity"] = "100000"
+    return ChainLog.create(tmp_path / "chain.sqlite", template)
+
+
+@pytest.mark.parametrize("mismatch", ["phase", "window", "scenario"])
+def test_forward_rejects_mismatched_cell_before_dispatch(tmp_path, mismatch):
+    phase = Phase.TRAIN if mismatch == "phase" else Phase.FORWARD
+    args, record, window = _forward_fixture(tmp_path, phase=phase, time_stop=True)
+    if mismatch == "window":
+        window["end"] += 1
+    scenario = "ADVERSE" if mismatch == "scenario" else "BASE"
+    log = _forward_log(tmp_path, args, record, (window,), scenario)
+    tip = log.tip()
+    with pytest.raises(ValueError, match="forward " + mismatch):
+        run_registered_forward(log, [lambda _: args])
+    assert log.tip() == tip
+    assert args["gate"].status().attempts == 0
+
+
+def test_forward_preserves_failed_binding_without_next_window(tmp_path):
+    args, record, window = _forward_fixture(tmp_path, silence=True)
+    later = _window("later", window["end"], window["end"] + H, window["contract"])
+    log = _forward_log(tmp_path, args, record, (window, later))
+
+    def unexpected(_):
+        pytest.fail("opened window after failure")
+
+    receipts, made, tip = run_registered_forward(log, [lambda _: args, unexpected])
+    assert len(receipts) == len(made) == 1
+    assert receipts[0].outcome is Outcome.FAILED
+    assert tip == log.tip()
+    state = log.verify()["chains"][args["strategy"].key, "BASE", "A"]
+    assert state["open"]["window"] == window["id"] and not state["slots"]
+    with pytest.raises(ValueError, match="forward study"):
+        run_registered_forward(log, [unexpected, unexpected])
+
+
+def test_forward_idle_window_keeps_cash(tmp_path):
+    args, record, window = _forward_fixture(tmp_path, breakout=False)
+    log = _forward_log(tmp_path, args, record, (window,))
+    receipts, _, _ = run_registered_forward(log, [lambda _: args])
+    assert receipts[0].outcome is Outcome.COMPLETE and receipts[0].reason == "no signal"
+    assert args["gate"].status().attempts == 0
+    assert log.performance_curve(args["strategy"].key, "BASE")["cash"] == "100000"

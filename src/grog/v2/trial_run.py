@@ -888,16 +888,9 @@ def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts:
     return commit_trial(registry, prepared, artifacts=artifacts)
 
 
-def run_contracts(factories, *, s1=False):
-    """One registered sequence of same-contract sessions and later contract rolls.
-
-    A repeated identity is the next session of the contract still open. A
-    different identity is a roll: it must rewarm, and a contract already left
-    cannot be opened again. A halted carry is not replayed. The sequence stops
-    on any failed terminal, before the next factory runs.
-    """
+def _contract_trials(factories, *, s1=False, before=None):
+    """Yield each receipt before opening the next authenticated window."""
     _require(type(s1) is bool, "contract strategy mode")
-    receipts = []
     previous = None
     seen = set()
     open_id = None
@@ -917,7 +910,7 @@ def run_contracts(factories, *, s1=False):
             else:
                 now = book.contract.valid_from
             expected = authenticate_opening(
-                previous["registry"], previous["attempt"], expected_tip=receipts[-1].tip,
+                previous["registry"], previous["attempt"], expected_tip=previous["receipt"].tip,
                 artifacts=previous["artifacts"], book=book, prior_gate=previous["gate"],
                 now=now)
             _require(not expected.halted, "halted account")
@@ -929,80 +922,112 @@ def run_contracts(factories, *, s1=False):
         if not same:
             seen.add(identity)
             open_id = identity
+        if before is not None:
+            before(args, previous)
         if s1:
             prepared = prepare_s1_trial(**args)
             receipt = commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
         else:
             receipt = run_trial(**args)
-        receipts.append(receipt)
+        yield args, receipt
         if receipt.outcome is not Outcome.COMPLETE:
             break
         previous = dict(registry=args["registry"], attempt=args["attempt"],
                         artifacts=args["artifacts"], receipt=receipt, gate=gate)
+
+
+def run_contracts(factories, *, s1=False):
+    """Carry same-contract sessions and later rolls; stop on any failed terminal."""
+    receipts = tuple(receipt for _, receipt in _contract_trials(factories, s1=s1))
     _require(bool(receipts), "empty contract sequence")
-    return tuple(receipts)
+    return receipts
 
 
 def run_registered_forward(chain, factories):
-    """Run the continuous controller and record each window on one study chain.
+    """Bind and finish each registered synthetic forward window before the next.
 
-    Each window keeps the registry created when its opening cash is known.
-    A later policy cannot be pinned before that cash exists. The chain is the
-    study record: its daily and weekly bases stay the template, and a supplied
-    gate carry is stored beside them as authenticated risk.
+    Each factory still supplies a synthetic opening snapshot and creates its
+    resolved registry after the prior cash is known. The binding is committed
+    before checked replay, not reconstructed after the controller finishes.
     """
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog and type(factories) is list and factories, "forward study")
+    tip = chain.tip()
     state = chain.verify()
+    _require(chain.tip() == tip, "stale chain tip")
     _require(len(state["chains"]) == 1, "forward study")
     (strategy, scenario, account), row = next(iter(state["chains"].items()))
     windows = row["windows"]
-    _require(len(windows) == len(factories) and row["index"] == 0 and not row["slots"],
-             "forward study")
-    made = []
-
-    def wrap(factory):
-        def build(previous):
-            args = factory(previous)
-            made.append(args)
-            return args
-        return build
-
-    receipts = run_contracts([wrap(factory) for factory in factories])
-    _require(len(made) == len(receipts), "controller trace")
-    tip = chain.tip()
+    _require(len(windows) == len(factories) and row["index"] == 0 and not row["slots"]
+             and row["open"] is None, "forward study")
+    _require(all(window["phase"] == "FORWARD" for window in windows), "forward phase")
+    made, receipts = [], []
     predecessor = None
-    for index, (args, receipt, window) in enumerate(zip(made, receipts, windows, strict=True)):
-        if receipt.outcome is not Outcome.COMPLETE:
-            _require(index == len(receipts) - 1, "continued after failure")
-            break
+    spec = None
+
+    def bind(args, previous):
+        nonlocal tip, spec
+        window = windows[len(made)]
         gate = args["gate"]
         book = gate.policy.book
         identity = book.contract.grid.identity.contract_id
+        registry = args["registry"]
+        record = _registered(registry, args["expected_tip"], args["attempt"])
+        manifest = record.manifest
+        part = registry.plan.partition(manifest.phase, manifest.fold)
+        pins = dict(manifest.pins)
+        _require(record.outcome is None and manifest.phase.value == "FORWARD", "forward phase")
+        _require((part.window.start, part.window.end) == (window["start"], window["end"]),
+                 "forward window")
+        _require(args["strategy"].key == pins["strategy"] == strategy, "forward strategy")
+        _require(args["friction"].case.value == scenario, "forward scenario")
+        _require(book.contract.account == account, "forward account")
         _require(identity == window["contract"], "forward contract")
-        previous = None
-        if index:
-            prior = made[index - 1]["gate"].policy.book.contract
-            if identity != prior.grid.identity.contract_id:
-                previous = prior
-        body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
-        _require(body.get("qualified") is False and "cash" in body, "forward artifact")
+        _require(pins["policy"] == gate.policy.key, "forward policy")
+        _require(pins["simulator"] == simulator_pin(
+            args["friction"], args["short_allowed"], checked=True), "forward simulator")
+        snapshot = args["snapshot"]
+        _require(type(snapshot) is Snapshot and snapshot.scope == book.scope
+                 and type(snapshot.observed) is int and type(snapshot.quote_observed) is int
+                 and 0 <= snapshot.quote_observed <= snapshot.observed, "forward snapshot")
+        prior = None if previous is None else previous["gate"].policy.book.contract
+        if prior is not None and prior.grid.identity.contract_id == identity:
+            prior = None
         spec = {"strategy": strategy, "scenario": scenario, "account": account,
                 "window": window["id"], "phase": "FORWARD", "start": window["start"],
                 "end": window["end"], "book_scope": book.scope, "policy_key": gate.policy.key,
-                "predecessor": predecessor}
+                "predecessor": predecessor, "observed": snapshot.observed}
         tip = chain.bind(spec, expected_tip=tip, book=book, quote={
-            "available": window["start"], "bid": 1, "ask": 2,
-        }, previous=previous)
-        facts = read_history(gate, expected_tip=body["archive"]).facts
-        closing = Fraction(body["cash"])
+            "available": snapshot.observed, "bid": snapshot.bid, "ask": snapshot.ask,
+        }, previous=prior)
+        made.append(args)
+
+    for args, receipt in _contract_trials(factories, before=bind):
+        receipts.append(receipt)
+        if receipt.outcome is not Outcome.COMPLETE:
+            # Keep the open binding for incident review. Never replay it here.
+            break
+        gate = args["gate"]
+        book = gate.policy.book
+        registry = args["registry"]
+        _require(read_receipt(registry, args["attempt"], expected_tip=receipt.tip,
+                              artifacts=args["artifacts"]) == receipt, "forward receipt")
+        body = _read_artifact(args["artifacts"], receipt.artifact, registry.plan)
+        if receipt.reason == "no signal":
+            closing, facts = Fraction(book.initial), ()
+        else:
+            history = read_history(gate, expected_tip=body["archive"])
+            closing = Fraction(body["cash"])
+            _require(history.cash == closing, "forward cash")
+            facts = history.facts
         tip = chain.finish(
             {**spec, "halted": False, "reason": body["reason"], "external_flow": "0"},
-            expected_tip=tip, book=book, facts=facts, marks=((window["end"] - 1, closing),),
+            expected_tip=tip, book=book, facts=facts, marks=((spec["end"] - 1, closing),),
             authenticated=gate.carried())
         predecessor = tip
-    return receipts, tuple(made), tip
+    _require(len(made) == len(receipts), "controller trace")
+    return tuple(receipts), tuple(made), tip
 
 
 def opening_snapshot(policy, ledger, quote, now, *, side, carried=None):
