@@ -2,7 +2,18 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — one controller for sessions and rolls
+## Current continuation — template bases, live carry, and an open hold
+
+Parent `ffeb4a2d037a2d8bd718ba72be66efd2226e30eb`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- Terminal validation now checks nested decisions, cycles, marks, breach counts, and carry and archive digests. A boolean count is rejected. The artifact and the report share one loss-excess formula.
+- A registered forward study runs the continuous controller. Each window still gets its registry when the opening cash is known. The chain keeps the template daily and weekly bases. A gate carry is stored beside them and does not replace them. A carry whose cash is not the opening is rejected.
+- One checked hold fills, then a later bid of 50 exits on that quote before the twelve-bar stop. The gross is worse than -10. A late quote records an observation timeout while a reduce is outstanding and does not invent cash. A book with no bid size leaves the position unresolved. An interrupted fill still does not replay, and its last mark stays open.
+- One filled twelve-bar cell measured 187 ms and 36,916 KiB process RSS. That figure is not an isolated cell. Using it as the per-cell cost admits 1 of 624 and does not replay the roster. Chunking stays off. About 1.4 GiB was available and swap was full.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — one controller for sessions and rolls
 
 Parent `481778eb97ee0696f7e6d34ddab5368b87e10121`. **8/15 accepted. B3a partial. G01 draft.** The path below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

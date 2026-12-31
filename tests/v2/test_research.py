@@ -96,6 +96,28 @@ def test_registered_walk_keeps_a_failed_forward_cell(tmp_path, incomplete):
         r.run_registered_walk(registry, tip, finish, artifacts=folder)
 
 
+def test_nested_provenance_rejects_a_boolean_count_and_a_short_mark():
+    from grog.v2.trial_run import _validate_terminal
+
+    part = PLAN.partition(r.Phase.TRAIN, 0)
+    body = dict(
+        schema="checked-h1-result-v1", attempt=BASE.key, qualified=False,
+        outcome=r.Outcome.COMPLETE, reason="no signal", evidence="SYNTHETIC",
+        phase=BASE.phase, fold=0, window=asdict(part.window), input_digest=part.digest,
+        profile=BASE.profile, strategy=TRIAL, stress="BASE", policy=dict(BASE.pins)["policy"],
+        trips=[], halted=False, verdict="INSUFFICIENT", criterion="synthetic evidence only",
+        decisions={"no-signal": 1})
+    _validate_terminal(body, BASE, PLAN)
+    body["decisions"] = {"no-signal": True}
+    with pytest.raises(ValueError, match="decision provenance"):
+        _validate_terminal(body, BASE, PLAN)
+    body["decisions"] = {"no-signal": 1}
+    body["marks"] = {"tip": "ab", "count": 0, "duration_ms": 0, "peak": "1", "last": "1",
+                     "loss": "0", "fraction": "0"}
+    with pytest.raises(ValueError, match="mark provenance"):
+        _validate_terminal(body, BASE, PLAN)
+
+
 def test_placeholder_hash_does_not_finish_a_walk(tmp_path):
     registry = r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
     tip = PLAN.key

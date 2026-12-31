@@ -245,6 +245,22 @@ def adjacent_grid(center, neighbors):
             "selected": None, "qualified": False}
 
 
+def measure_cell(execute):
+    """Time one cell in this process. The roster is not replayed and the figure is not isolated."""
+    import resource
+    import time
+
+    _require(callable(execute), "cell measurement")
+    started = time.perf_counter()
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    execute()
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return {"schema": "cell-resource-v1", "elapsed_ms": elapsed_ms,
+            "max_rss_kb": max(before, after), "isolated": False,
+            "roster_replayed": False, "qualified": False}
+
+
 def roster_budget(cells, *, available_bytes, per_cell_bytes):
     """Admit no cell whose cost was not measured, and no cell past the memory budget.
 

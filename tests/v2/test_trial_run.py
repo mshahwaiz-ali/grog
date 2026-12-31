@@ -332,6 +332,10 @@ def test_interruption_after_fill_does_not_replay(tmp_path, monkeypatch):
     assert gate.status().attempts == 1
     body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
     assert body["unresolved"] and "cash" not in body and "position" not in body
+    with gate._transaction() as db:
+        marks = [json.loads(row) for row, in db.execute(
+            """SELECT reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq""")]
+    assert marks and marks[-1][5] != 0
 
 
 @pytest.mark.parametrize("target", ["sealed", "train", "forward"])
@@ -389,3 +393,21 @@ def test_local_evidence_boundary(tmp_path, mode):
         claim.write_bytes(b"x" * 4096)
     with pytest.raises(ValueError, match="artifact|prepared evidence|claim mismatch"):
         read_receipt(args["registry"], args["attempt"], expected_tip=result.tip, artifacts=folder)
+
+
+def test_one_filled_cell_bounds_the_unreplayed_roster(tmp_path):
+    from grog.v2.comparisons import measure_cell, planning_cells, roster_budget
+
+    args = args_for(tmp_path, time_stop=True)
+    sample = measure_cell(lambda: run_trial(**args))
+    assert sample["schema"] == "cell-resource-v1"
+    assert sample["isolated"] is False and sample["roster_replayed"] is False
+    assert sample["qualified"] is False
+    assert sample["elapsed_ms"] >= 0 and sample["max_rss_kb"] > 0
+    cells = planning_cells()
+    budget = roster_budget(
+        cells, available_bytes=sample["max_rss_kb"] * 1024,
+        per_cell_bytes=sample["max_rss_kb"] * 1024)
+    assert budget["replayed"] is False and budget["chunking"] is False
+    assert budget["cells"] == 624 and budget["admitted"] == 1
+    assert budget["status"] == "explicit capacity stop"

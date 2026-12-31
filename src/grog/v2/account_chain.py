@@ -117,9 +117,9 @@ class ChainLog:
         event = self._binding(state, spec, book, quote, supplied, previous)
         return self._append(event, expected_tip)
 
-    def finish(self, spec, *, expected_tip, book, facts, marks):
+    def finish(self, spec, *, expected_tip, book, facts, marks, authenticated=None):
         state = self._replay()
-        event = self._terminal(state, spec, book, facts, marks)
+        event = self._terminal(state, spec, book, facts, marks, authenticated)
         return self._append(event, expected_tip)
 
     def block(self, spec, *, expected_tip, cause):
@@ -140,9 +140,14 @@ class ChainLog:
                  "partial path")
         _require(not chain["halted"] and not chain["blocked"], "incident path")
         _require(all(slot["status"] == "finished" for slot in chain["slots"]), "partial path")
+        bases = [slot.get("risk_basis", "template") for slot in chain["slots"]]
+        distinct = tuple(dict.fromkeys(bases))
         return {"schema": "synthetic-path-v1", "qualified": False, "strategy": strategy,
                 "scenario": scenario, "slots": chain["slots"], "cash": str(chain["cash"]),
-                "peak": str(chain["peak"]), "evidence": "SYNTHETIC"}
+                "peak": str(chain["peak"]), "evidence": "SYNTHETIC",
+                "risk_basis": distinct[0] if len(distinct) == 1 else "mixed",
+                "template_daily_base": chain["slots"][0]["daily_base"],
+                "template_weekly_base": chain["slots"][0]["weekly_base"]}
 
     def confirmed_series(self):
         state = self.verify()
@@ -238,7 +243,7 @@ class ChainLog:
                 "policy_key": spec["policy_key"], "snapshot": snapshot,
                 "contract": window["contract"]}
 
-    def _terminal(self, state, spec, book, facts, marks):
+    def _terminal(self, state, spec, book, facts, marks, authenticated):
         _require(type(book) is Book and type(facts) is tuple and type(marks) is tuple, "terminal")
         key = (spec["strategy"], spec["scenario"], spec["account"])
         chain = state["chains"][key]
@@ -257,12 +262,31 @@ class ChainLog:
             chain["peak"], chain["peak_at"], chain["underwater_ms"], binding["start"], marks, cash)
         if through_floor(cash, 95, peak):
             _require(spec["halted"], "inconsistent drawdown")
+        from grog.v2.domain import exact_units
+
+        template_daily, template_weekly = str(chain["daily"]), str(chain["weekly"])
+        if authenticated is None:
+            basis, carry = "template", None
+        else:
+            from grog.v2.risk import CarriedRisk
+
+            opening = exact_units(book.initial, book.quantum)
+            _require(type(authenticated) is CarriedRisk, "authenticated risk")
+            _require(authenticated.cash == opening and authenticated.peak >= opening,
+                     "authenticated cash")
+            _require(authenticated.halted is False, "authenticated halt")
+            basis, carry = "authenticated", {
+                "source": "gate-carry", "cash": str(authenticated.cash),
+                "peak": str(authenticated.peak), "daily_base": str(authenticated.daily_base),
+                "weekly_base": str(authenticated.weekly_base),
+                "halted": authenticated.halted, "rewarm": authenticated.rewarm,
+            }
         return {"schema": "study-terminal-v1", "chain": list(key), "window": spec["window"],
                 "phase": binding["phase"], "cash": str(cash), "peak": str(peak),
                 "peak_at": peak_at, "underwater_ms": underwater, "halted": spec["halted"],
                 "reason": spec["reason"], "contract": binding["contract"],
-                "daily_base": str(chain["daily"]), "weekly_base": str(chain["weekly"]),
-                "external_flow": "0"}
+                "daily_base": template_daily, "weekly_base": template_weekly,
+                "risk_basis": basis, "authenticated_risk": carry, "external_flow": "0"}
 
     def _blocked(self, state, spec, cause):
         key = (spec["strategy"], spec["scenario"], spec["account"])
@@ -304,10 +328,21 @@ def _apply(state, event, tip):
     if kind == "study-terminal-v1":
         _require(chain["open"] and chain["open"]["window"] == event["window"], "terminal order")
         window = chain["windows"][chain["index"]]
+        basis = event.get("risk_basis", "template")
+        carry = event.get("authenticated_risk", None)
+        _require(basis in ("template", "authenticated"), "risk basis")
+        if basis == "template":
+            _require(carry is None, "authenticated risk")
+        else:
+            _require(type(carry) is dict and set(carry) == {
+                "source", "cash", "peak", "daily_base", "weekly_base", "halted", "rewarm",
+            } and carry["source"] == "gate-carry", "authenticated risk")
         slot = {"window": event["window"], "status": "finished", "tip": tip}
         slot.update({name: event[name] for name in (
             "cash", "peak", "peak_at", "underwater_ms", "halted", "reason", "contract",
             "daily_base", "weekly_base", "phase")})
+        slot["risk_basis"] = basis
+        slot["authenticated_risk"] = carry
         if event["phase"] == "FORWARD":
             chain["cash"] = _money(event["cash"])
             chain["peak"] = _money(event["peak"])

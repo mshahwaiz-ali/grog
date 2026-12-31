@@ -20,7 +20,7 @@ from grog.v2.comparisons import PREDISPATCH_VETO, classify_terminal
 from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, baseline_pair, genesis, read_history
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
-from grog.v2.evaluation import Friction, RoundTrip, Stress, summarize
+from grog.v2.evaluation import Friction, RoundTrip, Stress, loss_excess, summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
@@ -209,6 +209,70 @@ def _validate_terminal(body, manifest, plan):
             _require(type(body[key]) is int, "non-integer evidence")
     if "terminal_class" in body:
         _require(body["terminal_class"] == classify_terminal(body), "terminal class")
+    _nested_provenance(body)
+
+
+def _hex64(value, reason):
+    _require(type(value) is str and len(value) == 64
+             and set(value) <= set("0123456789abcdef"), reason)
+
+
+def _canonical_money(value, reason):
+    _require(type(value) is str, reason)
+    number = Fraction(value)
+    _require(str(number) == value, reason)
+    return number
+
+
+def _nested_provenance(body):
+    """Recompute nested evidence the summary readers consume. A mismatch is not evidence."""
+    if "opening_carry" in body:
+        _hex64(body["opening_carry"], "carry provenance")
+    archive = body.get("archive")
+    if archive is not None:
+        _hex64(archive, "archive provenance")
+    decisions = body.get("decisions")
+    if decisions is not None:
+        _require(type(decisions) is dict and all(
+            type(key) is str and key and type(value) is int and value >= 0
+            for key, value in decisions.items()), "decision provenance")
+    cycles = body.get("cycles")
+    if cycles is not None:
+        _require(type(cycles) is list, "cycle provenance")
+        for cycle in cycles:
+            _require(type(cycle) is dict
+                     and cycle.get("phase") in ("FILLED", "REJECTED", "CANCELLED", "EXPIRED")
+                     and type(cycle.get("filled")) is int and type(cycle.get("quantity")) is int
+                     and 0 <= cycle["filled"] <= cycle["quantity"]
+                     and cycle.get("side") in ("BUY", "SELL")
+                     and type(cycle.get("intent")) is str and cycle["intent"],
+                     "cycle provenance")
+        execution = body.get("execution")
+        if type(execution) is dict and "cancelled" in execution:
+            _require(execution["cancelled"] == sum(c["phase"] == "CANCELLED" for c in cycles)
+                     and execution["expired"] == sum(c["phase"] == "EXPIRED" for c in cycles)
+                     and execution["rejected"] == sum(c["phase"] == "REJECTED" for c in cycles),
+                     "cycle provenance")
+    counts = body.get("breached_mark_counts")
+    if counts is not None:
+        _require(type(counts) is dict and all(
+            type(key) is str and type(value) is int and value >= 0
+            for key, value in counts.items()), "breach provenance")
+    if "marks" in body:
+        marks = body["marks"]
+        _require(type(marks) is dict, "mark provenance")
+        _hex64(marks.get("tip"), "mark provenance")
+        _require(type(marks.get("count")) is int and marks["count"] >= 0
+                 and type(marks.get("duration_ms")) is int and marks["duration_ms"] >= 0,
+                 "mark provenance")
+        peak = _canonical_money(marks.get("peak"), "mark provenance")
+        last = _canonical_money(marks.get("last"), "mark provenance")
+        _canonical_money(marks.get("loss"), "mark provenance")
+        _canonical_money(marks.get("fraction"), "mark provenance")
+        _require(peak >= last, "mark provenance")
+    if "economics" in body:
+        _require("marks" in body and "execution" in body and type(body["trips"]) is list,
+                 "nested economics")
 
 
 def _registered(registry, tip, key):
@@ -386,7 +450,7 @@ def _finish_replay(gate, life, steps, tip, body):
             body.update(store=recovery_pin(life), halted=True, unresolved=True)
             return Outcome.FAILED, "unresolved contract expiry", None
         _halt(gate, "unresolved trial EOF")
-        body.update(store=recovery_pin(life), halted=True)
+        body.update(store=recovery_pin(life), halted=True, unresolved=True)
         return Outcome.FAILED, "unresolved exposure", None
     history = archive_cycle(life, proof, expected_tip=tip)
     result = reconcile_archive(gate, expected_tip=history.tip)
@@ -654,7 +718,7 @@ def _reconcile_economics(body):
     _require(Fraction(econ["net"]) == metrics.net, "net")
     _require(Fraction(econ["opening"]) + metrics.net == Fraction(econ["closing"])
              == Fraction(body["cash"]) == Fraction(body["marks"]["last"]), "terminal cash")
-    excess = [str(max(Fraction(0), -trip.net - trip.initial_risk)) for trip in trips]
+    excess = loss_excess(tuple(trips))
     _require(body.get("loss_over_initial_risk") == excess, "loss excess")
     execution = body["execution"]
     _require(all(type(value) is int for value in execution.values()), "execution counts")
@@ -877,6 +941,68 @@ def run_contracts(factories, *, s1=False):
                         artifacts=args["artifacts"], receipt=receipt, gate=gate)
     _require(bool(receipts), "empty contract sequence")
     return tuple(receipts)
+
+
+def run_registered_forward(chain, factories):
+    """Run the continuous controller and record each window on one study chain.
+
+    Each window keeps the registry created when its opening cash is known.
+    A later policy cannot be pinned before that cash exists. The chain is the
+    study record: its daily and weekly bases stay the template, and a supplied
+    gate carry is stored beside them as authenticated risk.
+    """
+    from grog.v2.account_chain import ChainLog
+
+    _require(type(chain) is ChainLog and type(factories) is list and factories, "forward study")
+    state = chain.verify()
+    _require(len(state["chains"]) == 1, "forward study")
+    (strategy, scenario, account), row = next(iter(state["chains"].items()))
+    windows = row["windows"]
+    _require(len(windows) == len(factories) and row["index"] == 0 and not row["slots"],
+             "forward study")
+    made = []
+
+    def wrap(factory):
+        def build(previous):
+            args = factory(previous)
+            made.append(args)
+            return args
+        return build
+
+    receipts = run_contracts([wrap(factory) for factory in factories])
+    _require(len(made) == len(receipts), "controller trace")
+    tip = chain.tip()
+    predecessor = None
+    for index, (args, receipt, window) in enumerate(zip(made, receipts, windows, strict=True)):
+        if receipt.outcome is not Outcome.COMPLETE:
+            _require(index == len(receipts) - 1, "continued after failure")
+            break
+        gate = args["gate"]
+        book = gate.policy.book
+        identity = book.contract.grid.identity.contract_id
+        _require(identity == window["contract"], "forward contract")
+        previous = None
+        if index:
+            prior = made[index - 1]["gate"].policy.book.contract
+            if identity != prior.grid.identity.contract_id:
+                previous = prior
+        body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+        _require(body.get("qualified") is False and "cash" in body, "forward artifact")
+        spec = {"strategy": strategy, "scenario": scenario, "account": account,
+                "window": window["id"], "phase": "FORWARD", "start": window["start"],
+                "end": window["end"], "book_scope": book.scope, "policy_key": gate.policy.key,
+                "predecessor": predecessor}
+        tip = chain.bind(spec, expected_tip=tip, book=book, quote={
+            "available": window["start"], "bid": 1, "ask": 2,
+        }, previous=previous)
+        facts = read_history(gate, expected_tip=body["archive"]).facts
+        closing = Fraction(body["cash"])
+        tip = chain.finish(
+            {**spec, "halted": False, "reason": body["reason"], "external_flow": "0"},
+            expected_tip=tip, book=book, facts=facts, marks=((window["end"] - 1, closing),),
+            authenticated=gate.carried())
+        predecessor = tip
+    return receipts, tuple(made), tip
 
 
 def opening_snapshot(policy, ledger, quote, now, *, side, carried=None):

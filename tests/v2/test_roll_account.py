@@ -5,7 +5,7 @@ from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 
-from test_account_chain import _chain, _quote, _template, _window
+from test_account_chain import _chain, _template, _window
 from test_trial_entry import H, _management_exits
 from test_trial_run import args_for
 
@@ -14,8 +14,8 @@ from grog.v2.cost_explain import account_report
 from grog.v2.domain import exact_units
 from grog.v2.evaluation import EquityMark, SessionNet, Stress, drawdown
 from grog.v2.research import Outcome
-from grog.v2.strategy import SessionWindow
-from grog.v2.trial_run import authenticate_opening, run_contracts, run_trial
+from grog.v2.strategy import Rule, SessionWindow, Strategy
+from grog.v2.trial_run import authenticate_opening, run_registered_forward, run_trial
 
 SPAN = 116
 GENESIS = Fraction(100000)
@@ -79,7 +79,16 @@ def test_controller_carries_the_session_and_the_roll(tmp_path):
         made.append(args)
         return args
 
-    receipts = run_contracts([build, build, build, build])
+    windows = (
+        _window("day0", 0, day, "C1"),
+        _window("day1", day, week_at, "C1"),
+        _window("week", week_at, roll_at, "C1"),
+        _window("roll", roll_at, roll_at + day, "C2"),
+    )
+    template = _template((_chain(Strategy(Rule.S2).key, "BASE", "b" * 64, windows),))
+    template["genesis_equity"] = "100000"
+    log = ChainLog.create(tmp_path / "chain.sqlite", template)
+    receipts, _recorded, _tip = run_registered_forward(log, [build, build, build, build])
     assert len(made) == len(receipts) == 4
     bodies = [_body(args, receipt) for args, receipt in zip(made, receipts, strict=True)]
     book = made[0]["gate"].policy.book
@@ -121,37 +130,19 @@ def test_controller_carries_the_session_and_the_roll(tmp_path):
     assert require_transition(made[2]["gate"].policy.book.contract,
                               made[3]["gate"].policy.book.contract)["cash"] == "continuous"
 
-    windows = (
-        _window("day0", 0, day, "C1"),
-        _window("day1", day, week_at, "C1"),
-        _window("week", week_at, roll_at, "C1"),
-        _window("roll", roll_at, roll_at + day, "C2"),
-    )
-    template = _template((_chain(made[0]["strategy"].key, "BASE", "b" * 64, windows),))
-    template["genesis_equity"] = "100000"
-    log = ChainLog.create(tmp_path / "chain.sqlite", template)
-    from grog.v2.cycle_history import read_history
-
-    tip = log.tip()
-    predecessor = None
-    for args, body, closing, window in zip(made, bodies, closes, windows, strict=True):
-        ledger = args["gate"].policy.book
-        spec = {"strategy": made[0]["strategy"].key, "scenario": "BASE", "account": "A",
-                "window": window["id"], "phase": "FORWARD", "start": window["start"],
-                "end": window["end"], "book_scope": ledger.scope,
-                "policy_key": args["gate"].policy.key, "predecessor": predecessor}
-        previous = None if window["contract"] == "C1" else made[2]["gate"].policy.book.contract
-        tip = log.bind(spec, expected_tip=tip, book=ledger, quote=_quote(window["start"]),
-                       previous=previous)
-        facts = read_history(args["gate"], expected_tip=body["archive"]).facts
-        tip = log.finish(
-            {**spec, "halted": False, "reason": "time-stop", "external_flow": "0"},
-            expected_tip=tip, book=ledger, facts=facts,
-            marks=((window["end"] - 1, closing),))
-        predecessor = tip
     curve = log.performance_curve(made[0]["strategy"].key, "BASE")
-    assert curve["qualified"] is False and Fraction(curve["cash"]) == final
+    assert curve["qualified"] is False and curve["risk_basis"] == "mixed"
+    assert curve["template_daily_base"] == curve["template_weekly_base"] == "100000"
+    assert Fraction(curve["cash"]) == final
     assert Fraction(curve["peak"]) == GENESIS
+    assert curve["slots"][0]["risk_basis"] == "template"
+    assert curve["slots"][0]["authenticated_risk"] is None
+    assert all(slot["daily_base"] == slot["weekly_base"] == "100000" for slot in curve["slots"])
+    assert curve["slots"][1]["risk_basis"] == "authenticated"
+    assert int(curve["slots"][1]["authenticated_risk"]["daily_base"]) == day0_units
+    assert int(curve["slots"][1]["authenticated_risk"]["weekly_base"]) == units
+    assert int(curve["slots"][3]["authenticated_risk"]["daily_base"]) == day1_units
+    assert curve["slots"][3]["authenticated_risk"]["rewarm"] is True
     state = log.verify()["chains"][made[0]["strategy"].key, "BASE", "A"]
     marks = (EquityMark(0, 1, GENESIS),) + tuple(
         EquityMark(window["end"] - 1, i, cash)

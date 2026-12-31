@@ -6,7 +6,7 @@ from re import fullmatch
 
 from grog.v2.comparisons import classify_stored
 from grog.v2.domain import _digest
-from grog.v2.evaluation import RoundTrip, SessionNet, bootstrap, summarize
+from grog.v2.evaluation import RoundTrip, SessionNet, bootstrap, loss_excess, summarize
 from grog.v2.research import Outcome, Phase
 from grog.v2.research_input import _schedule, calendar_pin, scope_pin
 from grog.v2.risk import _require
@@ -101,8 +101,7 @@ def _report_cell(row, body, window, calendar):
     trips = _trips(body, window)
     if body["reason"] != "no signal":
         _financials(body, trips)
-        excess = [str(max(Fraction(0), trip.costs - trip.gross - trip.initial_risk))
-                  for trip in trips]
+        excess = loss_excess(trips)
         _require(body.get("loss_over_initial_risk", excess) == excess, "loss excess mismatch")
         row.update(economics=body["economics"], marks=body["marks"], execution=body["execution"],
                    breaches=body["breached_mark_counts"], loss_over_initial_risk=excess)

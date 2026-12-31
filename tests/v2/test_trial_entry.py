@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from decimal import Decimal
 
@@ -72,12 +73,46 @@ def _quiet_stream(name, origin):
     raise ValueError(name)
 
 
+def _open_position_fault(events, fault, origin):
+    """Disturb the book during the hold, after the breakout has been filled.
+
+    A source-sequence hole blocks the file before any order, so the gap is a
+    price jump with the sequence left intact. A stale receipt stays the only
+    quote older than the policy age, and later receipts stay monotonic.
+    """
+    entered = origin + 105 * H
+    if fault == "liquidity":
+        return [replace(event, bid_size_steps=0) if event.stamp.event_time_ms > entered else event
+                for event in events]
+    start = next((i for i, event in enumerate(events)
+                  if event.stamp.event_time_ms > entered), None)
+    if start is None:
+        raise AssertionError("no open quote")
+    event = events[start]
+    if fault == "gap":
+        events[start] = replace(event, bid_ticks=50, ask_ticks=51)
+        return events
+    if fault != "stale":
+        raise ValueError(fault)
+    stamp = replace(event.stamp, received_time_ms=event.stamp.event_time_ms + H + 3)
+    events[start] = replace(event, stamp=stamp)
+    floor = stamp.received_time_ms
+    for index in range(start + 1, len(events)):
+        current = events[index]
+        receipt = max(current.stamp.received_time_ms, floor)
+        if receipt != current.stamp.received_time_ms:
+            events[index] = replace(
+                current, stamp=replace(current.stamp, received_time_ms=receipt))
+        floor = events[index].stamp.received_time_ms
+    return events
+
+
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
-          short=False, stop_out=False, quiet=None, periods=()):
+          short=False, stop_out=False, quiet=None, periods=(), open_fault=None):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -138,6 +173,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
             # Touch the confirmed stop inside the freshness window. No policy change.
             events.append(replace(tick(len(events) + 1, origin + 101 * H + 8, 114),
                                   bid_size_steps=2, ask_size_steps=2))
+    if quiet is None and open_fault is not None:
+        events = _open_position_fault(events, open_fault, origin)
     if quiet is None and duplicate:
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
@@ -153,6 +190,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         changes = dict(grid=grid, valid_from=started, valid_until=until, known_at=started)
     source = source_for(b"".join(map(wire, events)), sessions, fees="aggregate-half-up-v1",
                         tax="zero-v1", settlement="variation-v1", margin="fixed-v1", **changes)
+    if open_fault == "stale":
+        source = replace(source, max_age_ms=H + 4)
     case = Case(tmp_path, events, sessions=sessions, window=r.Window(origin, end),
                 source=source, phase=phase)
     book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,
@@ -586,3 +625,44 @@ def test_checked_early_close_rejects_a_full_bar(tmp_path):
         SessionWindow(H + 10, H + 10 + H // 2, H + 10 + H // 2),
     ))
     assert len(selected) == 1 and starts and all(start < H + 10 for start in starts)
+
+
+def _open_marks(gate):
+    with gate._transaction() as db:
+        return [json.loads(row) for row, in db.execute(
+            """SELECT reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq""")]
+
+
+@pytest.mark.parametrize("fault", ["gap", "stale", "liquidity"])
+def test_open_gap_stale_feed_and_vanished_liquidity(tmp_path, fault):
+    from fractions import Fraction
+
+    from test_trial_run import args_for
+
+    from grog.v2.research import Outcome
+    from grog.v2.trial_run import run_trial
+
+    args = args_for(tmp_path, time_stop=True, open_fault=fault)
+    receipt = run_trial(**args)
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    assert body["qualified"] is False and args["gate"].status().attempts == 1
+    marks = _open_marks(args["gate"])
+    assert any(row[5] for row in marks)
+    if fault == "gap":
+        trip = body["trips"][0]
+        assert receipt.outcome is Outcome.COMPLETE and body["position"] == 0
+        assert body["execution"]["closed"] == 1
+        assert trip["exit_ms"] == 106 * H + 1 and Fraction(trip["gross"]) < -10
+        assert "time-stop" not in _management_exits(args["gate"])
+    elif fault == "stale":
+        assert receipt.outcome is Outcome.FAILED
+        assert receipt.reason == "replay validation failed"
+        assert body["halted"] is True and "cash" not in body
+        with args["gate"]._transaction() as db:
+            reasons = [row for row, in db.execute("SELECT reason FROM audit")]
+        assert any(row.startswith('["observation timeout",') for row in reasons)
+        assert "REDUCE" in reasons
+    else:
+        assert receipt.outcome is Outcome.FAILED
+        assert receipt.reason == "unresolved exposure" and body["position"] != 0
+        assert body["unresolved"] is True and body["halted"] is True and "cash" not in body

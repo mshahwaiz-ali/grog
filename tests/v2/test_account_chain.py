@@ -204,6 +204,47 @@ def test_parallel_paths_keep_separate_peaks_and_reconstruct(tmp_path):
     assert base["slots"][2]["underwater_ms"] > 0
 
 
+def test_authenticated_carry_does_not_replace_template_bases(tmp_path):
+    from grog.v2.accounting import project
+    from grog.v2.domain import exact_units
+    from grog.v2.risk import CarriedRisk
+
+    first = _contract("C1", 0, 5000)
+    windows = (_window("gain", 1000, 2000, "C1"),)
+    log = ChainLog.create(tmp_path / "carry.sqlite", _template((
+        _chain(PIN, "BASE", "b" * 64, windows),)))
+    ledger = _ledger(first, GENESIS)
+    units = exact_units(ledger.initial, ledger.quantum)
+    spec = {"strategy": PIN, "scenario": "BASE", "account": "A", "window": "gain",
+            "phase": "FORWARD", "start": 1000, "end": 2000, "book_scope": ledger.scope,
+            "policy_key": PIN, "predecessor": None}
+    tip = log.bind(spec, expected_tip=log.tip(), book=ledger, quote=_quote(1000))
+    facts = _fills(ledger, 1000, 1000, 1100)
+    closed = project(ledger, facts)[-1].cash
+    carry = CarriedRisk(
+        units, units, units - 1000, units, False, "A", "USD", 10, 10, 1, 0, 10, (),
+        PIN, PIN, PIN, PIN, False)
+    tip = log.finish({**spec, "halted": False, "reason": "gain", "external_flow": "0"},
+                     expected_tip=tip, book=ledger, facts=facts, marks=((1500, closed),),
+                     authenticated=carry)
+    slot = log.verify()["chains"][PIN, "BASE", "A"]["slots"][0]
+    assert slot["daily_base"] == slot["weekly_base"] == GENESIS
+    assert slot["risk_basis"] == "authenticated"
+    assert slot["authenticated_risk"]["daily_base"] == str(units - 1000)
+    assert slot["authenticated_risk"]["weekly_base"] == str(units)
+    curve = log.performance_curve(PIN, "BASE")
+    assert curve["risk_basis"] == "authenticated"
+    assert curve["template_daily_base"] == GENESIS
+    other = ChainLog.create(tmp_path / "reject.sqlite", _template((
+        _chain(PIN, "BASE", "b" * 64, windows),)))
+    tip = other.bind(spec, expected_tip=other.tip(), book=ledger, quote=_quote(1000))
+    bad = replace(carry, cash=units - 1)
+    with pytest.raises(ValueError, match="authenticated cash"):
+        other.finish({**spec, "halted": False, "reason": "gain", "external_flow": "0"},
+                     expected_tip=tip, book=ledger, facts=facts, marks=((1500, closed),),
+                     authenticated=bad)
+
+
 def test_halt_blocks_later_exposure_and_keeps_the_slot(tmp_path):
     first = _contract("C1", 0, 5000)
     windows = (_window("gain", 1000, 2000, "C1"), _window("lose", 2000, 3000, "C1"),

@@ -117,6 +117,13 @@ class RoundTrip:
         return self.gross - self.costs
 
 
+def loss_excess(trips):
+    """One excess formula for the artifact and every later reader."""
+    if type(trips) is not tuple or any(type(trip) is not RoundTrip for trip in trips):
+        raise ValueError("loss excess")
+    return [str(max(Fraction(0), -trip.net - trip.initial_risk)) for trip in trips]
+
+
 @dataclass(frozen=True, slots=True)
 class EquityMark:
     at: int
