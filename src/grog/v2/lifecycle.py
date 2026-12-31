@@ -411,6 +411,9 @@ class Lifecycle:
             return self._rebuild(db, self._open(db))[0]
 
     def _insert(self, db, ctx, event):
+        if event.action is Action.REPLACE_REQUEST:
+            profile = read_profile(db)
+            _require(profile is None or profile.s1 is None, "frozen S1 stop")
         prior = db.execute("SELECT body FROM reports WHERE seq=?", (event.seq,)).fetchone()
         if prior:
             _require(prior == (event.body(),), "conflicting sequence")
@@ -617,10 +620,10 @@ class Lifecycle:
             self.gate.halt("supervision rejected", now)
             raise
 
-    def quote(self, manifest: Manifest, q: QuoteEvent):
+    def quote(self, manifest: Manifest, q: QuoteEvent, *, comparator=None):
         """One synthetic market observation, one use of its displayed liquidity."""
         try:
-            return self._quote(manifest, q)
+            return self._quote(manifest, q, comparator=comparator)
         except ValueError as exc:
             if str(exc) != "early quote":
                 self.gate.halt("quote rejected", q.stamp.received_time_ms)
@@ -701,7 +704,7 @@ class Lifecycle:
         ]), now)
         return breaches
 
-    def _quote(self, manifest, q):
+    def _quote(self, manifest, q, *, comparator=None):
         p = self.gate.policy
         _require(type(manifest) is Manifest and manifest.contract == p.book.contract, "manifest")
         manifest.check(q)
@@ -777,6 +780,10 @@ class Lifecycle:
                 (q.event_id, q.payload_hash, stamp.source_sequence, stamp.event_time_ms),
             )
             latency = residual = 0
+            bracket = profile.s1 if profile else None
+            active = eligible = True
+            if bracket and v.pending:
+                active, eligible = bracket.eligibility(comparator, q, profile.friction)
             if profile:
                 profile.window.check_observation(s.quote_observed, attempted)
                 _require(seq > profile.trigger_seq and (last or seq == profile.trigger_seq + 1),
@@ -795,11 +802,24 @@ class Lifecycle:
             stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
             reducing = (v.reduce_at is not None and stamp.event_time_ms > v.reduce_at + latency
                         and not v.unknown and not v.pending and not v.breach)
-            if (stop or reducing) and v.position:
+            target = (bracket is not None and v.position and not v.unknown and not v.breach
+                      and (close - sign * residual - bracket.target) * sign >= 0)
+            if bracket and v.pending and not v.unknown and (not active or target):
+                if v.phase in ("WORKING", "PARTIAL"):
+                    v = self._insert(db, ctx, Report(
+                        self.token, v.watermark + 1, stamp.received_time_ms, Action.CANCEL_REQUEST
+                    ))
+                elif v.phase == "SUBMITTED":
+                    db.execute("UPDATE control SET halted=1")
+                    self.gate._audit(db, "S1 blocked before ACK", stamp.received_time_ms)
+            take_profit = target and not v.pending
+            if (stop or reducing or take_profit) and v.position:
                 _require(v.protected == abs(v.position), "protection mismatch")
                 size = q.bid_size_steps if sign > 0 else q.ask_size_steps
                 qty = -sign * min(abs(v.position), size or 0)
                 price = close - sign * residual
+                if take_profit and not stop:
+                    price = bracket.target
                 action = Action.STOP if stop else Action.EXIT
             elif v.unknown:
                 return v
@@ -809,7 +829,7 @@ class Lifecycle:
                 and not db.execute("SELECT halted FROM control").fetchone()[0]
             ):
                 size = q.ask_size_steps if sign > 0 else q.bid_size_steps
-                if delayed or stamp.event_time_ms <= attempted + latency:
+                if not eligible or delayed or stamp.event_time_ms <= attempted + latency:
                     return v
                 if q.ask_ticks - q.bid_ticks > p.max_spread:
                     db.execute("UPDATE control SET halted=1")

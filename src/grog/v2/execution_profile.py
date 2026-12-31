@@ -8,6 +8,7 @@ from grog.v2.domain import _digest, _uint
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.research import Window
 from grog.v2.risk import _require
+from grog.v2.s1_order import FrozenOrder
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,18 +16,37 @@ class ExecutionProfile:
     friction: Friction
     window: Window
     trigger_seq: int
+    s1: FrozenOrder | None = None
 
     def __post_init__(self):
         _require(type(self.friction) is Friction and type(self.window) is Window, "profile")
         _uint("trigger", self.trigger_seq, 1)
 
+        if self.s1 is not None:
+            _require(type(self.s1) is FrozenOrder and self.s1.expiry <= self.window.end
+                     and self.trigger_seq == self.s1.trigger,
+                     "S1 profile")
+            self.window.check_observation(self.s1.ready_ms, self.s1.ready_ms)
+
+    def record(self):
+        body = asdict(self)
+        if self.s1 is None:
+            del body["s1"]
+        return body
+
     @property
     def key(self):
-        return _digest(["execution-v1", asdict(self)])
+        return _digest(["execution-v1", self.record()])
 
     def check_request(self, policy, order, snapshot, now):
         self.window.check_observation(snapshot.quote_observed, now)
         self.window.check_observation(snapshot.observed, now)
+        if self.s1 is not None:
+            _require(now == self.s1.ready_ms and order == self.s1.request(policy, order.quantity)
+                     and snapshot.liquidity <= self.s1.depth
+                     and (snapshot.quote_observed, snapshot.bid, snapshot.ask)
+                     == (self.s1.event_ms, self.s1.bid, self.s1.ask),
+                     "S1 request mismatch")
         f = self.friction
         _require(now - snapshot.quote_observed <= f.max_age_ms, "profile freshness")
         _require(order.quantity <= f.depth(snapshot.liquidity), "profile depth")
@@ -59,7 +79,7 @@ def bind_profile(gate, profile: ExecutionProfile):
         _require(read_profile(db) is None, "profile already bound")
         _require(not db.execute("SELECT 1 FROM audit").fetchone(), "nonempty audit")
         db.execute("CREATE TABLE execution_profile(id INTEGER PRIMARY KEY CHECK(id=1),body)")
-        db.execute("INSERT INTO execution_profile VALUES(1,?)", (canonical_json(asdict(profile)),))
+        db.execute("INSERT INTO execution_profile VALUES(1,?)", (canonical_json(profile.record()),))
         gate._audit(db, "execution-v1 " + profile.key, profile.window.start)
 
 
@@ -75,6 +95,8 @@ def read_profile(db):
     data = json.loads(row[0])
     f = data["friction"]
     f["case"] = Stress(f["case"])
-    profile = ExecutionProfile(Friction(**f), Window(**data["window"]), data["trigger_seq"])
+    bracket = FrozenOrder(**data["s1"]) if "s1" in data else None
+    profile = ExecutionProfile(Friction(**f), Window(**data["window"]),
+                               data["trigger_seq"], bracket)
     _require(pin == ("execution-v1 " + profile.key,), "execution profile mismatch")
     return profile
