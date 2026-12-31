@@ -12,9 +12,10 @@ from decimal import (
     Overflow,
     localcontext,
 )
+from fractions import Fraction
 from pathlib import Path
 
-from grog.domain.enums import SignalEventKind, SourceOrigin
+from grog.domain.enums import Side, SignalEventKind, SignalState, SourceOrigin
 from grog.domain.models import (
     CANONICAL_SYMBOL,
     DataHealthPolicy,
@@ -132,6 +133,36 @@ class S1Step:
     legacy: StepResult
     tip: str
     ready: tuple[S1Ready, ...]
+    unblocked: tuple[S1Ready, ...] = ()
+
+    def candidates(self, friction: Friction) -> tuple[S1Ready, ...]:
+        """Current comparator candidates only. No reservation, sizing or fill."""
+        if type(friction) is not Friction:
+            raise ValueError("explicit friction required")
+        q = self.observation
+        bid, ask = friction.spread(q.bid_ticks, q.ask_ticks)
+        unit = Fraction(q.grid.price_tick)
+        eligible = []
+        for item in self.unblocked:
+            if not item.timing_eligible(friction, q):
+                continue
+            sig = item.signal
+            buy = sig.side is Side.BUY
+            depth = friction.depth(q.ask_size_steps if buy else q.bid_size_steps)
+            if not depth:
+                continue
+            price = friction.price(q.bid_ticks, q.ask_ticks, 1 if buy else -1) * unit
+            if not sig.entry_low <= price <= sig.entry_high:
+                continue
+            if buy:
+                if (bid * unit <= max(sig.sl0, sig.structural_low)
+                        or bid * unit < sig.retention_threshold):
+                    continue
+            elif (ask * unit >= sig.sl0 or bid * unit >= sig.structural_high
+                  or bid * unit > sig.retention_threshold):
+                continue
+            eligible.append(item)
+        return tuple(eligible)
 
 
 class _FrozenS1:
@@ -153,6 +184,7 @@ class _FrozenS1:
             self._pipe = S1ResearchPipeline(source.stream.source_id, policy)
             self._tip = _digest(["g01-s1-prefix-v1", scope, self.strategy,
                                  policy.parameter_set_hash])
+        self._pending = {}
         self._sequence = 0
         self._failed = False
 
@@ -178,8 +210,18 @@ class _FrozenS1:
                         min(self.window.end, session.flatten_at))
                 for event in trace.signal_events if event.kind is SignalEventKind.READY_ISSUED
             )
+            for item in ready:
+                self._pending[item.signal.signal_id] = item
+            unblocked = []
+            for key, item in tuple(self._pending.items()):
+                status = self._pipe.signals.status[key]
+                if (status.state is not SignalState.READY
+                        or stamp.available_at_ms >= min(item.signal.expiry_ms, item.cutoff_ms)):
+                    del self._pending[key]
+                elif not status.blocked:
+                    unblocked.append(item)
             self._tip, self._sequence = tip, stamp.arrival_sequence
-            return S1Step(quote, trace, tip, ready)
+            return S1Step(quote, trace, tip, ready, tuple(unblocked))
         except Exception:
             # A partially advanced legacy pipeline must never be resumed after failure.
             self._failed = True

@@ -197,6 +197,10 @@ def test_original_full_multitimeframe_trace_and_m5_expiry():
         expected = direct.on_quote(old)
         actual = adapter.step(quote)
         assert record_to_dict(actual.legacy) == record_to_dict(expected)
+        unblocked = {sid for sid in direct.signals.live_signal_ids()
+                     if not direct.signals.status[sid].blocked
+                     and old.received_time_ms < min(direct.signals.signals[sid].expiry_ms, end - 1)}
+        assert {x.signal.signal_id for x in actual.unblocked} == unblocked
         for proposal in actual.ready:
             assert direct.aggregator.history.count(Timeframe.H1) >= 250
             sig = direct.signals.signals[proposal.signal.signal_id]
@@ -223,3 +227,37 @@ def test_original_full_multitimeframe_trace_and_m5_expiry():
     other = replace(tick(seq, at + 2), stamp=replace(tick(seq, at + 2).stamp,
                     stream=replace(STREAM, stream_id="other")))
     assert not proposal.timing_eligible(FRICTION, other)
+
+
+def test_later_eligible_then_block_and_expire_original_ready():
+    end = T10 + 11 * 24 * H
+    sessions = (SessionWindow(T10, end, end - 1),)
+    adapter = _FrozenS1(source_for(sessions), "a" * 64, r.Window(T10, end), sessions, DELAY)
+    for old in stress_stream().quotes:
+        q = tick(old.ingest_order, old.provider_time_ms, received=old.received_time_ms,
+                 key=old.source_event_key, bid=exact_units(old.bid, GRID.price_tick),
+                 ask=exact_units(old.ask, GRID.price_tick))
+        step = adapter.step(q)
+        if step.ready and step.ready[0].signal.expiry_ms > old.received_time_ms + 10:
+            break
+    else:
+        pytest.fail("missing frozen READY")
+    ready = step.ready[0]
+    sig = ready.signal
+    assert not step.candidates(FRICTION)
+
+    def later(offset, at, shift=0):
+        observation = tick(q.stamp.arrival_sequence + offset, at,
+                           bid=q.bid_ticks + shift, ask=q.ask_ticks + shift)
+        return adapter.step(replace(observation, bid_size_steps=2, ask_size_steps=2))
+
+    at = sig.first_ready_ms
+    assert not later(1, at + 1).candidates(FRICTION)
+    eligible = later(2, at + 2)
+    assert ready in eligible.candidates(FRICTION)
+    assert not eligible.candidates(replace(FRICTION, depth_num=0))
+    assert not eligible.candidates(replace(FRICTION, residual_ticks=10000))
+    shift = 10000 if sig.side.value == "BUY" else -10000
+    assert ready not in later(3, at + 3, shift).unblocked
+    assert ready in later(4, at + 4).candidates(FRICTION)
+    assert ready not in later(5, sig.expiry_ms).unblocked
