@@ -52,7 +52,7 @@ def _result(registry, attempt, artifacts, predecessors):
     fields = ("verdict", "criterion", "decisions", "execution", "economics", "marks",
               "halted", "position", "pending", "unknown", "unresolved", "breached_mark_counts",
               "simulator", "cycles", "stress", "error_digest", "expiry_state",
-              "contract_expiry_ms")
+              "contract_expiry_ms", "loss_over_initial_risk")
     return {"state": attempt.outcome, "verified": True,
             **{k: body[k] for k in fields if k in body}}
 

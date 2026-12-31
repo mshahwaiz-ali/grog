@@ -285,6 +285,10 @@ def _summarize(body, gate, history, result):
         break_even_cost_per_turnover=(str(metrics.gross / metrics.turnover)
                                       if metrics.turnover else None),
     )
+    # Actual fees and gap fills can take losses beyond the initial risk.
+    body["loss_over_initial_risk"] = [
+        str(max(Fraction(0), -trip.net - trip.initial_risk)) for trip in result.trips
+    ]
     cycles = [row.closed for row in history.cycles]
     body["execution"] = dict(
         submitted=len(cycles), unfilled=result.unfilled,

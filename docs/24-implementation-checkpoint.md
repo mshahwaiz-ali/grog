@@ -2,7 +2,16 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — evidence isolation and reproducible replay comparison
+## Current continuation — realized excess loss and halted financial evidence
+
+Baseline b8141d5. **8/15 accepted (53.3%). B3a partial. G01 draft.**
+See [31](31-b3a.md) for distinct gap, depth, silence and latency cases.
+A failed but reconciled flat trial retains its actual cash and trades
+without entering forward interval calculations. Next address cross-fold
+policy binding, causal roll continuity, S1 restart parity and combined shocks.
+Preserve five stashes. No holdout, venue or funded execution.
+
+## Prior continuation — evidence isolation and reproducible replay comparison
 
 Baseline 547ddc9. **8/15 accepted (53.3%). B3a partial. G01 draft.**
 See [31](31-b3a.md) for the eight-fold engineering probe, prepared-marker

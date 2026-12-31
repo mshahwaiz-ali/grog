@@ -87,6 +87,31 @@ def _estimates(folds):
     return estimates
 
 
+def _report_cell(row, body, window, calendar):
+    failed = body["outcome"] == Outcome.FAILED
+    if failed:
+        row.update(error_digest=body.get("error_digest"), unresolved=body.get("unresolved"),
+                   halted=body.get("halted"), position=body.get("position"))
+        if "economics" not in body:
+            return None
+        _require(body.get("halted") is True and body.get("position") == 0
+                 and not any(body.get(k) for k in ("pending", "unknown", "unresolved")),
+                 "unreconciled failed economics")
+    trips = _trips(body, window)
+    if body["reason"] != "no signal":
+        _financials(body, trips)
+        excess = [str(max(Fraction(0), trip.costs - trip.gross - trip.initial_risk))
+                  for trip in trips]
+        _require(body.get("loss_over_initial_risk", excess) == excess, "loss excess mismatch")
+        row.update(economics=body["economics"], marks=body["marks"], execution=body["execution"],
+                   breaches=body["breached_mark_counts"], loss_over_initial_risk=excess)
+    sessions = _sessions(window, calendar, trips)
+    row["sessions"] = [dict(start=s.session_start, trips=s.trips, net=str(s.net))
+                       for s in sessions]
+    row["holding_ms"] = [t.exit_ms - t.entry_ms for t in trips]
+    return sessions
+
+
 def _execution_digest(body, fixtures):
     """Compare replay content independently of local file identities and FINISH hashes."""
     data = {key: value for key, value in body.items() if key not in ("claim", "registry")}
@@ -117,20 +142,8 @@ def study_report(registry, tip, *, artifacts, source, calendar):
                    outcome=record.outcome, start=part.window.start, end=part.window.end)
         cells.append(row)
         group = forward[m.profile, strategy]
-        if record.outcome is not Outcome.COMPLETE:
-            row.update(error_digest=body.get("error_digest"), unresolved=body.get("unresolved"),
-                       halted=body.get("halted"), position=body.get("position"))
-            continue
-        trips = _trips(body, part.window)
-        if record.reason != "no signal":
-            _financials(body, trips)
-            row.update(economics=body["economics"], marks=body["marks"],
-                       execution=body["execution"], breaches=body["breached_mark_counts"])
-        sessions = _sessions(part.window, calendar, trips)
-        row["sessions"] = [dict(start=s.session_start, trips=s.trips, net=str(s.net))
-                           for s in sessions]
-        row["holding_ms"] = [t.exit_ms - t.entry_ms for t in trips]
-        if m.phase is Phase.FORWARD:
+        sessions = _report_cell(row, body, part.window, calendar)
+        if m.phase is Phase.FORWARD and record.outcome is Outcome.COMPLETE:
             group[m.fold] = sessions
     series = []
     for (profile, strategy), groups in sorted(forward.items()):
