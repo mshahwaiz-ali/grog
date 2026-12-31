@@ -42,9 +42,9 @@ def test_cancel_before_discretionary_close(tmp_path):
 
 def test_breach_schedules_without_reusing_observation(tmp_path):
     life = opened(tmp_path)
-    life.quote(MANIFEST, quote(2, 1003, 40100, 40101))
-    v = life.quote(MANIFEST, quote(3, 1004))
-    assert v.reduce_at == 1004 and v.position == 2
+    v = life.quote(MANIFEST, quote(2, 1003, 40100, 40101))
+    assert v.reduce_at == 1003 and v.position == 2
+    assert life.quote(MANIFEST, quote(3, 1004)).position == 1
     assert life.quote(MANIFEST, quote(4, 1005, qty=2)).position == 0
     assert life.gate.status().halted
 

@@ -649,9 +649,11 @@ class Lifecycle:
             self.gate._audit(db, canonical_json(["exit", self.token, reason]), now)
             return self._reduce(db, ctx, v, now)
 
-    def _mark(self, db, snapshot, q, v, facts, stage):
+    def _mark(self, db, ctx, q, v, facts, stage):
         """Use cumulative cash and this flat-start cycle's open basis only."""
-        book = self.gate.policy.book
+        order, snapshot, _ = ctx
+        policy = self.gate.policy
+        book = policy.book
         now = q.stamp.received_time_ms
         equity = v.cash
         if v.position:
@@ -664,6 +666,26 @@ class Lifecycle:
         limits = (99 * snapshot.daily_base, 98 * snapshot.weekly_base, 95 * peak)
         breaches = [name for name, floor in zip(("daily", "weekly", "hard"), limits,
                                                 strict=True) if units * 100 <= floor]
+        if not breaches and not v.unknown and (v.pending or v.position):
+            # Current marks already include open P&L and paid charges. Stress
+            # only the additional move to protection, gap and remaining fees.
+            pending = v.pending * (
+                (abs(order.adverse_entry - order.stop) + policy.gap_ticks) * policy.tick_units
+                + policy.round_trip_fee
+            )
+            additional = pending + snapshot.other_risk
+            if v.position:
+                if not v.stop or v.protected != abs(v.position):
+                    breaches.append("protection")
+                else:
+                    distance = (q.bid_ticks - v.stop if v.position > 0
+                                else v.stop - q.ask_ticks)
+                    additional += abs(v.position) * (
+                        (max(0, distance) + policy.gap_ticks) * policy.tick_units
+                        + ceil(Fraction(policy.round_trip_fee, 2))
+                    )
+            if (units - additional) * 100 < max(limits):
+                breaches.append("stressed-floor")
         db.execute("UPDATE control SET peak=?,halted=max(halted,?) WHERE id=1",
                    (peak, int(bool(breaches))))
         self.gate._audit(db, canonical_json([
@@ -756,7 +778,7 @@ class Lifecycle:
             # At an equal receipt watermark, expire the known entry remainder
             # first; any still-owned protection remains eligible on this quote.
             v = self._expire(db, ctx, v, stamp.received_time_ms)
-            if self._mark(db, s, q, v, facts, "before"):
+            if self._mark(db, ctx, q, v, facts, "before"):
                 v = self._reduce(db, ctx, v, stamp.received_time_ms)
             sign = 1 if o.side == "BUY" else -1
             close = q.bid_ticks if sign > 0 else q.ask_ticks
@@ -815,7 +837,7 @@ class Lifecycle:
             )
 
             facts[f.identity] = f
-            if self._mark(db, s, q, result, facts, "after"):
+            if self._mark(db, ctx, q, result, facts, "after"):
                 result = self._reduce(db, ctx, result, stamp.received_time_ms)
             return result
 

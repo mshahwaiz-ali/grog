@@ -42,7 +42,7 @@ def test_bid_ask_and_duplicate_restart(tmp_path, short):
 def test_intracycle_drawdown_persists_and_stop_survives(tmp_path):
     life = opened(tmp_path)
     life.quote(MANIFEST, quote(2, 1003, 40100, 40101))
-    life.quote(MANIFEST, quote(3, 1004))
+    assert life.quote(MANIFEST, quote(3, 1004, qty=0)).position == 2
     assert marks(life)[-1][8:] == ["9999580", 10599600, ["hard"]]
     assert life.gate.status().halted
     assert life.quote(MANIFEST, quote(4, 1005, 9999, 10000, 2)).position == 0
@@ -57,3 +57,12 @@ def test_gap_without_depth_then_partial_stop(tmp_path):
     assert life.gate.status().halted
     assert life.quote(MANIFEST, quote(3, 1004, 100, 101)).position == 1
     assert marks(life)[-1][8] == "9799400"
+
+
+def test_new_peak_vetoes_remainder_before_realized_drawdown(tmp_path):
+    life = opened(tmp_path, qty=1)
+    v = life.quote(MANIFEST, quote(2, 1003, 70100, 70101))
+    assert marks(life)[-1][-1] == ["stressed-floor"]
+    assert v.pending == 1 and v.phase == "CANCEL_PENDING" and v.reduce_at == 1003
+    assert life.gate.status().halted
+    assert life.quote(MANIFEST, quote(3, 1004, qty=2)).filled == 1
