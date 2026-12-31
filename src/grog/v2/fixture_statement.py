@@ -1,0 +1,148 @@
+"""Independent signed inventory and expected reports for synthetic protected orders."""
+
+from dataclasses import dataclass, replace
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from math import floor
+
+from grog.v2.accounting import Fact, Kind
+from grog.v2.domain import QuoteEvent, _digest, _uint
+from grog.v2.evaluation import Friction
+from grog.v2.lifecycle import Action, Proof, Report
+from grog.v2.risk import Policy, Request, _require
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureStatement:
+    """One cycle. No access to OMS views, database, reports or account projector."""
+
+    policy: Policy
+    friction: Friction
+    order: Request
+    sent: int
+    proof: Proof
+    opening: Fraction
+    prior_fees: Fraction
+    sequence: int
+    source: int
+    event: int
+    clock: int
+    basis: Fraction = Fraction(0)
+    realized: Fraction = Fraction(0)
+    fees: Fraction = Fraction(0)
+    triggered: bool = False
+
+    @classmethod
+    def submitted(cls, policy, friction, order, token, trigger, *, previous=None):
+        _require(type(policy) is Policy and type(friction) is Friction
+                 and type(order) is Request and type(trigger) is QuoteEvent, "fixture input")
+        stamp = trigger.stamp
+        at = stamp.received_time_ms
+        c = policy.book.contract
+        _require(order.mode == "OFFLINE" and order.account == c.account
+                 and order.instrument == c.grid.identity.contract_id and trigger.grid == c.grid
+                 and order.side in ("BUY", "SELL") and stamp.source_sequence is not None
+                 and at + friction.latency_ms < order.expiry, "fixture binding")
+        _uint("quantity", order.quantity, c.min_steps)
+        _require(order.quantity <= c.max_steps, "fixture quantity")
+        cash, prior = Fraction(policy.book.initial), Fraction(0)
+        if previous is not None:
+            _require(type(previous) is cls and previous.policy == policy
+                     and previous.friction == friction and previous.proof.position == 0
+                     and previous.proof.phase in ("FILLED", "EXPIRED", "CANCELLED")
+                     and previous.proof.token != token and previous.order.intent != order.intent
+                     and previous.clock < stamp.event_time_ms
+                     and previous.source + 1 == stamp.source_sequence
+                     and previous.sequence < stamp.arrival_sequence, "fixture continuity")
+            cash = previous.proof.cash
+            prior = previous.prior_fees + previous.fees
+        proof = Proof(token, 0, token, "SUBMITTED", 0, 0, None, 0, cash)
+        return cls(policy, friction, order, at, proof, cash, prior, stamp.arrival_sequence,
+                   stamp.source_sequence, stamp.event_time_ms, at)
+
+    def _report(self, action, at, *, fact=None, **updates):
+        p = self.proof
+        _require(at >= self.clock, "fixture clock regression")
+        updated = replace(p, watermark=p.watermark + 1, **updates)
+        report = Report(p.token, updated.watermark, at, action, fact,
+                        updated.stop if fact else None, updated.protected if fact else 0)
+        tip = _digest([p.tip, report.body()])
+        return replace(self, proof=replace(updated, tip=tip), clock=at), report
+
+    def acknowledge(self, through):
+        """Synthetic acceptance at order arrival, never inferred from silence."""
+        _uint("receipt", through)
+        due = self.sent + self.friction.latency_ms
+        _require(self.proof.phase == "SUBMITTED" and due <= through, "ACK not due")
+        return self._report(Action.ACK, due, phase="WORKING")
+
+    def expire(self, at):
+        _uint("expiry", at)
+        _require(at >= self.order.expiry and self.proof.phase in ("WORKING", "PARTIAL"),
+                 "expiry not due")
+        return self._report(Action.EXPIRED, at, phase="EXPIRED")[0]
+
+    def observe(self, q):
+        """Price an accepted observation independently of the lifecycle matcher."""
+        p, f, o = self.proof, self.friction, self.order
+        s = q.stamp
+        now = s.received_time_ms
+        _require(q.grid == self.policy.book.contract.grid and not q.source_flags
+                 and not s.clock_conflict and s.source_available_ms is not None
+                 and s.arrival_sequence > self.sequence and s.source_sequence == self.source + 1
+                 and s.event_time_ms >= self.event and now >= self.clock
+                 and now == s.available_at_ms and q.bid_ticks < q.ask_ticks
+                 and now - s.event_time_ms <= min(f.max_age_ms, self.policy.max_age),
+                 "fixture observation")
+        _require(p.phase != "SUBMITTED" and
+                 (now < o.expiry or p.phase not in ("WORKING", "PARTIAL")), "timer required")
+        current = replace(self, sequence=s.arrival_sequence, source=s.source_sequence,
+                          event=s.event_time_ms, clock=now)
+        direction = 1 if o.side == "BUY" else -1
+        bid, ask = f.spread(q.bid_ticks, q.ask_ticks)
+        stopping = self.triggered or (bid <= o.stop if direction == 1 else ask >= o.stop)
+        if stopping and p.position:
+            side, remaining = -direction, abs(p.position)
+        elif (not stopping and (not p.filled or p.position)
+              and p.phase in ("WORKING", "PARTIAL")
+              and s.event_time_ms > self.sent + f.latency_ms
+              and ask - bid <= self.policy.max_spread):
+            side, remaining = direction, o.quantity - p.filled
+        else:
+            return current
+        depth = f.depth(q.ask_size_steps if side > 0 else q.bid_size_steps)
+        if not depth:
+            if stopping and not self.triggered:
+                return replace(current._report(Action.TRIGGER, now)[0], triggered=True)
+            return current
+        price = f.price(q.bid_ticks, q.ask_ticks, side)
+        if not stopping and (price - o.adverse_entry) * side > 0:
+            return current
+        return current._fill(q, min(remaining, depth) * side, price, stopping)
+
+    def _fill(self, q, qty, price, closing):
+        p, book = self.proof, self.policy.book
+        book.price(price)
+        unit = Fraction(book.quantum)
+        fee = abs(qty) * self.policy.round_trip_fee * unit / 2
+        fees = self.fees + fee
+        charged = (floor((self.prior_fees + fees) / unit + Fraction(1, 2))
+                   - floor(self.prior_fees / unit + Fraction(1, 2))) * unit
+        held = p.position + qty
+        filled, basis, realized, phase = p.filled, self.basis, self.realized, p.phase
+        if closing:
+            realized += (basis - price) * qty * book.tick_value
+        else:
+            filled += abs(qty)
+            basis = (basis * p.position + price * qty) / held
+            phase = "FILLED" if filled == self.order.quantity else "PARTIAL"
+        with localcontext(prec=100):
+            amount = Decimal(fee.numerator) / Decimal(fee.denominator)
+        fact = Fact(book.scope, "sim-" + _digest(q.canonical_record()), self.clock,
+                    Kind.FILL, qty, price, amount)
+        state, _ = self._report(Action.STOP if closing else Action.ENTRY, self.clock,
+                                fact=fact, phase=phase, filled=filled, position=held,
+                                stop=self.order.stop if held else None, protected=abs(held),
+                                cash=self.opening + realized - charged)
+        return replace(state, fees=fees, basis=basis, realized=realized,
+                       triggered=closing and bool(held))

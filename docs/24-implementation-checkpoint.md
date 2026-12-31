@@ -154,3 +154,5 @@ Registered expiry and freshness dispatch from 4daef0b passed 26 focused checks a
 Continuous stressed-floor revaluation from 61dfd5d passed 138 related tests. See [31](31-b3a.md) for changed reduction timing and negative evidence.
 
 Accepted-stream consumption from 52c7012 passed 12 focused checks. Early closure and failed consumption cannot establish successful exhaustion. See [31](31-b3a.md).
+
+Independent protected-order fixture statement from 661fe61 passed five tests in [31](31-b3a.md). Next integrate registered observations. B3a partial, G01 draft.
