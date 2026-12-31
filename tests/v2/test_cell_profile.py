@@ -35,7 +35,7 @@ CASES = {
 
 
 def _s1_calendar(folder):
-    from test_s1_repeat import H, T10, _bundle, _opening_ready, _quotes, _renumber, _sized
+    from test_s1_repeat import T10, H, _bundle, _opening_ready, _quotes, _renumber, _sized
     from test_trial_crash import _event_calendar
 
     raw = _quotes(15301)
