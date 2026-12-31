@@ -6,18 +6,21 @@ import pytest
 from test_research import BASE, FLAT, PLAN
 
 from grog.v2.comparisons import (
+    adjacent_grid,
     allow_scan_after_veto,
     classify_stored,
     comparison_authority,
     enumerate_roster,
     legacy_matrix_size,
     planning_cells,
+    roster_budget,
     strategy_comparison,
     stress_comparison,
 )
 from grog.v2.domain import _digest
 from grog.v2.marked_statement import audit_mark_reasons, independent_breaches, mark_payload
 from grog.v2.research import control_comparison
+from grog.v2.strategy import Rule, Strategy
 from grog.v2.trial_report import study_report
 
 
@@ -58,6 +61,17 @@ def test_roster_enumeration_does_not_replay_or_drop_cells():
     extra = {**cells[-1], "role": "primary", "strategy": "S1-extra"}
     with pytest.raises(ValueError, match="unsupported roster"):
         enumerate_roster(cells + (extra,))
+    unmeasured = roster_budget(cells, available_bytes=2 * 1024**3, per_cell_bytes=None)
+    assert unmeasured["status"] == "explicit capacity stop" and unmeasured["admitted"] == 0
+    assert unmeasured["reason"] == "unmeasured cell" and unmeasured["replayed"] is False
+    assert unmeasured["chunking"] is False and unmeasured["cells"] == 624
+    partial = roster_budget(cells, available_bytes=1000, per_cell_bytes=100)
+    assert partial["admitted"] == 10 and partial["status"] == "explicit capacity stop"
+    assert partial["replayed"] is False and partial["chunking"] is False
+    center = Strategy(Rule.S2, 20, 4)
+    grid = adjacent_grid(center, (Strategy(Rule.S2, 20, 3), Strategy(Rule.S2, 20, 5)))
+    assert grid["selected"] is None and grid["center"] == center.key
+    assert len(grid["neighbors"]) == 2 and center.key not in grid["neighbors"]
 
 
 def test_expected_veto_is_not_zero_pnl_and_legacy_profile_stop_stays_failed():

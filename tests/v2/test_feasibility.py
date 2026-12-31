@@ -9,8 +9,12 @@ from test_accounting import book
 from grog.v2.feasibility import (
     ENTRY_ENABLED,
     cash_flow_worksheet,
+    corrected_flow,
     feasible_size,
+    fee_with_floor,
+    gate_worksheet,
     partial_cash,
+    settlement_then_exit,
     statement_cases,
 )
 from grog.v2.risk import Policy
@@ -41,6 +45,36 @@ def test_unknown_fx_rule_stays_unsupported_and_rounding_is_not_chosen_for_benefi
     mixed = replace(ledger, contract=replace(ledger.contract, account_currency="PKR"))
     with pytest.raises(ValueError, match="single currency"):
         Policy(mixed, 10, 1, 1, 0, 10)
+
+
+def test_correction_exit_and_gate_size_do_not_enable_entry():
+    args = dict(units=1, fx=Fraction(280), quantum=Fraction(1, 100), rule=RULE)
+    unknown = corrected_flow(prior=Fraction(1, 10000), corrected=Fraction(-1, 10000),
+                             **{**args, "rule": None})
+    assert unknown["status"] == "unsupported" and unknown["conversions"] == 0
+    corrected = corrected_flow(prior=Fraction(1, 10000), corrected=Fraction(-1, 10000), **args)
+    assert corrected["conversions"] == 1 and corrected["double_counted"] is False
+    assert corrected["applied"] != corrected["replaced"]
+    doubled = settlement_then_exit(
+        settlement_pnl=Fraction(1, 10000), exit_pnl=Fraction(1, 10000), same_variation=True,
+        **args)
+    assert doubled["status"] == "unsupported" and doubled["reason"] == "double conversion"
+    distinct = settlement_then_exit(
+        settlement_pnl=Fraction(1, 10000), exit_pnl=Fraction(-1, 10000), same_variation=False,
+        **args)
+    assert distinct["conversions"] == 2 and distinct["stages"] == ("settlement", "exit")
+    assert distinct["entry_enabled"] is False and distinct["qualified"] is False
+    floor = fee_with_floor(1, 1, 5)
+    assert floor["floor_binds"] is True and floor["applied"] == 5
+    assert floor["entry_enabled"] is False
+    from test_risk import ORDER, P, snapshot
+
+    sized = gate_worksheet(P, ORDER, snapshot(ORDER), 1000, tuple(range(21)))
+    assert sized["quantity"] == sized["capacity"] and sized["quantity"] < 17
+    assert sized["binding"] and sized["entry_enabled"] is False
+    assert sized["currency_enabled"] is False and sized["method"] == "exhaustive"
+    assert sized["rows"][sized["quantity"]]["fits"] is True
+    assert sized["rows"][sized["quantity"] + 1]["fits"] is False
 
 
 def test_size_is_exhaustive_and_zero_is_a_valid_answer():

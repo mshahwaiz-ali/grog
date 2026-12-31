@@ -235,6 +235,35 @@ def legacy_matrix_size(folds, profiles, trials):
     return folds * 2 * len(profiles) * len(trials)
 
 
+def adjacent_grid(center, neighbors):
+    """Keep the confirmatory center fixed. A neighbor is not promoted."""
+    _require(type(center) is Strategy and type(neighbors) is tuple and neighbors,
+             "adjacent grid")
+    _require(all(type(item) is Strategy and item != center for item in neighbors),
+             "adjacent grid")
+    return {"center": center.key, "neighbors": tuple(item.key for item in neighbors),
+            "selected": None, "qualified": False}
+
+
+def roster_budget(cells, *, available_bytes, per_cell_bytes):
+    """Admit no cell whose cost was not measured, and no cell past the memory budget.
+
+    Admission is not replay. Chunking stays off and the caps are not raised.
+    """
+    found = enumerate_roster(cells)
+    _require(type(available_bytes) is int and available_bytes >= 0, "roster budget")
+    if per_cell_bytes is None:
+        return {"schema": "roster-budget-v1", "status": "explicit capacity stop",
+                "reason": "unmeasured cell", "admitted": 0, "cells": found["cells"],
+                "replayed": False, "chunking": False, "qualified": False}
+    _require(type(per_cell_bytes) is int and per_cell_bytes > 0, "roster budget")
+    admitted = min(available_bytes // per_cell_bytes, len(cells))
+    status = "within_limits" if admitted == len(cells) else "explicit capacity stop"
+    return {"schema": "roster-budget-v1", "status": status,
+            "reason": None if status == "within_limits" else "memory", "admitted": admitted,
+            "cells": found["cells"], "replayed": False, "chunking": False, "qualified": False}
+
+
 def execution_identity(model, scenario):
     """Reject an H1 strategy paired with an S1 execution identity."""
     _require(model in ("checked-h1-v4", "checked-s1-first-v1", "checked-s1-repeat-v1"),

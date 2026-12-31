@@ -1,8 +1,9 @@
 """Synthetic sizing worksheet. It is not on the dispatch path and enables no currency."""
 
+from dataclasses import replace
 from fractions import Fraction
 
-from grog.v2.risk import _require
+from grog.v2.risk import _require, assess, capacity
 
 ENTRY_ENABLED = False
 
@@ -54,6 +55,89 @@ def partial_cash(*, unit_pnl, filled, unfilled, fx, quantum, rule):
     found["unfilled"] = unfilled
     found["unfilled_cash"] = "0"
     return found
+
+
+def fee_with_floor(quantity, per_unit, floor):
+    """A whole-order floor can exceed the per-unit extension. It does not change the gate."""
+    _require(type(quantity) is int and quantity > 0, "fee floor")
+    _require(type(per_unit) is int and type(floor) is int and per_unit >= 0 and floor >= 0,
+             "fee floor")
+    extended = per_unit * quantity
+    return {"per_unit_extended": extended, "floor": floor, "applied": max(extended, floor),
+            "floor_binds": floor > extended, "entry_enabled": ENTRY_ENABLED, "qualified": False}
+
+
+def corrected_flow(*, prior, corrected, units, fx, quantum, rule):
+    """Replace the prior illustrated conversion. Do not convert both amounts."""
+    _require(type(prior) is Fraction and type(corrected) is Fraction and prior != corrected,
+             "correction")
+    if rule != "single-settlement-aggregate-half-up-v1":
+        return {"status": "unsupported", "entry_enabled": ENTRY_ENABLED, "conversions": 0,
+                "applied": None, "qualified": False}
+    old = cash_flow_worksheet(unit_pnl=prior, units=units, fx=fx, quantum=quantum, rule=rule)
+    new = cash_flow_worksheet(unit_pnl=corrected, units=units, fx=fx, quantum=quantum, rule=rule)
+    return {"status": "illustrated", "entry_enabled": ENTRY_ENABLED, "conversions": 1,
+            "applied": new["aggregate_rounded"], "replaced": old["aggregate_rounded"],
+            "double_counted": False, "qualified": False,
+            "note": "invented illustration, not an exchange term"}
+
+
+def settlement_then_exit(*, settlement_pnl, exit_pnl, units, fx, quantum, rule, same_variation):
+    """One conversion at each distinct cash-flow stage. The same variation is not booked twice."""
+    _require(type(same_variation) is bool, "variation")
+    if rule != "single-settlement-aggregate-half-up-v1" or same_variation:
+        reason = "double conversion" if same_variation else "unknown rule"
+        return {"status": "unsupported", "entry_enabled": ENTRY_ENABLED, "conversions": 0,
+                "reason": reason, "qualified": False}
+    left = cash_flow_worksheet(
+        unit_pnl=settlement_pnl, units=units, fx=fx, quantum=quantum, rule=rule)
+    right = cash_flow_worksheet(unit_pnl=exit_pnl, units=units, fx=fx, quantum=quantum, rule=rule)
+    return {"status": "illustrated", "entry_enabled": ENTRY_ENABLED, "conversions": 2,
+            "stages": ("settlement", "exit"), "settlement": left["aggregate_rounded"],
+            "exit": right["aggregate_rounded"], "qualified": False,
+            "note": "invented illustration, not an exchange term"}
+
+
+def gate_worksheet(policy, order, snapshot, now, domain):
+    """Exhaustive sizing through the live gate arithmetic. This does not reserve or send."""
+    _require(ENTRY_ENABLED is False, "entry")
+    _require(type(domain) is tuple and domain and domain == tuple(range(domain[-1] + 1)),
+             "size domain")
+    _require(len(domain) <= 64 and domain[0] == 0, "size domain")
+    rows = []
+    binding = None
+    best = 0
+    for qty in domain:
+        components = {"quantity": qty, "adverse_entry": order.adverse_entry, "stop": order.stop,
+                      "gap_ticks": policy.gap_ticks, "fee": policy.round_trip_fee,
+                      "buffer": policy.buffer}
+        if qty == 0:
+            rows.append({**components, "fits": False, "reason": "quantity"})
+            continue
+        try:
+            reservation = assess(policy, replace(order, quantity=qty), snapshot, now)
+        except ValueError as exc:
+            reason = str(exc)
+            rows.append({**components, "fits": False, "reason": reason,
+                         "risk": None, "notional": None, "margin": None})
+            if binding is None:
+                binding = reason
+        else:
+            rows.append({**components, "fits": True, "reason": None, "risk": reservation.risk,
+                         "notional": reservation.notional, "margin": reservation.margin})
+            best = qty
+    failed = False
+    for row in rows:
+        if row["quantity"] == 0:
+            continue
+        if failed and row["fits"]:
+            raise ValueError("nonmonotonic constraint")
+        failed = failed or not row["fits"]
+    found = capacity(policy, order, snapshot, now)
+    _require(best == found if found <= domain[-1] else best == domain[-1], "search mismatch")
+    return {"quantity": best, "binding": binding, "capacity": found, "rows": tuple(rows),
+            "entry_enabled": ENTRY_ENABLED, "qualified": False, "method": "exhaustive",
+            "currency_enabled": False}
 
 
 def feasible_size(domain, constraints):

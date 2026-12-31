@@ -2,7 +2,19 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — stop replacement survives a process kill
+## Current continuation — cost diagnosis, FX illustration, and roster stop
+
+Parent `b00da01c4ac8d9ef4e6941b1d990c7b14de59e38`. **8/15 accepted. B3a partial. G01 draft.** The checks below are synthetic. They do not accept B3a, qualify a strategy, or enable a currency. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- A diagnosis recomputes a buy, a sell, one fee correction, a gap past initial risk, and a positive gross consumed by charges. An unfilled opportunity stays out of cash. Missing FX stays unknown. A nonzero cash residual is unreconciled. Headroom is absent when executable gross is nonpositive. Idle sessions remain in the account report.
+- An unknown FX rule stays unsupported. A correction replaces one illustrated conversion instead of adding both. The same variation at settlement and at exit is unsupported. Two distinct cash flows convert once each. A whole-order fee floor can bind. None of this enables entry.
+- The existing synthetic order's exhaustive size matches `capacity`. The gate currency check still rejects PKR against USD settlement.
+- The 624-cell roster admits no cell while the per-cell memory cost is unmeasured. A budget with room for ten cells does not replay them and does not turn chunking on. Adjacent S2 stops are not promoted. About 1.1 GiB was available and swap was full, so the roster was not started.
+- Multi-session paths are still clocks and strategy checks, not one filled account across those regimes. B3a is not accepted.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — stop replacement survives a process kill
 
 Parent `58346308e4eb48162173c4206dff01752cb85a7e`. **8/15 accepted. B3a partial. G01 draft.** The recovery below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

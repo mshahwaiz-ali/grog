@@ -1,9 +1,17 @@
 """Diagnostic execution-cost explanation. A midpoint is not a fill."""
 
+from dataclasses import replace
 from fractions import Fraction
 from math import ceil, floor
 
-from grog.v2.evaluation import SessionNet, Stress, bootstrap
+from grog.v2.evaluation import (
+    RoundTrip,
+    SessionNet,
+    Stress,
+    bootstrap,
+    drawdown,
+    summarize,
+)
 from grog.v2.risk import _require
 
 
@@ -135,6 +143,70 @@ def session_rows(sessions):
     idle = sum(session.trips == 0 for session in sessions)
     net = sum((session.net for session in sessions), Fraction(0))
     return {"sessions": len(sessions), "idle": idle, "net": net, "qualified": False}
+
+
+def correct_fee(trip, new_cost):
+    """One replacement of an explicit charge. The replaced amount is not added again."""
+    _require(type(trip) is RoundTrip and type(new_cost) is Fraction and new_cost >= 0,
+             "fee correction")
+    return replace(trip, costs=new_cost)
+
+
+def diagnose(trips, *, opening, closing, unfilled=0, opportunity=None, conversion=Fraction(1)):
+    """Recompute a synthetic result. Missing FX or a residual grants no cash claim."""
+    _require(type(trips) is tuple and type(opening) is Fraction and type(closing) is Fraction,
+             "diagnosis")
+    _require(type(unfilled) is int and unfilled >= 0, "diagnosis")
+    missing = []
+    if conversion is None:
+        missing.append("conversion")
+    if unfilled and opportunity is None:
+        missing.append("opportunity")
+    elif opportunity is not None:
+        _require(type(opportunity) is Fraction, "opportunity")
+    if missing:
+        return {"status": "unknown", "missing": tuple(missing), "cash": None,
+                "opportunity_in_cash": False, "qualified": False}
+    last = -1
+    for trip in trips:
+        _require(type(trip) is RoundTrip and trip.entry_ms >= last, "diagnosis")
+        last = trip.exit_ms
+    metrics = summarize(trips, unresolved=unfilled, hard_violations=0)
+    residual = closing - (opening + metrics.net)
+    headroom = extra_cost_headroom(metrics.gross, metrics.costs)
+    excess = tuple(max(Fraction(0), -trip.net - trip.initial_risk) for trip in trips)
+    per_turnover = (None if not metrics.turnover or metrics.gross <= 0
+                    else metrics.gross / metrics.turnover)
+    return {"status": "explained" if residual == 0 else "unreconciled", "missing": (),
+            "gross": metrics.gross, "charges": metrics.costs, "net": metrics.net,
+            "residual": residual, "headroom": headroom["headroom"],
+            "loss_over_initial_risk": excess, "turnover": metrics.turnover,
+            "break_even_cost_per_turnover": per_turnover, "unfilled": unfilled,
+            "opportunity": opportunity, "opportunity_in_cash": False, "qualified": False}
+
+
+def fee_stress(charges):
+    """1x, 1.5x and 2x explicit charges. None of these replaces the recorded primary."""
+    _require(type(charges) is Fraction and charges >= 0, "fee stress")
+    names = (("BASE", Fraction(1)), ("ADVERSE", Fraction(3, 2)), ("SEVERE", Fraction(2)))
+    return {"rows": tuple((name, charges * factor) for name, factor in names),
+            "replaces_primary": False, "qualified": False}
+
+
+def account_report(sessions, marks, *, weeks=None):
+    """Idle sessions stay in the denominator. Week data stays unknown until supplied."""
+    found = session_rows(sessions)
+    path = drawdown(marks)
+    worst = min(sessions, key=lambda item: (item.net, item.session_start))
+    if weeks is None:
+        worst_week = None
+    else:
+        _require(type(weeks) is tuple and weeks and all(type(value) is Fraction for value in weeks),
+                 "weeks")
+        worst_week = min(weeks)
+    return {"sessions": found["sessions"], "idle": found["idle"], "net": found["net"],
+            "peak_to_trough": path.amount, "underwater_ms": path.duration_ms,
+            "worst_session_net": worst.net, "worst_week_net": worst_week, "qualified": False}
 
 
 def stress_case(name):
