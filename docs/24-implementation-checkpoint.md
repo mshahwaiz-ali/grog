@@ -95,3 +95,5 @@ Delayed profiled quotes from 3c8ef0a passed 74 focused tests. [31](31-b3a.md) re
 Verified duplicate receipts from 6f198ba now preserve the H1 execution timeline. [31](31-b3a.md) includes byte-cap, delivery and focused evidence.
 
 Trial inventory from e807e2e passed 28 registry and reporting checks. [31](31-b3a.md) records scope and gaps.
+
+Calendar-bound synthetic rotation from f04187c passed 152 focused tests. See [31](31-b3a.md). No rearm or inferred week boundaries.

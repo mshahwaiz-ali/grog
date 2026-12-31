@@ -69,6 +69,27 @@ def _chain(tip, seq, token, body):
     return _digest(["cycle-archive-row-v1", tip, seq, token, body])
 
 
+def _baselines(policy, previous, now):
+    """Only callable on a reconciled, flat archive. No cash flows or rearm."""
+    c = policy.book.contract
+    cycle = previous.closed
+    first = c.session_index(cycle.attempted_at)
+    current = c.session_index(now)
+    _require(0 <= first <= current, "session continuity")
+    s = cycle.snapshot
+    if first == current:
+        return s.daily_base, s.weekly_base
+    _require(policy.risk_periods and not cycle.halted
+             and max(cycle.report_at, previous.control_clock, (cycle.last_quote or (0, 0))[1])
+             < c.sessions[first].end, "session continuity")
+    day, week = policy.risk_periods[first]
+    new_day, new_week = policy.risk_periods[current]
+    cash = Fraction(cycle.proof.cash) / Fraction(policy.book.quantum)
+    _require(cash.denominator == 1 and cash > 0, "unreconciled reset cash")
+    return (int(cash) if day != new_day else s.daily_base,
+            int(cash) if week != new_week else s.weekly_base)
+
+
 def _record(gate, history, token, body, chain):
     """Reconstruct archived reports using the existing OMS and exact B2 projector."""
     _require(type(body) is str and len(body) <= MAX_BODY, "archive record bound")
@@ -122,10 +143,8 @@ def _record(gate, history, token, body, chain):
             prev.closed.report_at, prev.control_clock, (prev.closed.last_quote or (0, 0))[1]
         ) and s.revision > ps.revision and s.quote_observed > prev.closed.report_at
                  and s.observed >= prev.closed.report_at, "cycle continuity")
-        _require(s.daily_base == ps.daily_base and s.weekly_base == ps.weekly_base
+        _require((s.daily_base, s.weekly_base) == _baselines(p, prev, at)
                  and s.peak >= prev.control_peak, "risk baseline continuity")
-        _require(p.book.contract.session_index(at)
-                 == p.book.contract.session_index(prev.closed.attempted_at), "session continuity")
     else:
         _require(s.equity == s.daily_base == s.weekly_base == s.peak,
                  "archive opening baselines")

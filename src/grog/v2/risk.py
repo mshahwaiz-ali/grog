@@ -23,6 +23,7 @@ class Policy:
     round_trip_fee: int
     buffer: int
     max_spread: int
+    risk_periods: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self):
         if (
@@ -32,6 +33,18 @@ class Policy:
             raise ValueError("single currency required")
         for name in ("max_age", "gap_ticks", "round_trip_fee", "buffer", "max_spread"):
             _uint(name, getattr(self, name), 0 if name == "buffer" else 1)
+        periods = self.risk_periods
+        _require(type(periods) is tuple and (not periods or
+                 len(periods) == len(self.book.contract.sessions)), "risk calendar coverage")
+        prior = (0, 0)
+        for i, pair in enumerate(periods):
+            _require(type(pair) is tuple and len(pair) == 2, "risk period")
+            day, week = pair
+            _uint("risk day", day)
+            _uint("risk week", week)
+            _require((i or pair == prior) and 0 <= week - prior[1] <= day - prior[0] <= 1,
+                     "risk calendar ordering")
+            prior = pair
         if self.tick_units.denominator != 1:
             raise ValueError("fractional tick cash increment")
 
@@ -50,6 +63,7 @@ class Policy:
                 self.round_trip_fee,
                 self.buffer,
                 self.max_spread,
+                *([self.risk_periods] if self.risk_periods else []),
             ]
         )
 

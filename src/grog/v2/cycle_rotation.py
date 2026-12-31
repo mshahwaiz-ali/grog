@@ -1,4 +1,4 @@
-"""Atomic same-session rotation for trusted offline synthetic fixtures only."""
+"""Atomic calendar-bound rotation for trusted offline synthetic fixtures only."""
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -13,6 +13,7 @@ from grog.v2.cycle_history import (
     History,
     _active_prefix,
     _archive,
+    _baselines,
     _binding_evidence,
     _load,
 )
@@ -43,8 +44,7 @@ def _next_snapshot(gate, history, order, snapshot, manifest, quote, now):
              and stamp.available_at_ms == stamp.received_time_ms == now
              and snapshot.revision > ps.revision and snapshot.observed >= boundary,
              "rotation decision continuity")
-    _require(p.book.contract.session_index(now)
-             == p.book.contract.session_index(prev.closed.attempted_at), "session continuity")
+    baselines = _baselines(p, prev, now)
     _require(all(order.intent != c.closed.request.intent for c in history.cycles),
              "reused cycle identity")
     unit = Fraction(p.book.quantum)
@@ -56,7 +56,7 @@ def _next_snapshot(gate, history, order, snapshot, manifest, quote, now):
     # mark-to-market evidence. The trusted fixture supplies its actual peak.
     rows = project(p.book, history.facts)
     known_peak = max([Fraction(p.book.initial), *(r.cash for r in rows)])
-    _require(snapshot.daily_base == ps.daily_base and snapshot.weekly_base == ps.weekly_base
+    _require((snapshot.daily_base, snapshot.weekly_base) == baselines
              and snapshot.peak >= max(prev.control_peak, ceil(known_peak / unit)),
              "risk baseline continuity")
     _require((stamp.event_time_ms, quote.bid_ticks, quote.ask_ticks)
@@ -95,7 +95,7 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
     No send occurs here. The returned bound snapshot is required for the usual
     one-use Gate.dispatch at the same virtual decision clock. Keep the returned
     archive tip independently. No rearm, external venue, risk reset, inferred fill,
-    or rotation across sessions. Not yet a research-run controller.
+    or calendar inference. Cross-session rotation requires pinned risk periods.
     """
     gate = life.gate
     with gate._checked(now, snapshot, advance_after=True) as db:
