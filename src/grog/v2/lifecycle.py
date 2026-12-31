@@ -657,7 +657,23 @@ class Lifecycle:
                     seq == n + 1 and stamp.received_time_ms >= at and source == stream,
                     "quote ordering",
                 )
-            _require(stamp.event_time_ms > attempted and stamp.event_time_ms >= v.at, "early quote")
+            profile = read_profile(db)
+            delayed = stamp.event_time_ms <= attempted or stamp.event_time_ms < v.at
+            if delayed:
+                _require(profile is not None, "early quote")
+                _require(stamp.received_time_ms >= v.at, "receipt before lifecycle")
+                # A timer or ACK can precede delivery without changing owned
+                # exposure. Never apply a later position or stop retroactively.
+                for (body,) in db.execute("SELECT body FROM reports ORDER BY seq DESC"):
+                    event = Report.decode(body)
+                    if event.at <= stamp.event_time_ms:
+                        break
+                    _require(event.action in (Action.ACK, Action.EXPIRED, Action.REDUCE,
+                                              Action.CANCEL_REQUEST, Action.CANCELLED),
+                             "delayed quote crosses exposure change")
+            if profile:
+                clock = db.execute("SELECT clock FROM control").fetchone()[0]
+                _require(stamp.received_time_ms >= clock, "receipt before control")
             _require(v.phase != "SUBMITTED", "unconfirmed order")
             if v.unknown:
                 _require(
@@ -687,7 +703,6 @@ class Lifecycle:
                 "INSERT INTO seen VALUES(?,?,?,?)",
                 (q.event_id, q.payload_hash, stamp.source_sequence, stamp.event_time_ms),
             )
-            profile = read_profile(db)
             latency = residual = 0
             if profile:
                 profile.window.check_observation(s.quote_observed, attempted)
@@ -721,7 +736,7 @@ class Lifecycle:
                 and not db.execute("SELECT halted FROM control").fetchone()[0]
             ):
                 size = q.ask_size_steps if sign > 0 else q.bid_size_steps
-                if stamp.event_time_ms <= attempted + latency:
+                if delayed or stamp.event_time_ms <= attempted + latency:
                     return v
                 if q.ask_ticks - q.bid_ticks > p.max_spread:
                     db.execute("UPDATE control SET halted=1")

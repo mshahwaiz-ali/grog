@@ -89,3 +89,5 @@ Registered decision stream from d594e11 passed 63 focused tests. See [31](31-b3a
 First registered H1 dispatch from 9212d76 passed six synthetic checks in [31](31-b3a.md). Preserve the registered stream, supply independent ACK/proof and complete ongoing supervision before scoring.
 
 Profiled recovery from 24eee83 requires separately retained store and report tips. Ruff clean, 546 V2 tests passed in 14.99s. See [31](31-b3a.md). No combined regression or acceptance claim.
+
+Delayed profiled quotes from 3c8ef0a passed 74 focused tests. [31](31-b3a.md) records the exposure-change rejection boundary.
