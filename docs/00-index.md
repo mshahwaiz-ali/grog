@@ -39,6 +39,7 @@ Read [20 Market decision](20-market-decision.md) for the product and venue choic
 | [28 B2b](28-b2b.md) | Entry gate and reservations |
 | [29 B2c](29-b2c.md) | Simulated lifecycle and recovery |
 | [30 B2d](30-b2d.md) | Offline command-line session and verification |
+| [31 B3a](31-b3a.md) | Partial offline research primitives and verification gaps |
 
 ## Historical material
 

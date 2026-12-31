@@ -3,6 +3,8 @@
 Status: **B0 accepted; T0 published at e8ab3e3. Offline B1 verified. [B2a accounting](docs/27-b2a.md) and [B2b entry risk](docs/28-b2b.md) feed the [B2c offline simulator](docs/29-b2c.md). The [B2d offline runner](docs/30-b2d.md) supports scripted sessions, read-only status, halt and disarmed recovery. No external order route exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
 GROG's purpose is to research, qualify and operate an autonomous gold trading engine that can enter, manage and exit positions without per-trade human intervention, within explicit risk and venue constraints. Profitability is an empirical question; no strategy is guaranteed to profit or avoid losses.
 
+The [B3a research candidate](docs/31-b3a.md) adds offline causal strategy primitives, experiment registration and evaluation diagnostics. It is not an accepted milestone, integrated backtester or evidence of strategy profitability.
+
 Start with the [owner decision](docs/20-market-decision.md), [first study](docs/21-first-study.md), [one-chat build cards](docs/22-chat-build.md) and [technology comparison](docs/23-technology.md). The [implementation checkpoint](docs/24-implementation-checkpoint.md) records the current gate and evidence.
 
 ## Current reality

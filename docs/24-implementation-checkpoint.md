@@ -1,6 +1,6 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. Current handoff in [30](30-b2d.md). B2c published at 454dce2. B2d passed synthetic checks. Next is B3a offline research infrastructure. Earlier entries below are historical.
+Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
 ## Baseline and owner evidence
 
