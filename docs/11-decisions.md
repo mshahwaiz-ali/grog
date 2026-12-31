@@ -45,3 +45,7 @@ Selected, 2026-12-31: deterministic strategies, risk and accounting need no exte
 ### V2-18 — epoch risk is not rebased at the new cash
 
 Selected, 2026-12-31: opening a later synthetic epoch from terminal cash must keep the historical peak and a hard-drawdown halt. Daily and weekly baselines move only on a verified same-contract risk-calendar boundary. Genesis remains the only path that sets peak equal to opening cash. A result dictionary is not transition authority; the registry tip, claimed artifact and prior gate are. Recovery persists containment before validation, and a failed halt write quarantines the session instead of reporting a stored halt. No external cash flow is inferred. This does not accept B3a or qualify G01. See [07](07-risk-and-monitoring.md).
+
+### V2-19 — a registered FINISH hash is not terminal evidence
+
+Selected, 2026-12-31: `run_registered_walk` accepts a cell only after `read_receipt` matches the registry tip to a claimed artifact. The claim file must name the same attempt, plan and pre-finish tip. A placeholder digest such as sixty-four `a` characters does not finish the walk. Missing claims are rejected. This is still the trusted offline registry, not an external attestation, and it does not accept B3a.

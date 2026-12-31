@@ -252,7 +252,7 @@ def test_segments_drive_decisions_walk_and_reject_holdout(tmp_path):
             sessions=DEFAULT, strategy=strategy, friction=friction, short_allowed=False, gate=gate,
             ledger=cell / "opening.grogledger", snapshot=snapshot,
             segments=tuple(sources) if selected else None)
-        return commit_trial(active, prepared, artifacts=cell).tip
+        return commit_trial(active, prepared, artifacts=cell).tip, cell
 
     tip, results = run_registered_walk(registry, tip, replay)
     assert [(phase, outcome) for _, phase, outcome, _ in results] == [

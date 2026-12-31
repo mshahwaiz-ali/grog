@@ -78,8 +78,13 @@ def _claim(registry, attempt, tip, gate, opening, accounts):
 
 def _verify_claim(registry, key, body):
     path = _claim_path(registry, key)
+    data = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
     _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 4096
-             and sha256(path.read_bytes()).hexdigest() == body["claim"], "trial claim mismatch")
+             and sha256(data).hexdigest() == body["claim"], "trial claim mismatch")
+    claim = json.loads(data)
+    _require(type(claim) is dict and claim.get("schema") == "trial-claim-v1"
+             and claim.get("attempt") == key and claim.get("plan") == registry.plan.key
+             and claim.get("before") == body.get("registry"), "claim contents")
 
 
 def _registered(registry, tip, key):
@@ -116,8 +121,8 @@ def read_receipt(registry: Registry, attempt: str, *, expected_tip: str, artifac
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is not None, "unfinished attempt")
     body = _verify_artifact(artifacts, attempt, record, registry.plan)
-    if "claim" in body:
-        _verify_claim(registry, attempt, body)
+    _require("claim" in body, "missing claim")
+    _verify_claim(registry, attempt, body)
     return Receipt(expected_tip, record.artifact, record.outcome, record.reason)
 
 

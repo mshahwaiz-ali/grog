@@ -414,8 +414,12 @@ def walk_forward(plan, execute):
     return tuple(results)
 
 
-def run_registered_walk(registry, tip, execute):
-    """Finish one active registered attempt per development cell, in order."""
+def run_registered_walk(registry, tip, execute, *, artifacts=None):
+    """Finish one active registered attempt per development cell, in order.
+
+    A FINISH hash is not success. The returned tip must resolve to a claimed
+    artifact in ``artifacts``, or the executor may return ``(tip, folder)``.
+    """
     if type(registry) is not Registry or not callable(execute):
         raise ValueError("registered walk")
     current = tip
@@ -429,10 +433,24 @@ def run_registered_walk(registry, tip, execute):
         if len(matches) != 1:
             raise ValueError("registered cell")
         attempt = matches[0].manifest
-        current = execute(registry, attempt, current)
+        produced = execute(registry, attempt, current)
+        folder = artifacts
+        if type(produced) is tuple:
+            if len(produced) != 2:
+                raise ValueError("terminal receipt")
+            current, folder = produced
+        else:
+            current = produced
+        if not isinstance(folder, Path):
+            raise ValueError("unverified terminal")
+        from grog.v2.trial_run import read_receipt
+
+        receipt = read_receipt(registry, attempt.key, expected_tip=current, artifacts=folder)
         finished = [item for item in registry.view(current).attempts
                     if item.manifest.key == attempt.key]
-        if len(finished) != 1 or finished[0].outcome is None:
+        if (len(finished) != 1 or finished[0].outcome is None
+                or finished[0].outcome is not receipt.outcome
+                or finished[0].artifact != receipt.artifact):
             raise ValueError("cell not terminal")
         results.append((fold, phase, finished[0].outcome, finished[0].reason))
     return current, tuple(results)

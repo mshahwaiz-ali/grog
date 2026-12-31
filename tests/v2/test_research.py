@@ -52,7 +52,11 @@ def test_development_cells_are_ordered_and_exclude_holdout():
 
 
 def test_registered_walk_keeps_a_failed_forward_cell(tmp_path):
+    from grog.v2.trial_run import _publish
+
     registry = r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
+    folder = tmp_path / "artifacts"
+    folder.mkdir()
     tip = PLAN.key
     for phase, partition in ((r.Phase.TRAIN, FOLD.train), (r.Phase.FORWARD, FOLD.forward)):
         manifest = replace(DUMMY, plan=PLAN.key, attempt=phase.value, phase=phase,
@@ -61,14 +65,39 @@ def test_registered_walk_keeps_a_failed_forward_cell(tmp_path):
 
     def finish(active, attempt, expected):
         outcome = r.Outcome.FAILED if attempt.phase is r.Phase.FORWARD else r.Outcome.COMPLETE
-        return active.finish(attempt.key, outcome, "a" * 64, attempt.phase.value,
+        claim = active.path.with_name(f".{active.path.name}.{attempt.key}.claim")
+        claim_hash = _publish(claim.parent, dict(
+            schema="trial-claim-v1", attempt=attempt.key, plan=active.plan.key, before=expected,
+            policy="pinned", fixtures="none"), name=claim.name)
+        digest = _publish(folder, dict(
+            schema="checked-h1-result-v1", attempt=attempt.key, qualified=False,
+            outcome=outcome.value, reason=attempt.phase.value, evidence="SYNTHETIC",
+            registry=expected, claim=claim_hash))
+        return active.finish(attempt.key, outcome, digest, attempt.phase.value,
                              expected_tip=expected)
 
-    tip, results = r.run_registered_walk(registry, tip, finish)
+    tip, results = r.run_registered_walk(registry, tip, finish, artifacts=folder)
     assert [item[2] for item in results] == [r.Outcome.COMPLETE, r.Outcome.FAILED]
     assert registry.view(tip).attempts[1].reason == "FORWARD"
     with pytest.raises(ValueError, match="registered cell"):
-        r.run_registered_walk(registry, tip, finish)
+        r.run_registered_walk(registry, tip, finish, artifacts=folder)
+
+
+def test_placeholder_hash_does_not_finish_a_walk(tmp_path):
+    registry = r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
+    tip = PLAN.key
+    for phase, partition in ((r.Phase.TRAIN, FOLD.train), (r.Phase.FORWARD, FOLD.forward)):
+        manifest = replace(DUMMY, plan=PLAN.key, attempt=phase.value, phase=phase,
+                           input_digest=partition.digest)
+        tip = registry.begin(manifest, expected_tip=tip)
+
+    def placeholder(active, attempt, expected):
+        outcome = r.Outcome.COMPLETE
+        return active.finish(attempt.key, outcome, "a" * 64, attempt.phase.value,
+                             expected_tip=expected)
+
+    with pytest.raises(ValueError, match="invalid trial artifact"):
+        r.run_registered_walk(registry, tip, placeholder, artifacts=tmp_path)
 
 
 def test_control_uses_a_different_strategy_and_stress():

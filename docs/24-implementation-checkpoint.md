@@ -11,6 +11,8 @@ the hard floor remains 9,500 and is not replaced by 8,930. A new reservation
 above that floor but close to it is vetoed by `drawdown_floor`. Three
 successive filled forward epochs carry the same peak and the exact closing
 cash; no deposit is introduced. Failed recovery leaves the gate halted.
+A registered walk cell is terminal only when its claimed artifact matches
+the registry tip. A placeholder artifact hash does not.
 If the halt cannot be written, the session is quarantined and the database
 stays unhalted. Same-contract continuations do not rewarm only because the
 directory changed. External G01 evidence remains absent. B3a is not accepted.
