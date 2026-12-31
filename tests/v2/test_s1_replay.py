@@ -60,7 +60,8 @@ def wire(q):
     return (canonical_json([q.canonical_record(), RAW.hex(), q.payload_hash]) + "\n").encode()
 
 
-def registered(tmp_path, events, *, sessions, window, strategy=None, execution=None):
+def registered(tmp_path, events, *, sessions, window, strategy=None, execution=None,
+               event_calendar=None):
     data = b"".join(map(wire, events))
     source = source_for(sessions, data=data)
     if execution:
@@ -69,7 +70,8 @@ def registered(tmp_path, events, *, sessions, window, strategy=None, execution=N
     root.mkdir()
     (root / source.input_sha256).write_bytes(data)
     pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
-    pins.update(calendar=calendar_pin(source, sessions), contract=contract_pin(source),
+    pins.update(calendar=calendar_pin(source, sessions, event_calendar=event_calendar),
+                contract=contract_pin(source),
                 strategy=strategy if strategy is not None else strategy_pin(DELAY))
     if execution:
         pins.update(policy=execution[0].key, simulator=execution[1])
@@ -85,7 +87,9 @@ def registered(tmp_path, events, *, sessions, window, strategy=None, execution=N
     tip = registry.begin(m, expected_tip=plan.key)
     return registry, m.key, dict(expected_tip=tip, root=root, max_bytes=len(data) + 1,
                                  source=source, sessions=sessions,
-                                 first_postclose_delay_ms=DELAY)
+                                 first_postclose_delay_ms=DELAY,
+                                 **({"event_calendar": event_calendar}
+                                    if event_calendar is not None else {}))
 
 
 def test_price_conversion_is_exact_under_hostile_decimal_context():

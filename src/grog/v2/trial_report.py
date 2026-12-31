@@ -118,7 +118,8 @@ def _execution_digest(body, fixtures):
     return _digest(["synthetic-execution-v1", fixtures, data])
 
 
-def study_report(registry, tip, *, artifacts, source, calendar, continuity=None):
+def study_report(registry, tip, *, artifacts, source, calendar, continuity=None,
+                 event_calendar=None):
     """Recheck the registry and group forward exit sessions by profile and strategy."""
     if isinstance(continuity, bool):
         raise ValueError("continuity is derived")
@@ -129,8 +130,9 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None)
         _require(type(continuity) is ChainLog, "continuity is derived")
         confirmed = continuity.confirmed_series()
     plan = registry.plan
-    _require(scope_pin(source) == plan.scope and calendar_pin(source, calendar) == plan.calendar,
-             "study calendar mismatch")
+    _require(scope_pin(source) == plan.scope and calendar_pin(
+        source, calendar, event_calendar=event_calendar) == plan.calendar,
+        "study calendar mismatch")
     _require(not _matrix(registry, tip, artifacts), "unfinished study")
     cells = []
     executions = {}
@@ -141,6 +143,9 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None)
         strategy = dict(m.pins)["strategy"]
         body = _verify_artifact(artifacts, m.key, record, plan)
         _validate_terminal(body, m, plan)
+        if event_calendar is not None:
+            _require(body.get("event_calendar") == event_calendar.key
+                     and body.get("calendar") == plan.calendar, "study event calendar evidence")
         claim = _verify_claim(registry, m.key, body)
         key = (m.fold, m.phase, m.profile, strategy)
         executions[key] = _execution_digest(body, claim["fixtures"])
@@ -151,6 +156,8 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None)
                    verdict=body["verdict"], reason=record.reason,
                    terminal_class=classify_stored(body),
                    outcome=record.outcome, start=part.window.start, end=part.window.end)
+        if event_calendar is not None:
+            row.update(calendar=body["calendar"], event_calendar=body["event_calendar"])
         cells.append(row)
         stresses[m.profile, strategy] = body["stress"]
         group = forward[m.profile, strategy]

@@ -284,7 +284,9 @@ def roster_budget(cells, *, available_bytes, per_cell_bytes):
 
 def execution_identity(model, scenario):
     """Reject an H1 strategy paired with an S1 execution identity."""
-    _require(model in ("checked-h1-v4", "checked-s1-first-v1", "checked-s1-repeat-v1"),
+    _require(model in ("checked-h1-v4", "checked-h1-event-v1", "checked-s1-first-v1",
+                       "checked-s1-repeat-v1", "checked-s1-first-event-v1",
+                       "checked-s1-repeat-event-v1"),
              "execution model")
     _require(scenario in ("BASE", "ADVERSE", "SEVERE"), "scenario")
     return _digest(["execution-roster-v1", model, scenario])

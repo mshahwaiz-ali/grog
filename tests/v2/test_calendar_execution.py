@@ -178,3 +178,19 @@ def test_changed_or_omitted_calendar_refused_before_claim_or_dispatch(tmp_path):
         run_trial(**(args | {"event_calendar": None}))
     assert args["gate"].status().attempts == 0
     assert not tuple(args["artifacts"].iterdir())
+
+
+def test_calendar_model_cannot_be_read_as_legacy_terminal(tmp_path):
+    from grog.v2.trial_run import _validate_terminal
+
+    calendar = _calendar(_release(6))
+    args = args_for(tmp_path, event_calendar=calendar, event_ticks=_ticks())
+    receipt = run_trial(**args)
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    assert receipt.outcome is Outcome.COMPLETE
+    registry = args["registry"]
+    manifest = registry.view(receipt.tip).attempts[0].manifest
+    _validate_terminal(body, manifest, registry.plan)
+    stripped = {k: v for k, v in body.items() if k not in ("calendar", "event_calendar")}
+    with pytest.raises(ValueError, match="terminal simulator"):
+        _validate_terminal(stripped, manifest, registry.plan)

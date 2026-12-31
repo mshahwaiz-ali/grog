@@ -4,6 +4,7 @@ import json
 import shutil
 import sqlite3
 from dataclasses import replace
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -27,6 +28,7 @@ from grog.v2.cycle_history import archive_cycle, genesis, read_history
 from grog.v2.cycle_rotation import rotate_cycle
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import exact_units
+from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
 from grog.v2.execution_profile import base_profile, read_profile
 from grog.v2.ledger import create_empty
 from grog.v2.lifecycle import Lifecycle
@@ -220,7 +222,7 @@ def test_repeated_s1_rejects_bad_cycles_and_keeps_three(tmp_path):
         assert len({c.closed.request.intent for c in archived.cycles}) == 3
 
 
-def _bundle(tmp_path, events, *, repeat=True, short=True, opening=None):
+def _bundle(tmp_path, events, *, repeat=True, short=True, opening=None, event_calendar=None):
     end = (events[-1].stamp.event_time_ms // H + 1) * H
     sessions = (SessionWindow(T10, end, end - 1),)
     source = source_for(sessions)
@@ -228,9 +230,11 @@ def _bundle(tmp_path, events, *, repeat=True, short=True, opening=None):
                        tax="zero-v1", margin="fixed-v1", sessions=(Session(T10, end),))
     book = Book(contract, "s1", Decimal(100000), Decimal(".01"), Decimal(25), AGE)
     policy = Policy(book, AGE, 10, 400, 0, 500)
-    pin = simulator_pin(FRICTION, short, checked=True, s1=True, repeat=repeat)
+    pin = simulator_pin(FRICTION, short, checked=True, s1=True, repeat=repeat,
+                        event_bound=event_calendar is not None)
     registry, attempt, args = registered(
-        tmp_path, events, sessions=sessions, window=Window(T10, end), execution=(policy, pin))
+        tmp_path, events, sessions=sessions, window=Window(T10, end), execution=(policy, pin),
+        event_calendar=event_calendar)
     ledger = tmp_path / "opening.grogledger"
     create_empty(ledger, policy.book)
     gate = Gate.create(tmp_path / "fixture.grogrisk", policy)
@@ -420,8 +424,10 @@ def _filled_cycles(events, *, partial=True):
     return _renumber(built), points[0][1].observation
 
 
-def _run(tmp_path, events, opening, accounts=(), *, repeat=True, lose_reply=False):
-    options = _bundle(tmp_path, events, opening=opening, repeat=repeat)
+def _run(tmp_path, events, opening, accounts=(), *, repeat=True, lose_reply=False,
+         event_calendar=None):
+    options = _bundle(tmp_path, events, opening=opening, repeat=repeat,
+                      event_calendar=event_calendar)
     policy = options.pop("policy")
     prepared = prepare_s1_trial(**options, accounts=tuple(accounts), repeat=repeat,
                                 lose_reply=lose_reply)
@@ -437,11 +443,12 @@ def _rotation_accounts(probe, policy):
                     first_postclose_delay_ms=probe["first_postclose_delay_ms"],
                     gate=probe["gate"], ledger=probe["ledger"], snapshot=probe["snapshot"],
                     strategy=None, checked=True, repeat=True, friction=FRICTION,
-                    short_allowed=True) as (_, steps):
+                    short_allowed=True, event_calendar=probe.get("event_calendar")) as (_, steps):
         tip = genesis(policy)
         for step in steps:
             proof = steps.statement.proof
-            fresh = (step.comparator.ready and len(step.comparator.ready) == 1
+            fresh = (step.before_cutoff and step.comparator.ready
+                     and len(step.comparator.ready) == 1
                      and step.comparator.ready[0] in step.comparator.unblocked)
             if fresh and not proof.position and proof.phase in ("FILLED", "EXPIRED", "CANCELLED"):
                 quote = step.observation
@@ -461,17 +468,26 @@ def _rotation_accounts(probe, policy):
     return accounts
 
 
-def test_registered_s1_records_partial_and_full_cycles(tmp_path):
+@pytest.mark.parametrize("event_bound", [False, True])
+def test_registered_s1_records_partial_and_full_cycles(tmp_path, event_bound):
     events, opening = _filled_cycles(_quotes(15586))
+    calendar = None
+    if event_bound:
+        at = opening.stamp.received_time_ms
+        end = (events[-1].stamp.event_time_ms // H + 1) * H
+        # Publication advances the flatten boundary only after the first fill.
+        release = datetime(1970, 1, 1) + timedelta(milliseconds=at + 203)
+        event = ScheduledRelease("fixture", 1, at + 3, release, 100, 100, 100, timezone="UTC")
+        calendar = EventCalendar((CalendarCoverage(T10, end, 0),), (event,))
     probe_dir = tmp_path / "probe"
     probe_dir.mkdir()
-    probe = _bundle(probe_dir, events, opening=opening)
+    probe = _bundle(probe_dir, events, opening=opening, event_calendar=calendar)
     policy = probe.pop("policy")
     accounts = _rotation_accounts(probe, policy)
     assert len(accounts) == 1
     accepted_dir = tmp_path / "accepted"
     accepted_dir.mkdir()
-    _, options, prepared = _run(accepted_dir, events, opening, accounts)
+    _, options, prepared = _run(accepted_dir, events, opening, accounts, event_calendar=calendar)
     gate = options["gate"]
     with gate._transaction() as db:
         token = db.execute("SELECT token FROM outbox").fetchone()[0]
@@ -507,6 +523,12 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path):
                             artifacts=options["artifacts"]).complete == 1
     saved = json.loads(path.read_text().splitlines()[1])["attempts"][0]["result"]
     assert saved["cycles"] == body["cycles"] and saved["economics"]["closing"] == body["cash"]
+    if event_bound:
+        assert saved["event_calendar"] == body["event_calendar"] == calendar.key
+        assert body["simulator"] == "checked-s1-repeat-event-v1"
+        with gate._transaction() as db:
+            audits = db.execute("SELECT reason FROM audit ORDER BY seq").fetchall()
+        assert any(reason.startswith('["calendar-closeout-v1",') for reason, in audits)
 
 
 def test_registered_s1_archives_three_filled_cycles(tmp_path):

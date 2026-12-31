@@ -159,7 +159,7 @@ class EventCalendar:
     revisions: tuple[ScheduledRelease, ...]
     key: str = field(init=False)
     _records: tuple[_VisibleRelease, ...] = field(init=False, repr=False, compare=False)
-    _transitions: tuple[int, ...] = field(init=False, repr=False, compare=False)
+    _publications: tuple[int, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         _require(type(self.coverage) is tuple
@@ -187,16 +187,23 @@ class EventCalendar:
                 record["flatten_at"], record["blackout_end"],
                 _digest(["scheduled-event-v1", record])))
         object.__setattr__(self, "_records", tuple(rows))
-        clocks = {t for c in self.coverage for t in (c.start_ms, c.end_ms, c.available_ms)}
-        clocks.update(t for r in rows for t in (r.available_ms, r.flatten_at, r.blackout_end))
-        object.__setattr__(self, "_transitions", tuple(sorted(clocks)))
+        clocks = {c.available_ms for c in self.coverage}
+        clocks.update(r.available_ms for r in rows)
+        object.__setattr__(self, "_publications", tuple(sorted(clocks)))
         object.__setattr__(self, "key", _digest([
             "multi-event-calendar-v1", [asdict(c) for c in self.coverage], records]))
 
-    def state_at(self, now):
-        """Select only published coverage and the latest visible revision per ID."""
+    def _asof(self, now):
         _uint("calendar decision time", now)
         coverage = tuple(c for c in self.coverage if c.available_ms <= now)
+        visible = {}
+        for row in self._records:
+            if row.available_ms <= now:
+                visible[row.event_id] = row
+        return coverage, tuple(visible.values())
+
+    @staticmethod
+    def _state(now, coverage, visible):
         until = None
         for c in coverage:
             if until is None and c.start_ms <= now < c.end_ms:
@@ -205,28 +212,32 @@ class EventCalendar:
                 if c.start_ms != until:
                     break
                 until = c.end_ms
-        visible = {}
-        for row in self._records:
-            if row.available_ms <= now:
-                visible[row.event_id] = row
-        active = tuple(key for key, row in visible.items()
+        active = tuple(row.event_id for row in visible
                        if row.flatten_at <= now < row.blackout_end)
-        next_flatten = min((row.flatten_at for row in visible.values()
+        next_flatten = min((row.flatten_at for row in visible
                             if row.flatten_at > now), default=None)
         tip = _digest(["calendar-visible-v1", [asdict(c) for c in coverage],
-                       [row.digest for row in visible.values()]])
+                       [row.digest for row in visible]])
         return CalendarState(until, active, next_flatten, tip)
 
-    def next_change(self, after):
-        """Next effective as-of transition; invisible future boundaries are inert.
+    def state_at(self, now):
+        """Select only published coverage and the latest visible revision per ID."""
+        return self._state(now, *self._asof(now))
 
-        The controller may schedule the delivery clock but must not use its
-        future state until that clock is reached. Exact ties apply all visible
-        publications before evaluating eligibility.
+    def next_change(self, after):
+        """Schedule visible boundaries or the next publication delivery.
+
+        Never evaluate a future revision's content to select a timer. Published
+        coverage and releases determine the clocks until the next delivery.
         """
-        prior = self.state_at(after)
-        index = bisect_right(self._transitions, after)
-        for at in self._transitions[index:]:
-            if self.state_at(at) != prior:
-                return at
-        return None
+        coverage, visible = self._asof(after)
+        state = self._state(after, coverage, visible)
+        index = bisect_right(self._publications, after)
+        publication = (self._publications[index] if index < len(self._publications) else None)
+        next_start = (min((c.start_ms for c in coverage if c.start_ms > after), default=None)
+                      if not state.known else None)
+        active_end = min((r.blackout_end for r in visible
+                          if r.flatten_at <= after < r.blackout_end), default=None)
+        return min((t for t in (publication, state.known_until, next_start,
+                                state.next_flatten_at, active_end) if t is not None),
+                   default=None)

@@ -7,8 +7,8 @@ from grog.domain.ids import canonical_json
 from grog.v2.cycle_rotation import _remember_trigger, rotate_cycle
 from grog.v2.decision_stream import open_decisions
 from grog.v2.domain import _digest
-from grog.v2.event_calendar import EventCalendar
 from grog.v2.evaluation import Friction
+from grog.v2.event_calendar import EventCalendar
 from grog.v2.execution_profile import ExecutionProfile, bind_profile
 from grog.v2.fixture_statement import FixtureStatement
 from grog.v2.lifecycle import Lifecycle
@@ -25,19 +25,24 @@ _SOFT_ROTATION = frozenset({
 })
 
 
+def s1_model(*, repeat, event_bound):
+    mode = "repeat" if repeat else "first"
+    return f"checked-s1-{mode}-event-v1" if event_bound else f"checked-s1-{mode}-v1"
+
+
 def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False,
                   event_bound=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
     _require(type(repeat) is bool and (not repeat or s1 is True), "repeat mode")
-    _require(type(event_bound) is bool and (not event_bound or (checked and not s1)),
-             "event calendar requires checked H1")
+    _require(type(event_bound) is bool and (not event_bound or checked),
+             "event calendar requires checked execution")
     model = "checked-h1-v4" if checked else "first-h1-v1"
     if event_bound:
         model = "checked-h1-event-v1"
     if s1:
         _require(checked, "S1 requires checked execution")
-        model = "checked-s1-repeat-v1" if repeat else "checked-s1-first-v1"
+        model = s1_model(repeat=repeat, event_bound=event_bound)
     return _digest([model, asdict(friction), short_allowed])
 
 
@@ -45,6 +50,8 @@ def _s1_order(policy, step, friction, short_allowed, snapshot):
     current = step.comparator
     _require(step.before_cutoff and len(current.ready) == 1
              and current.ready[0] in current.unblocked, "ambiguous or blocked READY")
+    if step.calendar_state is not None:
+        _require(current.ready[0].cutoff_ms <= step.entry_cutoff, "S1 calendar horizon")
     bracket = freeze_order(current.ready[0], friction, short_allowed=short_allowed)
     stressed = replace(snapshot, liquidity=friction.depth(snapshot.liquidity))
     proposal = bracket.request(policy, policy.book.contract.min_steps)

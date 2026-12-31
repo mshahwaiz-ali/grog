@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — checked H1 calendar clock (candidate)
+## Current continuation — frozen S1 calendar and interruption evidence (candidate)
+
+1 January 2027. Parent `c1d00513b60882c844d5f0a9bffc408aee0ef856`. A2's local focused run passed **174 tests in 9.61s**. Ruff found one import-order issue plus a command-path typo; import order is corrected here, local lint verification pending. **8/15 accepted, B3a partial, G01 draft, V0 open.**
+
+- Both first-only and repeated S1 bind the versioned synthetic calendar, with distinct simulator pins. Preserve original READY strategy parameters, stop and target; freeze the known entry horizon in the existing READY cutoff. A blocked READY is never revived. Publication, cancellation and flattening use the checked lifecycle clock. Terminal claims, inventory and study reporting distinguish event-bound runs from legacy runs.
+- Calendar timer selection no longer evaluates a future as-of state: use already-published coverage/event boundaries or the next publication delivery. No full-roster cost claim.
+- Candidate tests cover S1 known-cutoff closeout and blocked READY, H1 interruption before ACK/after partial cancellation/after cancel acknowledgement, and model-downgrade rejection. Local execution and lint are pending. The existing two-cycle S1 fixture now also runs with an event publication during partial exposure and checks rotation, inventory and prepared recovery. Broader calendar stress/recovery and remaining multi-session coverage remain to verify. No external execution or acceptance change.
+
+## Prior continuation — checked H1 calendar clock (candidate)
 
 1 January 2027. Parent `7bc949d208abf06b9b678139cfbba90cef441fc3`. A1's local focused run passed 127 tests in 5.02s; Ruff reported two import-only I001 failures (fixed in this candidate; verification pending). **8/15 accepted, B3a partial, G01 draft, V0 open.**
 

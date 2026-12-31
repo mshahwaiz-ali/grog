@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 from execution_evidence import assert_no_new_dispatch, read_execution
@@ -21,7 +22,8 @@ from test_s1_repeat import (
 from test_trial_run import args_for
 
 from grog.v2 import trial_run
-from grog.v2.lifecycle import Lifecycle
+from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
+from grog.v2.lifecycle import Action, Lifecycle, Report
 from grog.v2.research import Outcome, Window
 from grog.v2.risk import Gate
 from grog.v2.strategy import SessionWindow
@@ -255,3 +257,87 @@ def test_rotated_s1_crash_matches_uninterrupted_fill(tmp_path, monkeypatch):
     gate = args["gate"]
     assert trial_run.read_history(gate, expected_tip=history.tip) == history
     assert_no_new_dispatch(evidence, read_execution(gate.path))
+
+
+def _event_calendar(start, end, cutoff, *, available=0):
+    release = datetime(1970, 1, 1) + timedelta(milliseconds=cutoff + 200)
+    row = ScheduledRelease("fixture", 1, available, release, 100, 100, 100, timezone="UTC")
+    return EventCalendar((CalendarCoverage(start, end, 0),), (row,))
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_s1_registered_calendar_closeout_preserves_frozen_levels(tmp_path, first_signal, repeat):
+    raw, ready = first_signal
+    q = ready.observation
+    at = q.stamp.received_time_ms
+    bracket = freeze_order(ready, FRICTION, short_allowed=True)
+    # Known event is closer than M5 expiry. Close on a later executable quote,
+    # not on the cutoff timer, without changing the signal's prices.
+    cutoff = at + 4
+    end = (q.stamp.event_time_ms // H + 1) * H
+    assert cutoff + 7 < end and cutoff < bracket.expiry
+    cal = _event_calendar(T10, end, cutoff)
+    tail = [_sized(at + i, f"event-{i}", q.bid_ticks, q.ask_ticks, 2)
+            for i in (2, 3, 4, 5, 6, 7)]
+    args = _bundle(tmp_path, _renumber(raw + tail), opening=q, repeat=repeat,
+                   event_calendar=cal)
+    del args["policy"]
+    prepared = trial_run.prepare_s1_trial(**args, repeat=repeat)
+    receipt = trial_run.commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    assert receipt.outcome is Outcome.COMPLETE and body["position"] == 0
+    assert body["event_calendar"] == cal.key
+    assert body["simulator"] == (
+        "checked-s1-repeat-event-v1" if repeat else "checked-s1-first-event-v1")
+    with args["gate"]._transaction() as db:
+        request, = db.execute("SELECT request FROM intents").fetchone()
+        reports = tuple(Report.decode(text) for text, in db.execute(
+            "SELECT body FROM reports ORDER BY seq"))
+    order = json.loads(request)
+    assert order["expiry"] == cutoff
+    assert order["stop"] == bracket.stop and order["adverse_entry"] == bracket.entry
+    assert [(r.action, r.at) for r in reports] == [
+        (Action.ACK, at + 1), (Action.ENTRY, at + 2),
+        (Action.REDUCE, cutoff), (Action.EXIT, at + 6)]
+    assert trial_run.read_receipt(args["registry"], args["attempt"], expected_tip=receipt.tip,
+                                  artifacts=args["artifacts"]) == receipt
+
+
+def test_s1_calendar_vetoes_ready_without_dispatch(tmp_path, first_signal):
+    raw, ready = first_signal
+    q = ready.observation
+    at = q.stamp.received_time_ms
+    end = (q.stamp.event_time_ms // H + 1) * H
+    cal = _event_calendar(T10, end, at)
+    args = _bundle(tmp_path, raw, opening=q, event_calendar=cal)
+    del args["policy"]
+    prepared = trial_run.prepare_s1_trial(**args)
+    receipt = trial_run.commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
+    assert receipt.outcome is Outcome.COMPLETE and receipt.reason == "no signal"
+    assert args["gate"].status().attempts == 0
+
+
+@pytest.mark.parametrize("stage", ["pre-ack", "partial", "cancel-ack"])
+def test_h1_calendar_interruption_retains_protection_and_never_resends(tmp_path, monkeypatch,
+                                                                   stage):
+    at = 100 * H
+    end = 101 * H
+    cutoff = at + (2 if stage == "pre-ack" else 6)
+    cal = _event_calendar(0, end, cutoff, available=cutoff)
+    ticks = tuple((i, 112, 2, 2) for i in range(5, 13))
+    args = args_for(tmp_path, event_calendar=cal, event_ticks=ticks,
+                    early=stage == "pre-ack", partial=stage != "pre-ack")
+    with monkeypatch.context() as patch:
+        if stage == "cancel-ack":
+            interrupt(patch, Lifecycle, "apply", lambda v: v.phase == "CANCELLED")
+        else:
+            interrupt(patch, Lifecycle, "calendar_closeout", lambda _: True)
+        with pytest.raises(PowerLoss):
+            trial_run.prepare_trial(**args)
+    state = recover_once(args)
+    if stage == "pre-ack":
+        assert state.phase == "SUBMITTED" and state.position == 0 and state.protected == 0
+    else:
+        assert state.position == state.protected == 1 and state.reduce_at == cutoff
+        assert state.stop is not None
+        assert state.phase == ("CANCELLED" if stage == "cancel-ack" else "CANCEL_PENDING")

@@ -150,3 +150,18 @@ def test_transition_clock_ignores_hidden_and_superseded_boundaries():
     assert calendar.next_change(1800) == 2100
     assert calendar.next_change(2100) == 3000
     assert calendar.next_change(3000) is None
+
+
+def test_timer_is_bounded_by_publication_not_future_revision_content():
+    cover = (CalendarCoverage(0, 3000, 0),)
+    old = _release("a", 1000)
+    moved = _release("a", 2500, available=900, revision=2)
+    early = _release("a", 500, available=900, revision=2)
+    a = EventCalendar(cover, (old, moved))
+    b = EventCalendar(cover, (old, early))
+    assert a.next_change(0) == b.next_change(0) == 800
+    assert a.next_change(800) == b.next_change(800) == 900
+    assert a.state_at(899) == b.state_at(899)
+    assert a.state_at(900) != b.state_at(900)
+    assert a.next_change(900) == 2300
+    assert b.next_change(900) == 3000

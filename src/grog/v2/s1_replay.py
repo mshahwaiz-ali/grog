@@ -29,6 +29,7 @@ from grog.strategies.s1_pullback import S1_V0_2
 from grog.v2.boundary import Manifest
 from grog.v2.domain import QuoteEvent, _digest, _uint
 from grog.v2.evaluation import Friction
+from grog.v2.event_calendar import EventCalendar
 from grog.v2.research import Registry, Window
 from grog.v2.research_input import Epoch, open_epoch_replay
 from grog.v2.strategy import HOUR, SessionWindow
@@ -169,11 +170,15 @@ class _FrozenS1:
     """Single-pass comparator state. Only the verified context below supplies input."""
 
     def __init__(self, source: Manifest, scope: str, window: Window,
-                 sessions: tuple[SessionWindow, ...], first_postclose_delay_ms: int):
+                 sessions: tuple[SessionWindow, ...], first_postclose_delay_ms: int,
+                 event_calendar: EventCalendar | None = None):
         if source.contract.grid.identity.symbol != CANONICAL_SYMBOL:
             raise ValueError("S1 requires explicit synthetic XAUUSD identity")
         self.source, self.scope, self.window, self.sessions = source, scope, window, sessions
         self.strategy = strategy_pin(first_postclose_delay_ms)
+        if event_calendar is not None and type(event_calendar) is not EventCalendar:
+            raise ValueError("versioned event calendar required")
+        self._calendar = event_calendar
         policy = SignalPolicy(
             health=DataHealthPolicy(max_quote_age_ms=source.max_age_ms,
                                     max_first_postclose_delay_ms=first_postclose_delay_ms,
@@ -204,10 +209,17 @@ class _FrozenS1:
             with localcontext(_LEGACY_CONTEXT):
                 trace = self._pipe.on_quote(_legacy_quote(quote))
                 tip = _digest(["g01-s1-observation-v1", self._tip, quote.canonical_record()])
+            cutoff = min(self.window.end, session.flatten_at)
+            if self._calendar is not None:
+                horizon = self._calendar.state_at(stamp.available_at_ms).entry_deadline
+                # Freeze the entry horizon at READY; later publication may cancel
+                # risk but must not resurrect this particular signal.
+                cutoff = (stamp.available_at_ms if horizon is None
+                          else min(cutoff, horizon))
             ready = tuple(
                 S1Ready(self.strategy, self.scope, tip, quote,
                         self._pipe.signals.signals[event.signal_id],
-                        min(self.window.end, session.flatten_at))
+                        cutoff)
                 for event in trace.signal_events if event.kind is SignalEventKind.READY_ISSUED
             )
             for item in ready:
@@ -233,6 +245,7 @@ def open_s1_replay(
     registry: Registry, attempt: str, *, expected_tip: str, root: Path,
     max_bytes: int, source: Manifest, sessions: tuple[SessionWindow, ...],
     first_postclose_delay_ms: int, on_duplicate=None, segments=None,
+    event_calendar: EventCalendar | None = None,
 ) -> Iterator[tuple[Epoch, Iterator[S1Step]]]:
     """Read a registered synthetic S1 attempt through the verified B1 replay boundary.
 
@@ -247,9 +260,10 @@ def open_s1_replay(
     with open_epoch_replay(
         registry, attempt, expected_tip=expected_tip, root=root, max_bytes=max_bytes,
         source=source, sessions=sessions, on_duplicate=on_duplicate, segments=segments,
+        event_calendar=event_calendar,
     ) as (epoch, quotes):
         adapter = _FrozenS1(source, epoch.scope, epoch.window, epoch.sessions,
-                            first_postclose_delay_ms)
+                            first_postclose_delay_ms, epoch.event_calendar)
         steps = (adapter.step(quote) for quote in quotes)
         try:
             yield epoch, steps

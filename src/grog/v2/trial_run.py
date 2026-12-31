@@ -33,7 +33,7 @@ from grog.v2.research import (
 )
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, through_floor
 from grog.v2.strategy import Action, decide
-from grog.v2.trial_entry import check_epoch_window, open_first, simulator_pin
+from grog.v2.trial_entry import check_epoch_window, open_first, s1_model, simulator_pin
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,17 +186,18 @@ def _validate_terminal(body, manifest, plan):
         friction = Friction(**(values | {"case": Stress(values["case"])}))
         s1 = body["schema"] == "checked-s1-result-v1"
         model = body.get("simulator")
-        _require((s1 and model in ("checked-s1-first-v1", "checked-s1-repeat-v1"))
-                 or (not s1 and model is None), "terminal model")
         event_bound = "event_calendar" in body
+        allowed = tuple(s1_model(repeat=repeat, event_bound=event_bound)
+                        for repeat in (False, True))
+        _require((s1 and model in allowed) or (not s1 and model is None), "terminal model")
         if event_bound:
             _hex64(body["event_calendar"], "event calendar evidence")
-            _require(not s1 and body.get("calendar") == plan.calendar == pins["calendar"],
+            _require(body.get("calendar") == plan.calendar == pins["calendar"],
                      "event calendar provenance")
         else:
             _require("calendar" not in body, "incomplete calendar evidence")
         pin = simulator_pin(friction, body["short_allowed"], checked=True, s1=s1,
-                            repeat=model == "checked-s1-repeat-v1", event_bound=event_bound)
+                            repeat=model == allowed[1], event_bound=event_bound)
         _require(pin == pins["simulator"] and friction.case == body["stress"],
                  "terminal simulator")
     if "contract_expiry_ms" in body:
@@ -664,23 +665,24 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
                 policy=gate.policy.key, opening_carry=_carry_digest(gate),
                 qualified=False, trips=[], mark_schema="mark-v2")
     event_calendar = options.get("event_calendar")
+    s1 = schema == "checked-s1-result-v1"
+    repeat = s1 and options["repeat"]
     if event_calendar is not None:
         from grog.v2.event_calendar import EventCalendar
         from grog.v2.research_input import calendar_pin
 
-        _require(type(event_calendar) is EventCalendar and schema == "checked-h1-result-v1",
-                 "event calendar requires checked H1")
+        _require(type(event_calendar) is EventCalendar, "versioned event calendar required")
         pin = calendar_pin(options["source"], options["sessions"], event_calendar=event_calendar,
                            segments=options.get("segments"))
         _require(pin == registry.plan.calendar == dict(manifest.pins)["calendar"],
                  "event calendar differs from registered scope")
         _require(dict(manifest.pins)["simulator"] == simulator_pin(
-            options["friction"], options["short_allowed"], checked=True, event_bound=True),
-            "event calendar simulator pin")
+            options["friction"], options["short_allowed"], checked=True, s1=s1,
+            repeat=repeat, event_bound=True), "event calendar simulator pin")
         body.update(calendar=pin, event_calendar=event_calendar.key)
-    elif schema == "checked-h1-result-v1":
+    else:
         event_model = simulator_pin(options["friction"], options["short_allowed"],
-                                    checked=True, event_bound=True)
+                                    checked=True, s1=s1, repeat=repeat, event_bound=True)
         _require(dict(manifest.pins)["simulator"] != event_model, "missing event calendar")
     if "capacity" in options:
         from grog.v2.path_exercise import window_capacity
@@ -695,9 +697,8 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
         _require(type(expiry) is int and expiry == part.window.end == contract.valid_until
                  == contract.grid.expiry_ms, "contract deadline")
         body["contract_expiry_ms"] = expiry
-    if schema == "checked-s1-result-v1":
-        body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
-                             else "checked-s1-first-v1")
+    if s1:
+        body["simulator"] = s1_model(repeat=repeat, event_bound=event_calendar is not None)
     return body
 
 
@@ -1109,7 +1110,8 @@ def run_registered_forward(chain, factories):
         _require(identity == window["contract"], "forward contract")
         _require(pins["policy"] == gate.policy.key, "forward policy")
         _require(pins["simulator"] == simulator_pin(
-            args["friction"], args["short_allowed"], checked=True), "forward simulator")
+            args["friction"], args["short_allowed"], checked=True,
+            event_bound=args.get("event_calendar") is not None), "forward simulator")
         snapshot = args["snapshot"]
         _require(type(snapshot) is Snapshot and snapshot.scope == book.scope
                  and type(snapshot.observed) is int and type(snapshot.quote_observed) is int
