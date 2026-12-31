@@ -2,7 +2,15 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — explicit synthetic expiry
+## Current continuation — filled S1 rolls and H1 study matrix
+
+Baseline 9138036. **8/15 accepted (53.3%). B3a partial. G01 draft.**
+Three distinct synthetic S1 contracts filled and closed. H1 development
+matrix covered 72 cells with 60 complete and 12 failed. See [31](31-b3a.md).
+Next verify per-cell financial reporting and multiple folds. Keep holdout
+sealed and preserve five stashes.
+
+## Prior continuation — explicit synthetic expiry
 
 Baseline f9a4e71. **8/15 accepted (53.3%). B3a partial. G01 draft.**
 Checked H1 replay now covers explicit contract expiry for open, partial,

@@ -51,7 +51,8 @@ def _result(registry, attempt, artifacts, predecessors):
         raise ValueError("completed result policy mismatch")
     fields = ("verdict", "criterion", "decisions", "execution", "economics", "marks",
               "halted", "position", "pending", "unknown", "unresolved", "breached_mark_counts",
-              "simulator", "cycles")
+              "simulator", "cycles", "stress", "error_digest", "expiry_state",
+              "contract_expiry_ms")
     return {"state": attempt.outcome, "verified": True,
             **{k: body[k] for k in fields if k in body}}
 

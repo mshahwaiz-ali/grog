@@ -700,3 +700,82 @@ def test_s1_contract_controller_stops_at_incomplete_stream(tmp_path):
 
     receipt, = run_contracts([first, first], s1=True)
     assert receipt.outcome is Outcome.FAILED and options["gate"].status().halted
+
+
+def test_filled_s1_contract_transitions(tmp_path):
+    from fractions import Fraction
+
+    from grog.v2.trial_run import authenticate_opening, run_contracts
+
+    # Reuse the same synthetic price scenario at whole-week offsets. Each
+    # contract must regenerate READY from its own observations.
+    template, signal = _filled_cycles(_quotes(15586), partial=False)
+    index = signal.stamp.arrival_sequence - 1
+    template = template[:index + 4]
+    epochs = []
+
+    def build(previous):
+        n = len(epochs)
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        offset = n * 21 * 24 * H
+        start = T10 + offset
+        end = (template[-1].stamp.event_time_ms // H + 1) * H + offset
+        grid = replace(GRID, expiry_ms=end,
+                       identity=replace(GRID.identity, contract_id=f"S1-{n}"))
+        events = [replace(tick(i, q.stamp.event_time_ms + offset, grid=grid,
+                               received=q.stamp.received_time_ms + offset,
+                               key=q.stamp.source_event_key, bid=q.bid_ticks, ask=q.ask_ticks),
+                          bid_size_steps=2, ask_size_steps=2)
+                  for i, q in enumerate(template, 1)]
+        sessions = (SessionWindow(start, end, end - 1),)
+        contract = replace(source_for(sessions, grid=grid).contract, valid_from=start,
+                           known_at=start, settlement="variation-v1", fees="aggregate-half-up-v1",
+                           tax="zero-v1", margin="fixed-v1")
+        cash = Decimal(100000)
+        if previous:
+            prior = json.loads((previous["artifacts"] / previous["receipt"].artifact).read_bytes())
+            cents = Fraction(prior["cash"]) * 100
+            assert cents.denominator == 1
+            cash = Decimal(cents.numerator).scaleb(-2)
+        book = Book(contract, f"s1-{n}", cash, Decimal(".01"), Decimal(25), AGE)
+        carried = None
+        if previous:
+            carried = authenticate_opening(
+                previous["registry"], previous["attempt"], expected_tip=previous["receipt"].tip,
+                artifacts=previous["artifacts"], prior_gate=previous["gate"], book=book, now=start)
+            assert carried.rewarm
+        policy = Policy(book, AGE, 10, 400, 0, 500)
+        pin = simulator_pin(FRICTION, True, checked=True, s1=True, repeat=True)
+        registry, attempt, args = registered(
+            folder, events, sessions=sessions, window=Window(start, end), execution=(policy, pin))
+        ledger = folder / "opening.grogledger"
+        create_empty(ledger, book)
+        gate = Gate.create(folder / "fixture.grogrisk", policy, carried=carried)
+        q = events[index]
+        units = exact_units(cash, book.quantum)
+        snapshot = replace(S, scope=book.scope, observed=q.stamp.received_time_ms,
+                           quote_observed=q.stamp.event_time_ms, bid=q.bid_ticks, ask=q.ask_ticks,
+                           liquidity=2, equity=units, available_margin=units,
+                           peak=carried.peak if carried else units,
+                           daily_base=carried.daily_base if carried else units,
+                           weekly_base=carried.weekly_base if carried else units)
+        artifacts = folder / "artifacts"
+        artifacts.mkdir()
+        epochs.append((gate, artifacts))
+        return dict(registry=registry, attempt=attempt, artifacts=artifacts, gate=gate,
+                    ledger=ledger, snapshot=snapshot, friction=FRICTION, short_allowed=True,
+                    contract_expiry_ms=end, **args)
+
+    receipts = run_contracts([build] * 3, s1=True)
+    assert all(r.outcome is Outcome.COMPLETE for r in receipts), receipts
+    assert len(receipts) == 3
+    cash, peak = Fraction(100000), Fraction(100000)
+    for (gate, folder), receipt in zip(epochs, receipts, strict=True):
+        body = json.loads((folder / receipt.artifact).read_bytes())
+        assert body["simulator"] == "checked-s1-repeat-v1"
+        assert body["execution"]["full"] == body["execution"]["closed"] == 1
+        assert body["expiry_state"]["position"] == 0 and not gate.status().halted
+        assert Fraction(body["economics"]["opening"]) == cash
+        assert Fraction(body["marks"]["peak"]) >= peak
+        cash, peak = Fraction(body["cash"]), Fraction(body["marks"]["peak"])

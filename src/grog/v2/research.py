@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -267,14 +268,20 @@ def _decode_manifest(value):
     return result
 
 
+@lru_cache(maxsize=512)
+def _checked_manifest(plan, body):
+    """Reuse immutable decoding only. Recheck history, ordering and tips on every read."""
+    manifest = _decode_manifest(json.loads(body))
+    manifest.check(plan)
+    return manifest, manifest.key
+
+
 def _apply(plan, attempts, labels, event):
     if type(event) is not list or len(event) != 2:
         raise ValueError("invalid event body")
     kind, payload = event
     if kind == "BEGIN":
-        manifest = _decode_manifest(payload)
-        manifest.check(plan)
-        key = manifest.key
+        manifest, key = _checked_manifest(plan, canonical_json(payload))
         if (key in attempts or manifest.attempt in labels or len(attempts) >= MAX_ATTEMPTS
                 or (manifest.parent is not None and manifest.parent not in attempts)):
             raise ValueError("duplicate, orphan or excessive research attempt")
