@@ -388,8 +388,8 @@ def _sized(at, key, bid, ask, size):
     return replace(tick(1, at, key=key, bid=bid, ask=ask), bid_size_steps=size, ask_size_steps=size)
 
 
-def _filled_cycles(events):
-    """Insert a partial round trip and a later full round trip without changing prices."""
+def _filled_cycles(events, *, partial=True):
+    """Insert round trips after each fresh READY without changing earlier prices."""
     end = (events[-1].stamp.event_time_ms // H + 1) * H
     sessions = (SessionWindow(T10, end, end - 1),)
     adapter = _FrozenS1(source_for(sessions), "a" * 64, Window(T10, end), sessions, DELAY)
@@ -405,7 +405,7 @@ def _filled_cycles(events):
         bracket = freeze_order(ready, FRICTION, short_allowed=True)
         at = ready.observation.stamp.received_time_ms
         bid, ask = ready.observation.bid_ticks, ready.observation.ask_ticks
-        size = 1 if number == 1 else 2
+        size = 1 if partial and number == 1 else 2
         high, higher = bracket.target + 100, bracket.target + 101
         # Latency is 1ms, so the first later quote cannot fill. The target quote
         # cancels the displayed remainder, and the following quote closes it.
@@ -428,12 +428,8 @@ def _run(tmp_path, events, opening, accounts=(), *, repeat=True, lose_reply=Fals
     return policy, options, prepared
 
 
-def test_registered_s1_records_partial_and_full_cycles(tmp_path):
-    events, opening = _filled_cycles(_quotes(15586))
-    probe_dir = tmp_path / "probe"
-    probe_dir.mkdir()
-    probe = _bundle(probe_dir, events, opening=opening)
-    policy = probe.pop("policy")
+def _rotation_accounts(probe, policy):
+    """Replay once to learn the flat cash required before each later cycle."""
     accounts = []
     with open_first(probe["registry"], probe["attempt"], expected_tip=probe["expected_tip"],
                     root=probe["root"], max_bytes=probe["max_bytes"], source=probe["source"],
@@ -462,6 +458,16 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path):
             else:
                 steps.match()
         assert steps.exhausted
+    return accounts
+
+
+def test_registered_s1_records_partial_and_full_cycles(tmp_path):
+    events, opening = _filled_cycles(_quotes(15586))
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    probe = _bundle(probe_dir, events, opening=opening)
+    policy = probe.pop("policy")
+    accounts = _rotation_accounts(probe, policy)
     assert len(accounts) == 1
     accepted_dir = tmp_path / "accepted"
     accepted_dir.mkdir()
@@ -494,6 +500,87 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path):
                             artifacts=options["artifacts"]).complete == 1
     saved = json.loads(path.read_text().splitlines()[1])["attempts"][0]["result"]
     assert saved["cycles"] == body["cycles"] and saved["economics"]["closing"] == body["cash"]
+
+
+def test_registered_s1_archives_three_filled_cycles(tmp_path):
+    from grog.v2.accounting import Fact, Kind
+    from grog.v2.lifecycle import Action, Report
+
+    events, opening = _filled_cycles(_quotes(15691), partial=False)
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    probe = _bundle(probe_dir, events, opening=opening)
+    policy = probe.pop("policy")
+    accounts = _rotation_accounts(probe, policy)
+    assert len(accounts) == 2
+    accepted_dir = tmp_path / "accepted"
+    accepted_dir.mkdir()
+    _, options, prepared = _run(accepted_dir, events, opening, accounts)
+    receipt = commit_trial(options["registry"], prepared, artifacts=options["artifacts"])
+    body = json.loads((options["artifacts"] / receipt.artifact).read_bytes())
+    history = read_history(options["gate"], expected_tip=body["archive"])
+    reconciled = reconcile_archive(options["gate"], expected_tip=body["archive"])
+    assert receipt.outcome is Outcome.COMPLETE
+    assert len(history.cycles) == len(body["cycles"]) == 3
+    assert all(row.closed.proof.filled == row.closed.request.quantity for row in history.cycles)
+    assert [row.closed.proof.filled for row in history.cycles] == [
+        item["filled"] for item in body["cycles"]]
+    # This prefix reaches TP2 before the next READY and issues no blocked READY.
+    assert body["decisions"]["signal"] == 3
+    assert body["decisions"].get("occupied", 0) == 0
+    assert body["decisions"].get("ambiguous-or-blocked", 0) == 0
+    assert body["cash"] == body["marks"]["last"] == str(reconciled.cash)
+    gate = options["gate"]
+    with gate._transaction() as db:
+        token = db.execute("SELECT token FROM outbox").fetchone()[0]
+        now = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+        seq = db.execute("SELECT COALESCE(MAX(seq),0) FROM reports").fetchone()[0] + 1
+    late = Fact(policy.book.scope, "late-fill", now + 1, Kind.FILL, 1, 1, Decimal(0))
+    with pytest.raises(ValueError):
+        Lifecycle(gate, token).apply(Report(token, seq, now + 1, Action.ENTRY, late))
+    assert Lifecycle(gate, token).view().unknown
+    with pytest.raises(ValueError, match="incomplete history"):
+        reconcile_archive(gate, expected_tip=body["archive"])
+    path = tmp_path / "cells.jsonl"
+    exported = export_inventory(options["registry"], receipt.tip, path,
+                                artifacts=options["artifacts"])
+    assert exported.complete == 1
+    saved = json.loads(path.read_text().splitlines()[1])["attempts"][0]["result"]
+    assert saved["cycles"] == body["cycles"] and saved["economics"]["closing"] == body["cash"]
+
+
+def test_fresh_heartbeats_reach_original_m5_expiry(tmp_path):
+    raw = _quotes(15301)
+    end = (raw[-1].stamp.event_time_ms // H + 1) * H
+    sessions = (SessionWindow(T10, end, end - 1),)
+    adapter = _FrozenS1(source_for(sessions), "a" * 64, Window(T10, end), sessions, DELAY)
+    ready = None
+    for quote in raw:
+        step = adapter.step(quote)
+        if step.ready:
+            ready = step.ready[0]
+            break
+    start = ready.observation.stamp.received_time_ms
+    bid, ask = ready.observation.bid_ticks, ready.observation.ask_ticks
+    heartbeats = []
+    at = start + 60000
+    while at < ready.signal.expiry_ms:
+        heartbeats.append(_sized(at, f"fresh-{at}", bid, ask, 0))
+        at += 60000
+    heartbeats.append(_sized(ready.signal.expiry_ms, "m5-expiry", bid, ask, 0))
+    events = _renumber(raw + heartbeats)
+    folder = tmp_path / "expired"
+    folder.mkdir()
+    _, options, prepared = _run(folder, events, ready.observation, repeat=False)
+    receipt = commit_trial(options["registry"], prepared, artifacts=options["artifacts"])
+    body = json.loads((options["artifacts"] / receipt.artifact).read_bytes())
+    history = read_history(options["gate"], expected_tip=body["archive"])
+    reconciled = reconcile_archive(options["gate"], expected_tip=body["archive"])
+    assert history.cycles[0].closed.proof.phase == body["cycles"][0]["phase"] == "EXPIRED"
+    assert history.cycles[0].closed.proof.filled == 0
+    assert body["execution"]["expired"] == body["execution"]["unfilled"] == 1
+    assert body["execution"]["cancelled"] == 0
+    assert body["cash"] == str(reconciled.cash) and not reconciled.trips
 
 
 def test_registered_s1_keeps_expiry_late_report_and_timeout(tmp_path):

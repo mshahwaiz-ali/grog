@@ -2,7 +2,21 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — registered S1 lifecycle evidence
+## Current continuation — three filled S1 cycles
+
+Parent d627d4e0423ac9d78e16cd538c88662301b50165. **8/15 accepted (53.3%).
+B3a partial. G01 draft.** Read the three-cycle entry at the end of
+[31](31-b3a.md). Triggers 15301, 15586 and 15691 now archive three full
+round trips. Cash, marks and inventory match reconcile_archive. This prefix
+reaches TP2 before the next READY and emits no blocked READY, so both
+counts are zero. Sixty-second heartbeats reach the original M5 expiry.
+A late entry after the archive becomes unknown and cannot reconcile.
+A 120-second silence still cancels before expiry. No stressed-floor fault,
+multi-segment run, walk-forward orchestration, performance measurement,
+combined regression or B3a acceptance. Continue item 2 below. Preserve five
+stashes.
+
+## Prior continuation — registered S1 lifecycle evidence
 
 Parent 8e9612d4aa2969c51731faa8e270c138b6569bf1. **8/15 accepted (53.3%).
 B3a partial. G01 draft.** Read the lifecycle entry at the end of
