@@ -165,3 +165,74 @@ def test_timer_is_bounded_by_publication_not_future_revision_content():
     assert a.state_at(900) != b.state_at(900)
     assert a.next_change(900) == 2300
     assert b.next_change(900) == 3000
+
+
+def test_cursor_matches_stateless_calendar_at_boundaries_and_after_time_jumps():
+    # Include future publications, superseded cutoffs, overlaps, unpublished
+    # coverage, contiguous coverage, gaps and publications tied to old cutoffs.
+    coverage = (
+        CalendarCoverage(0, 1000, 20),
+        CalendarCoverage(1000, 2000, 800),
+        CalendarCoverage(2500, 4000, 1500),
+        CalendarCoverage(4000, 5000, 4000),
+    )
+    revisions = tuple(
+        row for i in range(24)
+        for row in (
+            _release(f"event-{i:02}", 600 + 150 * i, available=50 + i),
+            _release(f"event-{i:02}", 720 + 150 * i, available=400 + 150 * i, revision=2),
+        )
+    )
+    calendar = EventCalendar(coverage, revisions)
+    times = {0, 1, 4999, 5000, 5001, 6000}
+    for c in coverage:
+        for t in (c.start_ms, c.end_ms, c.available_ms):
+            times.update(max(0, t + offset) for offset in (-1, 0, 1))
+    for r in revisions:
+        record = r.record()
+        for name in ("available_ms", "flatten_at", "blackout_end"):
+            times.update(record[name] + offset for offset in (-1, 0, 1))
+    ordered = sorted(times)
+    cursor = calendar.cursor()
+    reference = {now: calendar.state_at(now) for now in ordered}
+    for now in (*ordered, *reversed(ordered), *ordered[::5]):
+        assert cursor.state_at(now) == reference[now]
+    for invalid in (True, -1, 1.5):
+        with pytest.raises(ValueError):
+            cursor.state_at(invalid)
+
+
+def test_cursor_only_recomputes_at_visible_boundaries_or_regression(monkeypatch):
+    calendar = EventCalendar((CalendarCoverage(0, 3000, 0),),
+                             (_release("a", 1000),
+                              _release("a", 2000, available=800, revision=2)))
+    reference = EventCalendar.state_at
+    calls = []
+
+    def counted(self, now):
+        calls.append(now)
+        return reference(self, now)
+
+    monkeypatch.setattr(EventCalendar, "state_at", counted)
+    cursor = calendar.cursor()
+    for now in range(3002):
+        assert cursor.state_at(now) == reference(calendar, now)
+    assert calls == [0, 800, 1800, 2100, 3000]
+    assert cursor.state_at(799) == reference(calendar, 799)
+    assert cursor.state_at(800) == reference(calendar, 800)
+    assert calls[-2:] == [799, 800]
+    # Separate consumers never share or inherit cached state.
+    assert calendar.cursor().state_at(0) == reference(calendar, 0)
+    assert calls[-1] == 0
+
+
+def test_cursor_has_no_future_revision_leak():
+    coverage = (CalendarCoverage(0, 3000, 0),)
+    old = _release("a", 1000)
+    a = EventCalendar(coverage, (old, _release("a", 2000, available=801, revision=2)))
+    b = EventCalendar(coverage, (old, _release("a", 2200, available=801, revision=2)))
+    left, right = a.cursor(), b.cursor()
+    for now in (0, 799, 800):
+        assert left.state_at(now) == right.state_at(now)
+    assert left.state_at(801) != right.state_at(801)
+    assert left.state_at(799) == right.state_at(799)

@@ -37,6 +37,7 @@ class DecisionStep:
 
 def _steps(epoch, observations, comparator):
     features = DecisionFeatures(epoch.scope, epoch.sessions, start_at=epoch.start_at)
+    calendar = epoch.event_calendar.cursor() if epoch.event_calendar is not None else None
     warmed = epoch.rewarm_at is None
     bars = iter(epoch.bars)
     pending = next(bars, None)
@@ -58,8 +59,7 @@ def _steps(epoch, observations, comparator):
                 raise ValueError("unmatched bar finalization")
             frame = features.push(pending)
             pending = next(bars, None)
-        state = (epoch.event_calendar.state_at(stamp.available_at_ms)
-                 if epoch.event_calendar is not None else None)
+        state = calendar.state_at(stamp.available_at_ms) if calendar is not None else None
         yield DecisionStep(quote, frame, item if comparator else None, cutoff, state)
     if pending:
         raise ValueError("incomplete replay")

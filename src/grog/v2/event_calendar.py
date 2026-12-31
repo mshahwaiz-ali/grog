@@ -224,6 +224,10 @@ class EventCalendar:
         """Select only published coverage and the latest visible revision per ID."""
         return self._state(now, *self._asof(now))
 
+    def cursor(self):
+        """Private per-consumer cache; stateless methods remain the reference."""
+        return _CalendarCursor(self)
+
     def next_change(self, after):
         """Schedule visible boundaries or the next publication delivery.
 
@@ -241,3 +245,31 @@ class EventCalendar:
         return min((t for t in (publication, state.known_until, next_start,
                                 state.next_flatten_at, active_end) if t is not None),
                    default=None)
+
+
+class _CalendarCursor:
+    """Retain exactly one constant-state interval, never a future state.
+
+    The right boundary comes from the stateless calendar clock: the next
+    publication or visible event/coverage change. A jump or backwards query
+    outside the cached interval recomputes as of the requested time.
+    """
+
+    __slots__ = ("_calendar", "_start", "_end", "_state")
+
+    def __init__(self, calendar):
+        self._calendar = calendar
+        self._start = None
+        self._end = None
+        self._state = None
+
+    def state_at(self, now):
+        _uint("calendar decision time", now)
+        if (self._start is not None and self._start <= now
+                and (self._end is None or now < self._end)):
+            return self._state
+        state = self._calendar.state_at(now)
+        end = self._calendar.next_change(now)
+        _require(end is None or end > now, "calendar cursor boundary")
+        self._start, self._end, self._state = now, end, state
+        return state

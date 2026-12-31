@@ -178,7 +178,7 @@ class _FrozenS1:
         self.strategy = strategy_pin(first_postclose_delay_ms)
         if event_calendar is not None and type(event_calendar) is not EventCalendar:
             raise ValueError("versioned event calendar required")
-        self._calendar = event_calendar
+        self._calendar = event_calendar.cursor() if event_calendar is not None else None
         policy = SignalPolicy(
             health=DataHealthPolicy(max_quote_age_ms=source.max_age_ms,
                                     max_first_postclose_delay_ms=first_postclose_delay_ms,

@@ -2,7 +2,16 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — observed resource envelopes and study-scale stop (candidate)
+## Current continuation — bounded calendar lookup and dense S1 profile (candidate)
+
+1 January 2027. Parent `20b2cdfb58b3e821d80e04a9b1b1192beb888071`. Owner C1 evidence: **85 controller tests passed in 14.82s** at `89e0835`; **9 profiling tests passed in 39.70s** at the parent after fixing the sampler. Ruff and diff checks passed and five stashes retained. Seven instrumented cells matched their uninstrumented terminal semantics. S1 (15,307 quotes) took 20.398s, with 10.359s inclusive decode time and 30,615 full calendar evaluations taking 1.111s. Measurements and pins in [31](31-b3a.md).
+
+- Keep the immutable calendar and stateless execution timer as the oracle. Each decision stream and frozen S1 comparator retains one constant-state interval bounded by the next published boundary/delivery. Any clock outside that interval, including backwards queries, recomputes. No cached future state, global cache, disk schema or model pin changes.
+- Candidate regression checks exact state equality around publication and coverage boundaries, overlapping and superseded releases, backward queries, independent consumers, and future-revision prefix invariance. Ordinary calendar-bound H1/S1 profiles compare full terminal semantics against the uncached path.
+- Add a mechanical two-cycle S1 profile with 256 synthetic releases each having two revisions, one later closeout publication and one coverage row (514 total). Prepare its verified rotation snapshot outside the measured trial. The unchanged worker timeout, existing per-cell caps and 72-cell temporary controller stop remain. Profile stage counts now distinguish fewer full state evaluations; next-change calls include cache refreshes, not only execution timers. No optimization of decoding or removal of data validation.
+- Runtime/lint and dense-profile results pending. No full-roster extrapolation, chunking, strategy qualification or acceptance change. 8/15 accepted; B3a partial, G01 draft, V0 open.
+
+## Prior continuation — observed resource envelopes and study-scale stop (verified focused paths)
 
 1 January 2027. Parent `a14e2d9633d82057d3762bd2ffa3bee6b68a9b4a`. Owner verified B3: **183 passed in 65.17s**, Ruff and diff checks passed, five stashes retained. Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
 

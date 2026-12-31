@@ -33,6 +33,7 @@ CASES = {
     "calendar": {},
     "multi_cycle": {"repeated": True, "second_flat": True},
     "s1_calendar": {},
+    "s1_repeat_dense": {},
 }
 
 
@@ -53,10 +54,50 @@ def _s1_calendar(folder):
     return args
 
 
-def _cell(folder, case, profile=None):
+def _repeat_fixture(folder):
+    """Mechanical two-cycle workload; no strategy-selected market performance."""
+    from datetime import datetime, timedelta
+
+    from test_s1_repeat import T10, H, _bundle, _filled_cycles, _quotes, _rotation_accounts
+
+    from grog.v2.event_calendar import CalendarCoverage, ScheduledRelease
+
+    events, opening = _filled_cycles(_quotes(15586))
+    at = opening.stamp.received_time_ms
+    end = (events[-1].stamp.event_time_ms // H + 1) * H
+    rows = []
+    for i in range(256):
+        release = T10 + (i + 1) * H // 2
+        assert release + 101 < at
+        wall = datetime(1970, 1, 1) + timedelta(milliseconds=release)
+        name = f"dense-{i:04}"
+        rows.append(ScheduledRelease(name, 1, release - H // 4, wall,
+                                     100, 100, 100, timezone="UTC"))
+        rows.append(ScheduledRelease(name, 2, release - 1000,
+                                     wall + timedelta(milliseconds=1),
+                                     100, 100, 100, timezone="UTC"))
+    wall = datetime(1970, 1, 1) + timedelta(milliseconds=at + 203)
+    rows.append(ScheduledRelease("fixture", 1, at + 3, wall, 100, 100, 100, timezone="UTC"))
+    calendar = EventCalendar((CalendarCoverage(T10, end, 0),), tuple(rows))
     folder.mkdir()
-    if case == "s1_calendar":
-        args = _s1_calendar(folder)
+    probe = _bundle(folder, events, opening=opening, event_calendar=calendar)
+    accounts = tuple(_rotation_accounts(probe, probe.pop("policy")))
+    assert len(accounts) == 1
+    return events, opening, calendar, accounts
+
+
+def _cell(folder, case, profile=None, fixture=None):
+    folder.mkdir()
+    if case in ("s1_calendar", "s1_repeat_dense"):
+        if case == "s1_calendar":
+            args = _s1_calendar(folder)
+        else:
+            from test_s1_repeat import _bundle
+
+            events, opening, calendar, accounts = fixture
+            args = _bundle(folder, events, opening=opening, event_calendar=calendar)
+            del args["policy"]
+            args["accounts"] = accounts
 
         def execute(**options):
             prepared = trial_run.prepare_s1_trial(**options)
@@ -82,9 +123,9 @@ def _cell(folder, case, profile=None):
     if case == "idle":
         assert not body["trips"] and receipt.reason == "no signal"
     else:
-        assert len(body["trips"]) == (2 if case == "multi_cycle" else 1)
+        assert len(body["trips"]) == (2 if case in ("multi_cycle", "s1_repeat_dense") else 1)
         assert body["economics"]["closing"] == body["marks"]["last"]
-        if case != "s1_calendar":
+        if case not in ("s1_calendar", "s1_repeat_dense"):
             assert body["trips"][0]["side"] == (-1 if case == "short" else 1)
         else:
             assert body["simulator"] == "checked-s1-repeat-event-v1"
@@ -123,9 +164,9 @@ def _workload(args, body, receipt, stats):
     )
 
 
-def _collect_profile(folder, case):
+def _collect_profile(folder, case, fixture):
     profile = cProfile.Profile()
-    args, body, elapsed, receipt = _cell(folder, case, profile)
+    args, body, elapsed, receipt = _cell(folder, case, profile, fixture)
     stats = {row.code: row for row in profile.getstats()}
     stages = {
         "read": research.copy_verified,
@@ -156,12 +197,12 @@ def _collect_profile(folder, case):
     return sample, body
 
 
-def _profile(folder, case):
+def _profile(folder, case, fixture):
     # Measure within the spawned worker, including anonymous replay spools.
     # No cross-process /proc access or privileged inspection is required.
     tempfile.tempdir = str(folder)
     with _sample_disk(folder) as disk:
-        sample, body = _collect_profile(folder, case)
+        sample, body = _collect_profile(folder, case, fixture)
     retained = _disk_sample(folder)
     sample.update(disk, retained_allocated=retained,
                   sampled_peak_allocated=max(disk["sampled_peak_allocated"], retained),
@@ -236,9 +277,13 @@ def _sample_disk(folder):
 
 
 @pytest.mark.parametrize("case", CASES)
-def test_profile_matches_uninstrumented_cell(tmp_path, case):
+def test_profile_matches_uninstrumented_cell(tmp_path, case, monkeypatch):
+    # The dense repeat case needs the independently verified rotation snapshot.
+    # Prepare it outside the isolated measured worker and both result folders.
+    fixture = _repeat_fixture(tmp_path / "probe") if case == "s1_repeat_dense" else None
     folder = tmp_path / "profiled"
-    worker = multiprocessing.get_context("spawn").Process(target=_profile, args=(folder, case))
+    worker = multiprocessing.get_context("spawn").Process(
+        target=_profile, args=(folder, case, fixture))
     worker.start()
     try:
         worker.join(timeout=45)
@@ -252,7 +297,13 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
     sample["case"] = case
     assert sample["disk_samples"] >= 2 and retained > 0
     assert sample["retained_allocated"] == retained
-    _, reference, _, _ = _cell(tmp_path / "reference", case)
+    with monkeypatch.context() as patch:
+        # Independently replay both ordinary event-bound strategies against
+        # the original full-scan calendar. The larger fixture also has the
+        # separate per-boundary full-scan cursor oracle in test_event_calendar.
+        if case in ("calendar", "s1_calendar"):
+            patch.setattr(EventCalendar, "cursor", lambda self: self)
+        _, reference, _, _ = _cell(tmp_path / "reference", case, fixture=fixture)
     # The durable claim binds independent directory and gate inodes.
     assert measured.pop("claim") != reference.pop("claim")
     assert measured == reference
@@ -268,10 +319,13 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
                   elapsed_ns=sample["elapsed_ns"])
     envelope = profile_envelope((sample,), budget=budget)
     assert envelope["observed"] == budget and not envelope["roster_admitted"]
-    if case in ("calendar", "s1_calendar"):
-        assert sample["calendar_state_calls"] > 0 and sample["calendar_timer_calls"] > 0
-    if case == "multi_cycle":
+    if case in ("calendar", "s1_calendar", "s1_repeat_dense"):
+        assert 0 < sample["calendar_state_calls"] < sample["count"]
+        assert sample["calendar_timer_calls"] > 0
+    if case in ("multi_cycle", "s1_repeat_dense"):
         assert sample["cycles"] == 2
+    if case == "s1_repeat_dense":
+        assert sample["calendar_rows"] == 514
     print(json.dumps(sample | {"envelope": envelope}, sort_keys=True))
 
 
