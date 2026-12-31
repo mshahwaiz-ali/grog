@@ -97,3 +97,5 @@ Verified duplicate receipts from 6f198ba now preserve the H1 execution timeline.
 Trial inventory from e807e2e passed 28 registry and reporting checks. [31](31-b3a.md) records scope and gaps.
 
 Calendar-bound synthetic rotation from f04187c passed 152 focused tests. See [31](31-b3a.md). No rearm or inferred week boundaries.
+
+Repeated registered H1 decisions from 5ce2c44 passed 44 focused tests. See [31](31-b3a.md) for fixture proof limitations.

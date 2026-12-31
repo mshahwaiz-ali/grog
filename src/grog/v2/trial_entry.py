@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 
 from grog.domain.ids import canonical_json
-from grog.v2.cycle_rotation import _remember_trigger
+from grog.v2.cycle_rotation import _remember_trigger, rotate_cycle
 from grog.v2.decision_stream import open_decisions
 from grog.v2.domain import _digest
 from grog.v2.evaluation import Friction
@@ -64,6 +64,33 @@ def _duplicate(life, source, q):
         raise
 
 
+class _Remaining:
+    """Only the most recently yielded decision may rotate a proven flat cycle."""
+
+    def __init__(self, steps, rotate):
+        self._steps = steps
+        self._rotate = rotate
+        self._current = None
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        self._current = None
+        self._current = next(self._steps)
+        return self._current
+
+    def rotate(self, proof, account, *, archive_tip):
+        step, self._current = self._current, None
+        _require(step is not None and step.frame is not None, "missing rotation frame")
+        return self._rotate(step, proof, account, archive_tip)
+
+    def close(self):
+        self._current = None
+        self._steps = iter(())
+        self._rotate = None
+
+
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
@@ -79,6 +106,19 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     window = registry.plan.partition(manifest.phase, manifest.fold).window
     life = None
 
+    def rotate(step, proof, account, archive_tip):
+        nonlocal life
+        registry.view(expected_tip)
+        intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
+                        entries_allowed=step.before_cutoff)
+        _require(intent.action is Action.ENTER, "no entry proposal")
+        order = _open_order(gate.policy, profile, intent, step, account)
+        now = step.observation.stamp.received_time_ms
+        rotated = rotate_cycle(life, proof, order, account, source, step.observation, now,
+                               expected_tip=archive_tip)
+        gate.dispatch(rotated.token, order, rotated.snapshot, now)
+        life = Lifecycle(gate, rotated.token)
+        return life, rotated.history
     def on_duplicate(q):
         if life is not None:
             _duplicate(life, source, q)
@@ -115,6 +155,10 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 gate._audit(db, canonical_json(["trial-v1", attempt, intent.identity, token]), now)
             gate.dispatch(token, order, bound, now)
             life = Lifecycle(gate, token)
-            yield life, steps
+            remaining = _Remaining(steps, rotate)
+            try:
+                yield life, remaining
+            finally:
+                remaining.close()
             return
         yield None, steps

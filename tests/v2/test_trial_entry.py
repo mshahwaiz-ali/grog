@@ -2,11 +2,13 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
+from test_reduction import proof
 from test_research_input import Case, H, source_for, tick, wire
 from test_risk import P, S
 
 from grog.v2 import research as r
 from grog.v2.accounting import Book
+from grog.v2.cycle_history import genesis
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.ledger import create_empty
 from grog.v2.lifecycle import Action, Report
@@ -17,13 +19,19 @@ from grog.v2.trial_entry import open_first, simulator_pin
 F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
-def setup(tmp_path, *, breakout=True, duplicate=False):
-    end = 101 * H
+def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False):
+    end = (102 if repeated else 101) * H
     sessions = (SessionWindow(0, end, end - 100),)
     events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
     events.extend(replace(tick(100 + i, 100 * H + 1 + i, 110 if breakout else 100),
                           bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
+    if repeated:
+        later = [(100 * H + 5, 100), (100 * H + 7, 120), (101 * H, 120),
+                 (101 * H + 4, 120)]
+        for at, price in later:
+            events.append(replace(tick(len(events) + 1, at, price),
+                                  bid_size_steps=2, ask_size_steps=2))
     if duplicate:
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
@@ -90,3 +98,25 @@ def test_mismatched_opening_rejected(tmp_path, change):
         with open_first(**args):
             pytest.fail()
     assert args["gate"].status().attempts == 0
+
+
+def test_repeated_registered_decisions(tmp_path):
+    q, args = setup(tmp_path, repeated=True)
+    with open_first(**args) as (life, steps):
+        life.apply(Report(life.token, 1, q.stamp.received_time_ms, Action.ACK))
+        for expected in (0, 2, 0, 0):
+            v = life.quote(args["source"], next(steps).observation)
+            assert v.position == expected
+        step = next(steps)
+        assert v.cash * 100 == 9998980 and step.frame.bar.close == 120
+        account = replace(args["snapshot"], revision=2, bid=120, ask=121,
+                          observed=101 * H + 1, quote_observed=101 * H,
+                          available_margin=9998980, equity=9998980)
+        current, history = steps.rotate(proof(v), account, archive_tip=genesis(life.gate.policy))
+        assert history.cash == v.cash and current.gate.status().attempts == 2
+        with pytest.raises(ValueError, match="missing rotation frame"):
+            steps.rotate(proof(v), account, archive_tip=history.tip)
+        current.apply(Report(current.token, 1, 101 * H + 1, Action.ACK))
+        assert not current.quote(args["source"], step.observation).position
+        assert current.quote(args["source"], next(steps).observation).position == 2
+        assert not tuple(steps)
