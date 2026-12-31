@@ -101,3 +101,5 @@ Calendar-bound synthetic rotation from f04187c passed 152 focused tests. See [31
 Repeated registered H1 decisions from 5ce2c44 passed 44 focused tests. See [31](31-b3a.md) for fixture proof limitations.
 
 S1 comparator eligibility from 5569353 passed 10 focused checks. Frozen V1 unchanged. See [31](31-b3a.md).
+
+Profiled clock supervision from 9abf088 passed 64 focused checks. Dispatcher invocation remains required. See [31](31-b3a.md).

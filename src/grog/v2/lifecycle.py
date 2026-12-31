@@ -264,6 +264,9 @@ class Lifecycle:
         self._verify_seal(db)
         db.execute("CREATE TABLE IF NOT EXISTS quotes(seq INTEGER PRIMARY KEY,digest,at,source)")
         db.execute("CREATE TABLE IF NOT EXISTS seen(id PRIMARY KEY,payload,number,stamp)")
+        db.execute("CREATE INDEX IF NOT EXISTS seen_number ON seen(number)")
+        db.execute("CREATE INDEX IF NOT EXISTS seen_stamp ON seen(stamp)")
+        db.execute("CREATE INDEX IF NOT EXISTS quote_time ON quotes(at)")
         return ctx
 
     def _rebuild(self, db, ctx):
@@ -567,6 +570,44 @@ class Lifecycle:
                 return self._expire(db, ctx, v, now)
         except ValueError:
             self.gate.halt("entry timer rejected", now)
+            raise
+
+    def supervise_clock(self, now: int) -> View:
+        """Profiled observation watchdog. Never advance price or assume a fill."""
+        _uint("supervision clock", now)
+        try:
+            with self.gate._transaction() as db:
+                ctx = self._open(db)
+                v, _ = self._rebuild(db, ctx)
+                profile = read_profile(db)
+                _require(profile is not None, "missing supervision profile")
+                receipt = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+                clock = db.execute("SELECT clock FROM control").fetchone()[0]
+                _require(now >= max(v.at, receipt or 0, clock), "supervision regression")
+                db.execute("UPDATE control SET clock=?", (now,))
+                v = self._expire(db, ctx, v, now)
+                if not (v.pending or v.position):
+                    return v
+                event = db.execute("SELECT max(stamp) FROM seen").fetchone()[0]
+                if event is None:
+                    _require(receipt is None, "missing quote history")
+                    event = ctx[1].quote_observed
+                p = self.gate.policy
+                _require(event <= now, "future observation")
+                age = min(p.max_age, profile.friction.max_age_ms)
+                if (now - event <= age and now < profile.window.end
+                        and p.book.contract.session_index(now)
+                        == p.book.contract.session_index(ctx[2])):
+                    return v
+                db.execute("UPDATE control SET halted=1")
+                reason = canonical_json(["observation timeout", self.token, event])
+                self.gate._audit(db, reason, now)
+                if v.phase == "SUBMITTED" and not v.unknown:
+                    db.execute("UPDATE uncertainty SET latched=1")
+                    return self._save(db, ctx)
+                return self._reduce(db, ctx, v, now)
+        except ValueError:
+            self.gate.halt("supervision rejected", now)
             raise
 
     def quote(self, manifest: Manifest, q: QuoteEvent):
