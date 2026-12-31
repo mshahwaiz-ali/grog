@@ -2,8 +2,9 @@
 
 from math import isfinite
 
-from grog.v2.cycle_history import MAX_CYCLES
-from grog.v2.domain import _digest
+from grog.v2.cycle_history import MAX_CYCLES, MAX_REPORTS
+from grog.v2.domain import _digest, _uint
+from grog.v2.event_calendar import MAX_CALENDAR_ROWS
 from grog.v2.event_calendar import (
     ScheduledRelease as ScheduledRelease,
 )
@@ -95,6 +96,92 @@ def record_measurement(samples):
                      and duration >= 0, name)
     return {"schema": "capacity-measurement-v1", "samples": len(samples), "optimizes": False,
             "qualified": False}
+
+
+def profile_envelope(samples, *, budget):
+    """Observed serial costs only; never extrapolate or authorize a larger roster.
+
+    RSS is a per-process high water. Disk is sampled allocated blocks including
+    retained evidence, not a proved upper bound. Stage timings overlap.
+    """
+    record_measurement(samples)
+    keys = ("rss_bytes", "allocated_bytes", "elapsed_ns")
+    _require(type(budget) is dict and set(budget) == set(keys), "resource budget")
+    for key in keys:
+        _uint(key, budget[key])
+    runtime = samples[0].get("runtime_pin")
+    rss = peak = retained = elapsed = 0
+    pins = []
+    for sample in samples:
+        for key in ("runtime_pin", "input_digest", "manifest", "semantic"):
+            pin = sample.get(key)
+            _require(type(pin) is str and len(pin) == 64
+                     and set(pin) <= set("0123456789abcdef"), "profile identity")
+        _require(sample["runtime_pin"] == runtime, "mixed profile runtime")
+        metadata = sample.get("runtime")
+        _require(type(metadata) is dict
+                 and set(metadata) == {"python", "sqlite", "system", "machine", "source"}
+                 and all(type(v) is str and v for v in metadata.values())
+                 and len(metadata["source"]) == 64
+                 and set(metadata["source"]) <= set("0123456789abcdef")
+                 and _digest(metadata) == runtime, "profile runtime identity")
+        _require(sample.get("model") in ("checked-h1-v4", "checked-h1-event-v1",
+                                        "checked-s1-repeat-event-v1", "checked-s1-repeat-v1")
+                 and sample.get("scenario") in ("BASE", "ADVERSE", "SEVERE"),
+                 "profile configuration")
+        stages = ("read", "decode", "feature", "registry", "simulation", "report")
+        calls = sample.get("calls")
+        _require(type(calls) is dict and set(calls) == set(stages), "profile stage calls")
+        for key in stages:
+            _uint("stage calls", calls[key])
+        for key in ("calendar_state", "calendar_timer"):
+            _uint("calendar calls", sample.get(key + "_calls"))
+            duration = sample.get(key + "_s")
+            _require((type(duration) is int or (type(duration) is float and isfinite(duration)))
+                     and duration >= 0, "calendar profile time")
+        for key in ("count", "input_bytes", "elapsed_ns", "max_rss_kib", "disk_samples",
+                    "sampled_peak_allocated", "retained_allocated", "retained_bytes",
+                    "terminal_bytes", "claim_bytes"):
+            _uint(key, sample.get(key), 1)
+        for key in ("bars", "cycles", "reports", "archive_bytes", "marks", "calendar_rows"):
+            _uint(key, sample.get(key))
+        _require(sample["bars"] == calls["feature"] and sample["reports"] <= MAX_REPORTS
+                 and sample["calendar_rows"] <= 2 * MAX_CALENDAR_ROWS,
+                 "profile workload")
+        _require(sample["retained_bytes"] >= sample["input_bytes"]
+                 and sample["sampled_peak_allocated"] >= sample["retained_allocated"],
+                 "profile storage")
+        _require(type(sample.get("isolated")) is bool and sample["isolated"]
+                 and sample.get("disk_method") == "allocated-path-and-open-fd-v1",
+                 "profile method")
+        forecast(attempts=1, cycles=sample["cycles"], bars=sample["bars"],
+                 archive_bytes=sample["archive_bytes"], terminal_bytes=sample["terminal_bytes"],
+                 claim_bytes=sample["claim_bytes"])
+        rss = max(rss, sample["max_rss_kib"] * 1024)
+        peak = max(peak, retained + sample["sampled_peak_allocated"])
+        retained += sample["retained_allocated"]
+        elapsed += sample["elapsed_ns"]
+        pins.append(_digest([
+            "observed-cell-v2", sample["runtime_pin"], sample["input_digest"],
+            sample["manifest"], sample["semantic"], sample["model"], sample["scenario"],
+            [sample[k] for k in ("count", "input_bytes", "bars", "calendar_rows", "cycles",
+                                 "reports", "archive_bytes", "marks", "terminal_bytes",
+                                 "claim_bytes", "elapsed_ns", "max_rss_kib", "retained_bytes",
+                                 "sampled_peak_allocated", "retained_allocated", "disk_samples",
+                                 "calendar_state_s", "calendar_state_calls", "calendar_timer_s",
+                                 "calendar_timer_calls")],
+            calls, [sample[name + "_s"] for name in stages],
+        ]))
+    observed = dict(rss_bytes=rss, allocated_bytes=peak, elapsed_ns=elapsed)
+    exceeded = tuple(key for key in keys if observed[key] > budget[key])
+    return {
+        "schema": "observed-serial-profile-v2", "samples": tuple(pins),
+        "runtime_pin": runtime, "observed": observed, "retained_allocated": retained,
+        "budget": dict(budget), "exceeded": exceeded,
+        "status": "observed_over_budget" if exceeded else "observed_within_budget",
+        "observed_only": True, "roster_admitted": False, "chunking": False,
+        "qualified": False,
+    }
 
 
 def decision_tips(bars, sessions, scope, *, start_at=None):

@@ -37,6 +37,7 @@ from grog.v2.research import (
     Evidence,
     Outcome,
     Registry,
+    require_study_capacity,
 )
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, carried_opening_bases, through_floor
 from grog.v2.strategy import Action, decide
@@ -1328,6 +1329,9 @@ def _linked_snapshot(spec, trial, book, quote, now, side):
 def _forecast_roster(state):
     from grog.v2.path_exercise import window_capacity
 
+    # Count the entire frozen roster, including completed and training slots.
+    # A resumed prefix does not reduce the qualification requirement.
+    require_study_capacity(sum(len(row["windows"]) for row in state["chains"].values()))
     for row in state["chains"].values():
         for window in row["windows"]:
             if window["phase"] == "FORWARD":

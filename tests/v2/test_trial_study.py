@@ -124,3 +124,13 @@ def test_synthetic_h1_matrix(tmp_path):
             assert result["state"] == "COMPLETE" and result["verdict"] == "INSUFFICIENT"
         if row["strategy"] == Strategy(Rule.FLAT).key:
             assert "economics" not in result
+
+
+def test_full_h1_matrix_is_blocked_before_any_claim(tmp_path):
+    active, tip, _, options = roster(tmp_path, full=True, folds=8, omit=576)
+    assert len(active.plan.folds) * 2 * len(active.plan.trials) * len(active.plan.profiles) == 576
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        run_study(active, tip, lambda *_: pytest.fail("executed"), **options)
+    assert active.view(tip).attempts == ()
+    assert not options["inventory"].exists() and not list(options["artifacts"].iterdir())
+    assert not list(tmp_path.glob(".*.claim"))

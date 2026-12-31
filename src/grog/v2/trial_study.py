@@ -5,7 +5,14 @@ from pathlib import Path
 
 from grog.domain.ids import canonical_json
 from grog.v2.domain import _digest
-from grog.v2.research import MAX_ATTEMPTS, Evidence, Outcome, Registry, development_cells
+from grog.v2.research import (
+    MAX_ATTEMPTS,
+    Evidence,
+    Outcome,
+    Registry,
+    development_cells,
+    require_study_capacity,
+)
 from grog.v2.risk import _require
 from grog.v2.trial_inventory import _key, _result, export_inventory
 from grog.v2.trial_run import _claim_path, read_receipt
@@ -16,6 +23,7 @@ def _matrix(registry, tip, artifacts):
     plan = registry.plan
     size = len(plan.folds) * 2 * len(plan.trials) * len(plan.profiles)
     _require(size <= MAX_ATTEMPTS, "study too large")
+    require_study_capacity(size)
     view = registry.view(tip)
     _require(len(view.attempts) == size, "incomplete study roster")
     cells = {_key(row.manifest): row for row in view.attempts}

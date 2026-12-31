@@ -332,3 +332,18 @@ def test_seed_is_frozen_with_execution_profile(registry):
     with pytest.raises(ValueError):
         registry.begin(changed, expected_tip=PLAN.key)
     assert registry.view(PLAN.key).attempts == ()
+
+
+def test_registered_walk_refuses_unqualified_scale_before_executor(tmp_path):
+    folds = tuple(
+        r.Fold(r.Partition(r.Window(i * 210, i * 210 + 100), digest(f"train-{i}".encode())),
+               r.Partition(r.Window(i * 210 + 110, i * 210 + 200),
+                           digest(f"forward-{i}".encode())))
+        for i in range(37)
+    )
+    plan = replace(PLAN, folds=folds,
+                   holdout=r.Partition(r.Window(37 * 210, 37 * 210 + 100), digest(HOLDOUT)))
+    registry = r.Registry.create(tmp_path / "large.grogresearch", plan)
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        r.run_registered_walk(registry, plan.key, lambda *_: pytest.fail("executed"))
+    assert registry.view(plan.key).attempts == ()

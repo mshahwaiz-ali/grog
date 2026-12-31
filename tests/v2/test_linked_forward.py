@@ -21,6 +21,7 @@ from grog.v2.trial_run import (
     recover_linked_forward,
     rotation_snapshot,
     run_linked_forward,
+    run_registered_forward,
 )
 
 PIN = "ab" * 32
@@ -272,7 +273,7 @@ def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path, m
         recover_linked_forward(log, spec, book=book, quote=quote, now=now, **args)
 
 
-def _one_chain(path, spec, window):
+def _one_chain(path, spec, window, *, extra_windows=()):
     return ChainLog.create(path, {
         "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
         "calendar": PIN, "seed": 7, "genesis_equity": "100000",
@@ -282,7 +283,7 @@ def _one_chain(path, spec, window):
                           "value": PIN}},
         "chains": ({"strategy": spec["strategy"], "scenario": spec["scenario"],
                     "account": spec["account"], "profile": spec["profile"],
-                    "windows": (window,)},),
+                    "windows": (window, *extra_windows)},),
     })
 
 
@@ -508,3 +509,24 @@ def test_forward_capacity_overrun(tmp_path, field, limit, repeated):
         with args["gate"]._transaction() as db:
             table = db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_archive'")
             assert not table.fetchone()
+
+
+def test_full_chain_capacity_stop_precedes_binding_and_factories(tmp_path):
+    quote, args, book, manifest, part = _prepare(tmp_path, "cell", closeout=True, origin=3 * H)
+    spec = _spec(args, book, manifest, part)
+    window = dict(id="forward", phase="FORWARD", start=part.window.start,
+                  end=part.window.end, contract=spec["contract"], capacity=CAPACITY)
+    width = window["end"] - window["start"]
+    extra = tuple(dict(window, id=f"later-{i}", start=window["start"] + i * width,
+                       end=window["end"] + i * width) for i in range(1, 624))
+    log = _one_chain(tmp_path / "full.sqlite", spec, window, extra_windows=extra)
+    tip = log.tip()
+    now = quote.stamp.received_time_ms
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        run_linked_forward(log, spec, book=book, quote=quote, now=now, chain_tip=tip, **args)
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        run_registered_forward(log, [lambda _: pytest.fail("factory executed")] * 624)
+    assert log.tip() == tip and args["gate"].status().attempts == 0
+    row = log.verify()["chains"][spec["strategy"], "BASE", spec["account"]]
+    assert len(row["windows"]) == 624 and row["index"] == 0 and row["open"] is None
+    assert not list(args["artifacts"].iterdir()) and not list(args["root"].parent.glob(".*.claim"))

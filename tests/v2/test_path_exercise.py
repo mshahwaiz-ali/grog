@@ -221,3 +221,58 @@ def test_scheduled_release_ties_and_causal_intents():
     held, intent = manage(strategy, frame, position, adjustment_pending=False, exit_pending=False)
     assert intent.action == Action.EXIT and intent.reason == "scheduled-closeout"
     assert held.confirmed_stop == 90 and exit_certificate(quote_after=None) == "unknown"
+
+
+def test_observed_serial_profile_uses_peak_rss_and_accumulating_retained_disk():
+    from grog.v2.domain import _digest
+    from grog.v2.path_exercise import profile_envelope
+
+    runtime = dict(python="3.11", sqlite="fixture", system="Linux", machine="fixture",
+                   source="a" * 64)
+    one = dict(
+        validated=True, isolated=True, count=100, input_bytes=1000, retained_bytes=3000,
+        elapsed_ns=20, max_rss_kib=40, disk_samples=5, sampled_peak_allocated=5000,
+        retained_allocated=3000, bars=100, cycles=1, reports=4, marks=8,
+        archive_bytes=500, terminal_bytes=600, claim_bytes=300, calendar_rows=2,
+        runtime=runtime, runtime_pin=_digest(runtime), input_digest="b" * 64,
+        manifest="c" * 64, semantic="d" * 64, model="checked-h1-event-v1", scenario="BASE",
+        disk_method="allocated-path-and-open-fd-v1",
+        calls=dict(read=1, decode=100, feature=100, registry=1, simulation=1, report=1),
+        read_s=0, decode_s=0, feature_s=0, registry_s=0, simulation_s=0, report_s=0,
+        calendar_state_s=0, calendar_timer_s=0, calendar_state_calls=100, calendar_timer_calls=1,
+    )
+    two = dict(one, elapsed_ns=30, max_rss_kib=50, sampled_peak_allocated=6000,
+               retained_allocated=4000, semantic="e" * 64)
+    budget = dict(rss_bytes=51200, allocated_bytes=9000, elapsed_ns=50)
+    found = profile_envelope((one, two), budget=budget)
+    assert found["observed"] == budget and found["retained_allocated"] == 7000
+    assert found["status"] == "observed_within_budget" and not found["exceeded"]
+    assert len(found["samples"]) == 2 and len(set(found["samples"])) == 2
+    assert found["observed_only"] and not found["roster_admitted"]
+    assert not found["qualified"] and not found["chunking"]
+    for key, value in budget.items():
+        over = profile_envelope((one, two), budget=budget | {key: value - 1})
+        assert over["status"] == "observed_over_budget" and over["exceeded"] == (key,)
+        assert not over["roster_admitted"]
+    for changed in ({"runtime_pin": "f" * 64}, {"elapsed_ns": True},
+                    {"sampled_peak_allocated": 1}, {"semantic": "bad"},
+                    {"claim_bytes": 4096}, {"isolated": False}, {"bars": 99},
+                    {"reports": 4097}, {"calendar_rows": 8193}, {"calendar_state_calls": True},
+                    {"calendar_timer_s": float("nan")}, {"runtime": runtime | {"python": "bad"}},
+                    {"scenario": "unknown"}):
+        with pytest.raises(ValueError):
+            profile_envelope((one, two | changed), budget=budget)
+
+
+def test_unqualified_controller_scale_has_an_explicit_boundary():
+    from grog.v2.research import MAX_UNQUALIFIED_STUDY_CELLS, require_study_capacity
+
+    assert MAX_UNQUALIFIED_STUDY_CELLS == 72
+    for size in (1, 71, 72):
+        require_study_capacity(size)
+    for size in (73, 576, 624, 4096):
+        with pytest.raises(ValueError, match="explicit capacity stop"):
+            require_study_capacity(size)
+    for size in (0, -1, True):
+        with pytest.raises(ValueError):
+            require_study_capacity(size)

@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — causal first-entry risk basis (candidate)
+## Current continuation — observed resource envelopes and study-scale stop (candidate)
+
+1 January 2027. Parent `a14e2d9633d82057d3762bd2ffa3bee6b68a9b4a`. Owner verified B3: **183 passed in 65.17s**, Ruff and diff checks passed, five stashes retained. Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
+
+- Temporary explicit multi-cell controller guard at 72 cells (the largest previously exercised legacy matrix, not a capacity guarantee). The registered matrix, walk and linked forward roster count the whole planned scope before execution/binding; completed prefixes cannot make a larger roster eligible. 576 H1 and 624 mixed cells remain blocked. Individual isolated trials and evidence inspection/recovery retain their original scope. No existing per-cell cap is raised.
+- Observed serial resource envelopes distinguish maximum process RSS, retained-plus-transient sampled allocated disk and elapsed time. Validate exact measured input/manifest/semantic pins, one runtime identity, workload counts and the existing forecast bounds; no extrapolation, admission, chunking or qualification. Actual imported Python source digest and interpreter/SQLite/platform metadata are diagnostic, not full environment-lock attestation.
+- Candidate profile tests add checked calendar H1, two-cycle H1 and a one-cycle event-bound S1 repeat-model fixture to existing long/short/trailing/idle cases. Count open anonymous/unlinked replay files through Linux worker file descriptors, deduplicate inodes; short-lived files may still be missed. Compare terminal semantics with uninstrumented runs. Local profile measurements, lint and regression pending. Repeated S1 multi-cycle resource evidence, larger data/calendar workloads and actual representative roster qualification remain open.
+
+## Prior continuation — causal first-entry risk basis (verified focused paths)
 
 1 January 2027. Parent `80701d75d6f3b389c21b1edac87efaad967cd2bc`. Owner verified B2: **181 passed in 15.12s**, Ruff and diff checks passed, all five stashes retained. Eight of 15 cards accepted; B3a partial, G01 draft, V0 open.
 

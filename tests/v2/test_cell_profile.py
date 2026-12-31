@@ -4,16 +4,22 @@ import cProfile
 import json
 import multiprocessing
 import os
+import platform
 import resource
+import sqlite3
 import stat
 import tempfile
-from time import perf_counter
+from hashlib import sha256
+from pathlib import Path
+from time import perf_counter, perf_counter_ns
 
 import pytest
 from test_trial_run import args_for
 
 from grog.v2 import ingest, research, trial_entry, trial_run
-from grog.v2.path_exercise import record_measurement
+from grog.v2.domain import _digest
+from grog.v2.event_calendar import EventCalendar
+from grog.v2.path_exercise import profile_envelope, record_measurement
 from grog.v2.research import Outcome
 from grog.v2.strategy import DecisionFeatures
 
@@ -22,16 +28,51 @@ CASES = {
     "short": {"short": True},
     "trailing": {"trailing": True},
     "idle": {"breakout": False},
+    "calendar": {},
+    "multi_cycle": {"repeated": True, "second_flat": True},
+    "s1_calendar": {},
 }
+
+
+def _s1_calendar(folder):
+    from test_s1_repeat import H, T10, _bundle, _opening_ready, _quotes, _renumber, _sized
+    from test_trial_crash import _event_calendar
+
+    raw = _quotes(15301)
+    q = _opening_ready(raw)
+    raw = raw[:q.stamp.arrival_sequence]
+    at = q.stamp.received_time_ms
+    end = (q.stamp.event_time_ms // H + 1) * H
+    calendar = _event_calendar(T10, end, at + 4)
+    tail = [_sized(at + i, f"event-{i}", q.bid_ticks, q.ask_ticks, 2)
+            for i in (2, 3, 4, 5, 6, 7)]
+    args = _bundle(folder, _renumber(raw + tail), opening=q, event_calendar=calendar)
+    del args["policy"]
+    return args
 
 
 def _cell(folder, case, profile=None):
     folder.mkdir()
-    args = args_for(folder, **CASES[case])
-    execute = trial_run.run_trial
-    start = perf_counter()
+    if case == "s1_calendar":
+        args = _s1_calendar(folder)
+
+        def execute(**options):
+            prepared = trial_run.prepare_s1_trial(**options)
+            return trial_run.commit_trial(options["registry"], prepared,
+                                          artifacts=options["artifacts"])
+    else:
+        options = dict(CASES[case])
+        if case == "calendar":
+            from test_calendar_execution import _calendar, _release, _ticks
+
+            options.update(event_calendar=_calendar(_release(6)), event_ticks=_ticks())
+        args = args_for(folder, **options)
+        if case == "multi_cycle":
+            args["causal_rotations"] = True
+        execute = trial_run.run_trial
+    start = perf_counter_ns()
     receipt = execute(**args) if profile is None else profile.runcall(execute, **args)
-    elapsed = perf_counter() - start
+    elapsed = perf_counter_ns() - start
     assert receipt.outcome is Outcome.COMPLETE
     assert trial_run.read_receipt(args["registry"], args["attempt"], expected_tip=receipt.tip,
                                   artifacts=args["artifacts"]) == receipt
@@ -39,16 +80,52 @@ def _cell(folder, case, profile=None):
     if case == "idle":
         assert not body["trips"] and receipt.reason == "no signal"
     else:
-        assert len(body["trips"]) == 1 and body["economics"]["closing"] == body["marks"]["last"]
-        assert body["trips"][0]["side"] == (-1 if case == "short" else 1)
-    return args, body, elapsed
+        assert len(body["trips"]) == (2 if case == "multi_cycle" else 1)
+        assert body["economics"]["closing"] == body["marks"]["last"]
+        if case != "s1_calendar":
+            assert body["trips"][0]["side"] == (-1 if case == "short" else 1)
+        else:
+            assert body["simulator"] == "checked-s1-repeat-event-v1"
+    return args, body, elapsed, receipt
+
+
+def _runtime():
+    # Hash the actual imported package sources, rather than a possibly stale
+    # manifest code-tree placeholder. This is not a dependency-lock attestation.
+    root = Path(ingest.__file__).resolve().parents[1]
+    sources = [(str(p.relative_to(root)), sha256(p.read_bytes()).hexdigest())
+               for p in sorted(root.rglob("*.py"))]
+    return dict(python=platform.python_version(), sqlite=sqlite3.sqlite_version,
+                system=platform.system(), machine=platform.machine(), source=_digest(sources))
+
+
+def _workload(args, body, receipt, stats):
+    gate = args["gate"]
+    with gate._transaction() as db:
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='cycle_archive'"
+        ).fetchone()
+        rows = db.execute("SELECT body FROM cycle_archive").fetchall() if exists else ()
+    calendar = args.get("event_calendar")
+    manifest = args["registry"].view(receipt.tip).attempts[0].manifest
+    return dict(
+        input_digest=manifest.input_digest, manifest=manifest.key,
+        model=body.get("simulator", "checked-h1-event-v1" if calendar else "checked-h1-v4"),
+        scenario=args["friction"].case.value, bars=stats["feature"],
+        calendar_rows=0 if calendar is None else len(calendar.coverage) + len(calendar.revisions),
+        cycles=len(rows), archive_bytes=sum(len(raw.encode("ascii")) for raw, in rows),
+        reports=sum(len(json.loads(raw)["reports"]) for raw, in rows),
+        marks=body.get("marks", {}).get("count", 0),
+        terminal_bytes=(args["artifacts"] / receipt.artifact).stat().st_size,
+        claim_bytes=trial_run._claim_path(args["registry"], args["attempt"]).stat().st_size,
+    )
 
 
 def _profile(folder, case):
     # Keep temporary verified copies and replay databases under the sampled root.
     tempfile.tempdir = str(folder)
     profile = cProfile.Profile()
-    args, body, elapsed = _cell(folder, case, profile)
+    args, body, elapsed, receipt = _cell(folder, case, profile)
     stats = {row.code: row for row in profile.getstats()}
     stages = {
         "read": research.copy_verified,
@@ -63,16 +140,25 @@ def _profile(folder, case):
         count = sum(1 for _ in data)
     sample = {name + "_s": getattr(stats.get(func.__code__), "totaltime", 0)
               for name, func in stages.items()}
-    sample.update(count=count, input_bytes=source.stat().st_size, elapsed_s=elapsed,
+    runtime = _runtime()
+    sample.update(count=count, input_bytes=source.stat().st_size, elapsed_s=elapsed / 1e9,
+                  elapsed_ns=elapsed, runtime=runtime, runtime_pin=_digest(runtime),
                   calls={k: getattr(stats.get(v.__code__), "callcount", 0)
                          for k, v in stages.items()},
                   max_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                   retained_bytes=sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()))
+    sample.update(_workload(args, body, receipt, sample["calls"]))
+    for name, func in (("calendar_state", EventCalendar.state_at),
+                       ("calendar_timer", EventCalendar.next_change)):
+        row = stats.get(func.__code__)
+        sample[name + "_s"] = getattr(row, "totaltime", 0)
+        sample[name + "_calls"] = getattr(row, "callcount", 0)
     (folder / "sample.json").write_text(json.dumps([sample, body]))
 
 
-def _disk_sample(folder):
-    # Linux st_blocks counts 512-byte units. Count a linked publication once.
+def _disk_sample(folder, pid=None):
+    # Linux st_blocks counts 512-byte units. Count each inode once, including
+    # the anonymous/unlinked TemporaryFile replay spool held by the worker.
     files = {}
     for root, _, names in os.walk(folder):
         for name in names:
@@ -84,6 +170,25 @@ def _disk_sample(folder):
                 continue
             if stat.S_ISREG(info.st_mode):
                 files[info.st_dev, info.st_ino] = info.st_blocks * 512
+    if pid is not None:
+        prefix = str(folder.resolve()) + os.sep
+        try:
+            descriptors = tuple(Path(f"/proc/{pid}/fd").iterdir())
+        except FileNotFoundError:
+            descriptors = ()
+        for fd in descriptors:
+            try:
+                name = os.readlink(fd)
+                if not name.startswith(prefix):
+                    continue
+                info = fd.stat()
+                if name != os.readlink(fd):
+                    continue  # descriptor changed while sampling
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                key = info.st_dev, info.st_ino
+                files[key] = max(files.get(key, 0), info.st_blocks * 512)
     return sum(files.values())
 
 
@@ -96,7 +201,7 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
         deadline = perf_counter() + 45
         peak = samples = 0
         while worker.is_alive() and perf_counter() < deadline:
-            peak = max(peak, _disk_sample(folder))
+            peak = max(peak, _disk_sample(folder, worker.pid))
             samples += 1
             worker.join(timeout=0.002)
         assert worker.exitcode == 0
@@ -109,7 +214,7 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
     sample.update(case=case, disk_samples=samples, sampled_peak_allocated=max(peak, retained),
                   retained_allocated=retained)
     assert samples and retained > 0
-    _, reference, _ = _cell(tmp_path / "reference", case)
+    _, reference, _, _ = _cell(tmp_path / "reference", case)
     # The durable claim binds independent directory and gate inodes.
     assert measured.pop("claim") != reference.pop("claim")
     assert measured == reference
@@ -117,6 +222,31 @@ def test_profile_matches_uninstrumented_cell(tmp_path, case):
     assert sample["max_rss_kib"] > 0
     for stage, count in sample["calls"].items():
         assert (count == 0) == (case == "idle" and stage in ("simulation", "report"))
-    sample["validated"] = True
+    sample.update(validated=True, isolated=True, semantic=_digest(measured),
+                  disk_method="allocated-path-and-open-fd-v1")
     assert record_measurement((sample,))["qualified"] is False
-    print(json.dumps(sample, sort_keys=True))
+    budget = dict(rss_bytes=sample["max_rss_kib"] * 1024,
+                  allocated_bytes=sample["sampled_peak_allocated"],
+                  elapsed_ns=sample["elapsed_ns"])
+    envelope = profile_envelope((sample,), budget=budget)
+    assert envelope["observed"] == budget and not envelope["roster_admitted"]
+    if case in ("calendar", "s1_calendar"):
+        assert sample["calendar_state_calls"] > 0 and sample["calendar_timer_calls"] > 0
+    if case == "multi_cycle":
+        assert sample["cycles"] == 2
+    print(json.dumps(sample | {"envelope": envelope}, sort_keys=True))
+
+
+def test_disk_sample_counts_open_unlinked_spool_and_deduplicates_inode(tmp_path):
+    linked = tmp_path / "linked"
+    linked.write_bytes(b"x" * 8192)
+    os.link(linked, tmp_path / "hardlink")
+    before = _disk_sample(tmp_path)
+    assert before == linked.stat().st_blocks * 512
+    with tempfile.TemporaryFile(dir=tmp_path) as spool, linked.open("rb"):
+        spool.write(b"x" * 8192)
+        spool.flush()
+        allocated = os.fstat(spool.fileno()).st_blocks * 512
+        assert allocated > 0
+        assert _disk_sample(tmp_path, os.getpid()) == before + allocated
+    assert _disk_sample(tmp_path, os.getpid()) == before

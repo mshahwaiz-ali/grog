@@ -24,6 +24,8 @@ APP_ID = 0x47524531
 MAX_INT = (1 << 63) - 1
 MAX_EVENT = 65_536
 MAX_ATTEMPTS = 4096
+# Largest exercised legacy fixture matrix, not a measured resource guarantee.
+MAX_UNQUALIFIED_STUDY_CELLS = 72
 # Exclusive bounds on canonical JSON files including the trailing newline.
 ARTIFACT_BYTES = 2**20
 CLAIM_BYTES = 4096
@@ -60,6 +62,13 @@ def _pin(value, lengths=(64,)):
 def _uint(value, minimum=0):
     if type(value) is not int or not minimum <= value <= MAX_INT:
         raise ValueError("invalid timestamp or integer")
+
+
+def require_study_capacity(cells):
+    """Small engineering controllers only until a larger study is qualified."""
+    _uint(cells, 1)
+    if cells > MAX_UNQUALIFIED_STUDY_CELLS:
+        raise ValueError("explicit capacity stop")
 
 
 def _label(value):
@@ -442,6 +451,7 @@ def run_registered_walk(registry, tip, execute, *, artifacts=None):
     """
     if type(registry) is not Registry or not callable(execute):
         raise ValueError("registered walk")
+    require_study_capacity(2 * len(registry.plan.folds))
     current = tip
     results = []
     for fold, phase, partition in development_cells(registry.plan):
