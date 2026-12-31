@@ -256,6 +256,28 @@ def _quotes(last):
     return events
 
 
+def test_s1_admission_rejects_blocked_and_ambiguous_ready():
+    from types import SimpleNamespace
+
+    from grog.v2.trial_run import _s1_ready
+
+    ready = object()
+    admitted = SimpleNamespace(before_cutoff=True, comparator=SimpleNamespace(
+        ready=(ready,), unblocked=(ready,)))
+    blocked = SimpleNamespace(before_cutoff=True, comparator=SimpleNamespace(
+        ready=(ready,), unblocked=()))
+    ambiguous = SimpleNamespace(before_cutoff=True, comparator=SimpleNamespace(
+        ready=(ready, ready), unblocked=(ready, ready)))
+    after_cutoff = SimpleNamespace(before_cutoff=False, comparator=SimpleNamespace(
+        ready=(ready,), unblocked=(ready,)))
+    empty = SimpleNamespace(before_cutoff=True, comparator=SimpleNamespace(
+        ready=(), unblocked=()))
+    assert _s1_ready(admitted) is ready
+    assert _s1_ready(blocked) is _s1_ready(ambiguous) is _s1_ready(after_cutoff) is False
+    assert _s1_ready(empty) is None
+    assert _s1_ready(SimpleNamespace(before_cutoff=True, comparator=None)) is None
+
+
 def test_partial_s1_stream_cannot_become_a_clean_result(tmp_path):
     events = [replace(tick(n, T10 + n), bid_size_steps=2, ask_size_steps=2) for n in range(1, 4)]
     options = _bundle(tmp_path, events)

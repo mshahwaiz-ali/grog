@@ -11,8 +11,10 @@ and prepare_trial remain separate. A partial stream is REJECT, not a clean
 no-signal. A missing rotation account is retained as a failed result. One
 registered repeated stream committed and exported through inventory. This is
 not full-stream parity, a filled three-cycle proof, or B3a acceptance.
-Continue partials, expiry, late reports and unknown states, then items 2–5
-below. Preserve all five local stashes.
+Blocked, ambiguous and post-cutoff READY values are rejected before rotation.
+Stream-level occupied and blocked counts remain unverified. Continue partials,
+expiry, late reports and unknown states, then items 2–5 below. Preserve all
+five local stashes.
 
 ## Prior continuation — repeated S1 adversarial candidate
 
