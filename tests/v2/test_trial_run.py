@@ -118,3 +118,13 @@ def test_claim_corruption_blocks_finish(tmp_path):
     with pytest.raises(ValueError, match="claim mismatch"):
         commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
     assert args["registry"].view(prepared.before).attempts[0].outcome is None
+
+
+def test_exact_drawdown_includes_unrealized_and_fee(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    receipt = run_trial(**args)
+    marks = json.loads((args["artifacts"] / receipt.artifact).read_bytes())["marks"]
+    assert marks["count"] == 7
+    assert marks["peak"] == "100000" and marks["last"] == "499961/5"
+    assert marks["loss"] == "39/5" and marks["fraction"] == "39/500000"
+    assert marks["duration_ms"] == 9  # Last equal peak at +5, final mark at +14.

@@ -170,3 +170,5 @@ Bounded registered H1 results from 993fbc6 passed 34 reporting and registry test
 Exact FINISH retry from 24382b3 passed 37 focused tests in [31](31-b3a.md). Retain Prepared independently before commit_trial.
 
 Exclusive per-attempt claims from 022e33f passed 11 checks. Preserve hidden claim files alongside the original registry. See [31](31-b3a.md).
+
+Independent marked-path comparison from 0c67146 now guards checked terminal reports. [31](31-b3a.md) records full-path comparison and the corrected duration vector.

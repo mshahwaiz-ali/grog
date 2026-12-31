@@ -152,6 +152,7 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
                     continue
             steps.match()
         _require(steps.exhausted and cursor == len(accounts), "trial coverage")
+        body["marks"] = steps.verified_marks()
         proof = steps.statement.proof
         v = life.view()
         body.update(report=proof.tip, position=v.position, pending=v.pending,

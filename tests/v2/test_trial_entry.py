@@ -283,3 +283,40 @@ def test_old_stop_wins_inflight_replace(tmp_path, depth):
         assert actions.count(Action.REPLACE_SUPERSEDED) == int(depth < 2)
         assert actions[-1] == Action.STOP
         assert sum(f.steps for f in h.facts) == 0
+
+
+def test_mark_audit_loss_detected_even_when_cash_matches(tmp_path):
+    _, args = setup(tmp_path, checked=True, closeout=True)
+    with open_first(**args) as (life, steps):
+        for _ in steps:
+            steps.match()
+        assert steps.verified_marks()["count"] == 7
+        with life.gate._transaction() as db:
+            db.execute("""DELETE FROM audit WHERE reason LIKE '["mark-v1",%'""")
+        assert life.closed_cycle(steps.statement.proof).proof.cash == steps.statement.proof.cash
+        with pytest.raises(ValueError, match="marked path"):
+            steps.verified_marks()
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_drawdown_matches_full_path_during_stop_race(tmp_path, depth):
+    import json
+    from fractions import Fraction
+
+    from grog.v2.evaluation import EquityMark, drawdown
+
+    q, args = setup(tmp_path, checked=True, trailing=True, race_depth=depth)
+    with open_first(**args) as (life, steps):
+        for _ in steps:
+            steps.match()
+        summary = steps.verified_marks()
+        path = [EquityMark(q.stamp.received_time_ms, 1, 100000)]
+        with life.gate._transaction() as db:
+            for at, body in db.execute(
+                """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
+            ):
+                path.append(EquityMark(at, len(path) + 1, Fraction(json.loads(body)[8]) / 100))
+        expected = drawdown(tuple(path))
+        assert Fraction(summary["loss"]) == expected.amount
+        assert Fraction(summary["fraction"]) == expected.fraction
+        assert summary["duration_ms"] == expected.duration_ms

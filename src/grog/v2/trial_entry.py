@@ -1,4 +1,4 @@
-"""First registered synthetic H1 entry. No automatic ACK or fill."""
+"""Registered synthetic H1 stream with explicit optional checked simulation."""
 
 from contextlib import contextmanager
 from dataclasses import asdict, replace
@@ -12,6 +12,7 @@ from grog.v2.execution_profile import ExecutionProfile, bind_profile
 from grog.v2.fixture_statement import FixtureStatement
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.management import supervise
+from grog.v2.marked_statement import MarkedStatement
 from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
 from grog.v2.strategy import Action, Strategy, decide
 
@@ -149,6 +150,7 @@ class _Remaining:
 
     def __init__(self, steps, rotate, schedule, active, source):
         self._schedule = schedule
+        self._marks = MarkedStatement(schedule.statement) if schedule.statement else None
         self._active = active
         self._source = source
         self._steps = steps
@@ -186,6 +188,10 @@ class _Remaining:
     def statement(self):
         return self._schedule.statement
 
+    def verified_marks(self):
+        _require(self.exhausted and self._marks is not None, "unfinished marks")
+        return self._marks.verify(self._active().gate)
+
     def match(self):
         """Compare one verified observation against the independently computed wire tip."""
         step, self._current = self._current, None
@@ -195,6 +201,7 @@ class _Remaining:
         try:
             expected = self.statement.observe(q)
             actual = life.quote(self._source, q)
+            self._marks.observe(self.statement, expected, q)
             _require(not actual.unknown and not actual.breach, "unresolved fixture")
             if expected.proof.watermark:
                 life.reconcile(expected.proof)
