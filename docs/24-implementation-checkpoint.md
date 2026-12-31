@@ -81,3 +81,5 @@ Controlled exits from e478b32 passed focused verification in [31](31-b3a.md). Ne
 Management adapter from 59eafb6 verified in [31](31-b3a.md). Next bind execution friction and partitions. B3a partial, G01 draft.
 
 Execution profile and partition checks from 86eb1a9 passed 228 focused tests. See [31](31-b3a.md). Independent reconciliation and controller orchestration remain open.
+
+Independent synthetic archive statement from 4d285e0 passed three focused tests in [31](31-b3a.md). Next bind registered attempts to replay and reporting.
