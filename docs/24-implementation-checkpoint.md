@@ -2,7 +2,63 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation checkpoint — synthetic B3a
+## Current continuation — checked execution and evidence
+
+Baseline 661fe61a6729af224ef4c68ddcf01b6c9d833cac. Thirteen implementation
+increments through 52d3a4941a9450a7a76dfb6d142dae9b7b7d8644. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** No historical performance, authorized
+venue, external orders, credentials, production work or holdout access.
+
+- Recheck GitHub main, local edits and stash list before continuation.
+  Five preserved stashes at handoff. Do not apply over published main.
+- Native locked Python 3.11.16. At ae94183 the integrated V2 suite passed
+  612 in 21.01s. Later increments used impact-based checks including 64
+  reporting, 18 inventory and 113 S1/OMS checks. At the final source
+  checkpoint Ruff passed across src/grog/v2 and tests/v2. The positive
+  registered S1 test passed separately in 12.08s and 63 related checks
+  passed in 12.50s. Counts overlap. No combined regression this batch.
+  See [31](31-b3a.md) for exact commands, failures and fixes.
+- Checked H1 entry point is trial_run.prepare_trial with a registered,
+  active synthetic attempt, fresh dedicated gate, verified input, opening
+  ledger, explicit fixture snapshots and checked-h1-v4 pin. Retain Prepared
+  independently, then commit_trial. Retry only the exact prepared FINISH.
+  Use read_receipt and export_inventory with artifacts. Preserve hidden
+  claim files, registry, input manifest, output files and recovery tips.
+  Interrupted attempts lacking a retained preparation require disarmed
+  investigation. No blind resubmission, clearing claims or resetting data.
+- trial_entry.open_first with checked=True and strategy=None is the bounded
+  checked-s1-first-v1 path. See test_s1_order.py and test_trial_entry.py.
+  Consume each step with match or eligible H1 rotation. A successful
+  iterator alone is not a terminal result. Keep SL0, TP2, original M5
+  expiry, multi-timeframe logic and 250 H1 warm-up. V1 unchanged.
+
+### Next engineering work in order
+
+1. Extend checked S1 to repeated fresh READY identities and independently
+   verified per-cycle bindings. Preserve admission and rejection history,
+   scheduled flatten, TP2, partial cancel and block/invalidation races.
+   Integrate dedicated S1 terminal evidence only after full-stream parity.
+   Do not use the H1-only report for a partial S1 cycle.
+2. Independently verify stressed-floor, rejection, timeout and unknown
+   paths. Exercise interrupted runs before preparation, late reports and
+   recoverable disarmed restarts across every timer and transaction boundary.
+   Errors that disagree with the fixture currently fail the trial. Preserve
+   protection, avoid unconfirmed exits, retain negative evidence.
+3. Integrate multi-segment and changing contracts, scheduled gaps, rewarm,
+   purge, idle sessions, forward-fold high-water continuity and explicit
+   cash-flow policy. Measure full replay CPU, memory, SQLite and archive
+   scaling. Do not lift limits or relax risk to achieve throughput.
+4. Complete registered walk-forward orchestration, all-cell stress and
+   control comparisons, attribution, labelled uncertainty, daily marked
+   evidence and reproducible reporting. Preserve every attempt and veto.
+   Test only affected areas during development. At acceptance repeat
+   resource preflight and full combined regression.
+5. Independent holdout custody and retained tips, licensed point-in-time
+   data, dates, instrument economics, calibrated latency/liquidity/costs
+   and independent review remain outstanding. Never infer approval or
+   freeze G01. B3b qualification and subsequent venue stages remain gated.
+
+## Earlier checkpoint at 593ce2f — superseded below by subsequent increments
 
 Published baseline c8200975984620137bf169d9abfde7085fab77e9. Verified runtime
 tree at 593ce2f5045aaeb4315227b6a69ccc50d044d161 after 18 increments.
