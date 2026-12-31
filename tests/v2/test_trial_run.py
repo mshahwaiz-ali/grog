@@ -128,3 +128,27 @@ def test_exact_drawdown_includes_unrealized_and_fee(tmp_path):
     assert marks["peak"] == "100000" and marks["last"] == "499961/5"
     assert marks["loss"] == "39/5" and marks["fraction"] == "39/500000"
     assert marks["duration_ms"] == 9  # Last equal peak at +5, final mark at +14.
+
+
+def test_financial_bridge_and_funnel(tmp_path):
+    args = args_for(tmp_path, closeout=True, partial=True)
+    result = run_trial(**args)
+    body = json.loads((args["artifacts"] / result.artifact).read_bytes())
+    assert body["verdict"] == "INSUFFICIENT" and body["evidence"] == "SYNTHETIC"
+    assert body["decisions"] == {"warmup-or-zero-atr": 99, "signal": 1}
+    assert body["execution"] == dict(submitted=1, unfilled=0, partial=1, full=0,
+                                     closed=1, long=1, short=0)
+    report = body["economics"]
+    assert report["currency"] == "USD" and report["opening"] == "100000"
+    assert report["gross"] == "1/10" and report["fees"] == "4"
+    assert report["net"] == report["expectancy"] == "-39/10"
+    assert report["closing"] == "999961/10"
+    assert report["turnover"] == "223/10" and report["break_even_cost_per_turnover"] == "1/223"
+
+
+def test_no_signal_has_no_invented_returns(tmp_path):
+    args = args_for(tmp_path, breakout=False)
+    result = run_trial(**args)
+    body = json.loads((args["artifacts"] / result.artifact).read_bytes())
+    assert body["decisions"] == {"warmup-or-zero-atr": 99, "no-signal": 1}
+    assert not body["trips"] and "economics" not in body

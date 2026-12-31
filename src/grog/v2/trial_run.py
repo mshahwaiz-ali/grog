@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import Counter
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from hashlib import sha256
@@ -12,6 +13,7 @@ from grog.domain.ids import canonical_json
 from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, genesis
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest
+from grog.v2.evaluation import summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
@@ -127,11 +129,51 @@ def _halt(gate, reason):
     return Lifecycle(gate, row[0]) if row else None
 
 
+def _summarize(body, gate, history, result):
+    with gate._transaction() as db:
+        breaches = Counter(
+            reason for (row,) in db.execute(
+                """SELECT reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
+            ) for reason in json.loads(row)[-1]
+        )
+    body["breached_mark_counts"] = breaches
+    metrics = summarize(result.trips, unresolved=0, hard_violations=breaches["hard"])
+    opening = Fraction(gate.policy.book.initial)
+    _require(opening + metrics.net == result.cash == Fraction(body["marks"]["last"]),
+             "marked closing reconciliation")
+    body["economics"] = dict(
+        currency=gate.policy.book.contract.account_currency, opening=str(opening),
+        closing=str(result.cash), gross=str(metrics.gross), fees=str(metrics.costs),
+        net=str(metrics.net), turnover=str(metrics.turnover),
+        expectancy=None if metrics.expectancy is None else str(metrics.expectancy),
+        mean_r=None if metrics.mean_r is None else str(metrics.mean_r),
+        hit_rate=None if metrics.hit_rate is None else str(metrics.hit_rate),
+        profit_factor=None if metrics.profit_factor is None else str(metrics.profit_factor),
+        break_even_cost_per_turnover=(str(metrics.gross / metrics.turnover)
+                                      if metrics.turnover else None),
+    )
+    cycles = [row.closed for row in history.cycles]
+    body["execution"] = dict(
+        submitted=len(cycles), unfilled=result.unfilled,
+        partial=sum(0 < c.proof.filled < c.request.quantity for c in cycles),
+        full=sum(c.proof.filled == c.request.quantity for c in cycles),
+        closed=metrics.trips, long=sum(trip.side == 1 for trip in result.trips),
+        short=sum(trip.side == -1 for trip in result.trips),
+    )
+
+
 def _replay(registry, attempt, expected_tip, accounts, options, body):
     gate = options["gate"]
     tip = genesis(gate.policy)
     cursor = 0
-    with open_first(registry, attempt, expected_tip=expected_tip, checked=True, **options) as (
+    reasons = Counter()
+    body["decisions"] = reasons
+
+    def trace(intent):
+        reasons[intent.reason] += 1
+
+    with open_first(registry, attempt, expected_tip=expected_tip, checked=True,
+                    _trace=trace, **options) as (
         life, steps,
     ):
         if life is None:
@@ -139,11 +181,12 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
             return Outcome.COMPLETE, "no signal"
         for step in steps:
             p = steps.statement.proof
-            if (step.frame and not p.position and p.phase in ("EXPIRED", "CANCELLED", "FILLED")
-                    and not gate.status().halted):
-                proposal = decide(options["strategy"], step.frame, occupied=False,
-                                  short_allowed=options["short_allowed"],
-                                  entries_allowed=step.before_cutoff)
+            if step.frame:
+                occupied = bool(p.position or p.phase not in ("EXPIRED", "CANCELLED", "FILLED"))
+                enabled = step.before_cutoff and not gate.status().halted
+                proposal = decide(options["strategy"], step.frame, occupied=occupied,
+                                  short_allowed=options["short_allowed"], entries_allowed=enabled)
+                trace(proposal)
                 if proposal.action is Action.ENTER:
                     _require(cursor < len(accounts), "missing account snapshot")
                     life, history = steps.rotate(p, accounts[cursor], archive_tip=tip)
@@ -166,6 +209,7 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
         _require(result.cash == proof.cash, "closing cash mismatch")
         body.update(archive=h.tip, store=recovery_pin(life), cash=str(result.cash),
                     unfilled=result.unfilled, trips=[_trip(t) for t in result.trips])
+        _summarize(body, gate, h, result)
         if result.halted:
             return Outcome.FAILED, "halted"
         return Outcome.COMPLETE, "reconciled synthetic replay"
@@ -194,7 +238,12 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
     claim = _claim(registry, attempt, expected_tip, gate, options["snapshot"], accounts)
+    manifest = record.manifest
+    part = registry.plan.partition(manifest.phase, manifest.fold)
     body = dict(schema="checked-h1-result-v1", attempt=attempt, registry=expected_tip, claim=claim,
+                evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
+                window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
+                strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 policy=gate.policy.key, qualified=False, trips=[])
     try:
         outcome, reason = _replay(registry, attempt, expected_tip, accounts, options, body)
@@ -208,7 +257,9 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
                 body["store"] = recovery_pin(life)
             except ValueError:
                 body["store"] = None
-    body.update(outcome=outcome, reason=reason)
+    body.update(outcome=outcome, reason=reason,
+                verdict="INSUFFICIENT" if outcome is Outcome.COMPLETE else "REJECT",
+                criterion="synthetic evidence only" if outcome is Outcome.COMPLETE else reason)
     digest = _publish(artifacts, body)
     tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
     return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))

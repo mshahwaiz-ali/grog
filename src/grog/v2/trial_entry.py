@@ -247,7 +247,7 @@ class _Remaining:
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
-                snapshot: Snapshot, checked=False):
+                snapshot: Snapshot, checked=False, _trace=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -296,6 +296,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 continue
             intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
                             entries_allowed=step.before_cutoff)
+            if _trace is not None:
+                _trace(intent)
             if intent.action is not Action.ENTER:
                 continue
             q = step.observation
