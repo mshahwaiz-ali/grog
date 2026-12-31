@@ -763,8 +763,10 @@ class Lifecycle:
                 result = self._reduce(db, ctx, result, stamp.received_time_ms)
             return result
 
-    def backup(self, path: Path, expected_tip: str, now: int):
+    def backup(self, path: Path, expected_tip: str, now: int, *, expected_store=None):
         """Publish an independently checked disarmed recovery copy, never overwrite a store."""
+        from grog.v2.recovery_pin import _checkpoint
+
         _require(path.suffix == ".grogrisk", "backup suffix")
         with TemporaryDirectory(dir=path.parent) as temp:
             target = Path(temp) / "restored.grogrisk"
@@ -775,6 +777,11 @@ class Lifecycle:
             ):
                 src.backup(dst)
                 _require(dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "integrity")
+                if read_profile(dst) or expected_store is not None:
+                    _require(expected_store == _checkpoint(self, dst), "wrong store checkpoint")
+                    latest = dst.execute("SELECT max(at) FROM quotes").fetchone()[0]
+                    clock = dst.execute("SELECT clock FROM control").fetchone()[0]
+                    _require(now >= max(latest or 0, clock), "restore clock regression")
             restored = Lifecycle(Gate(target, self.gate.policy), self.token)
             state = restored.view()
             _require(state.tip == expected_tip and state.at <= now, "wrong checkpoint")
