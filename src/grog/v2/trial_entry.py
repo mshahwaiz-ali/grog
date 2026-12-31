@@ -292,6 +292,13 @@ class _Remaining:
         self._rotate = None
 
 
+def check_epoch_window(gate, window):
+    carried = gate.carried()
+    if carried is not None:
+        _require(carried.prior_end_ms is not None and window.start >= carried.prior_end_ms,
+                 "overlapping or undated epoch")
+
+
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
@@ -310,6 +317,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
              and pins["simulator"] == simulator,
              "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
+    check_epoch_window(gate, window)
     life = None
 
     def rotate(step, proof, account, archive_tip):

@@ -417,3 +417,64 @@ def test_no_signal_receipt_cannot_reset_risk_with_substituted_gate(tmp_path):
         db.execute("UPDATE control SET carried=NULL, peak=0")
     with pytest.raises(ValueError, match="prior carry binding"):
         opening(original)
+
+
+@pytest.mark.parametrize("offset", [-1, 0])
+def test_same_contract_window_boundary(tmp_path, offset):
+    from test_trial_entry import H
+
+    first = args_for(tmp_path / "genesis", breakout=False)
+    receipt = run_trial(**first)
+    boundary = 101 * H
+    args = args_for(tmp_path / "next", breakout=False, origin=boundary + offset,
+                    carried_from=_prior(first, receipt))
+    gate = args["gate"]
+    link = gate.carried()
+    assert link.prior_end_ms == boundary and not link.rewarm
+    with gate._transaction() as db:
+        assert db.execute("SELECT clock FROM control").fetchone() == (boundary,)
+    if offset < 0:
+        with pytest.raises(ValueError, match="overlapping or undated epoch"):
+            run_trial(**args)
+        assert not list((tmp_path / "next").glob(".*.claim"))
+        assert gate.status().attempts == 0
+    else:
+        assert run_trial(**args).reason == "no signal"
+    data = json.loads(link.to_json())
+    assert data["schema"] == "carried-risk-v2"
+    for bad in (None, True, -1):
+        with pytest.raises(ValueError, match="carried risk"):
+            CarriedRisk.from_json(json.dumps(data | {"prior_end_ms": bad}))
+
+
+def test_carry_is_bound_to_checked_destination(tmp_path):
+    args = args_for(tmp_path / "epoch", breakout=False)
+    receipt = run_trial(**args)
+    policy = args["gate"].policy
+    book = replace(policy.book, run="intended")
+
+    def carry(destination):
+        return authenticate_opening(
+            args["registry"], args["attempt"], expected_tip=receipt.tip,
+            artifacts=args["artifacts"], book=destination, prior_gate=args["gate"], now=1)
+
+    with pytest.raises(ValueError, match="changed contract identity"):
+        carry(replace(book, contract=replace(book.contract, multiplier=Decimal(2))))
+    link = carry(book)
+    assert CarriedRisk.from_json(link.to_json()) == link
+    path = tmp_path / "later.grogrisk"
+    for wrong in (replace(book, run="other"), replace(book, margin_per_step=Decimal(1))):
+        with pytest.raises(ValueError, match="carried scope mismatch"):
+            Gate.create(path, replace(policy, book=wrong), carried=link)
+        assert not path.exists()
+    gate = Gate.create(path, replace(policy, book=book), carried=link)
+    assert gate.carried() == link
+    with gate._transaction() as db:
+        db.execute("UPDATE control SET clock=clock-1")
+    with pytest.raises(ValueError, match="carried clock regression"):
+        gate.carried()
+    with gate._transaction() as db:
+        db.execute("UPDATE control SET clock=clock+1, carried=?",
+                   (replace(link, next_scope="a" * 64).to_json(),))
+    with pytest.raises(ValueError, match="carried scope mismatch"):
+        gate.carried()

@@ -25,7 +25,7 @@ from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require
 from grog.v2.strategy import Action, decide
-from grog.v2.trial_entry import open_first, simulator_pin
+from grog.v2.trial_entry import check_epoch_window, open_first, simulator_pin
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,6 +465,7 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
     manifest = record.manifest
     part = registry.plan.partition(manifest.phase, manifest.fold)
+    check_epoch_window(gate, part.window)
     body = dict(schema=schema, attempt=attempt, registry=expected_tip,
                 evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
                 window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
@@ -554,7 +555,10 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
     _require(nxt.known_at <= now, "unknown metadata")
     same_contract = nxt.grid.identity.contract_id == contract.grid.identity.contract_id
     rewarm = False
-    if not same_contract:
+    if same_contract:
+        _require(nxt.grid == contract.grid and nxt.multiplier == contract.multiplier,
+                 "changed contract identity")
+    else:
         contract_boundary(contract, nxt)
         rewarm = True
     status = prior_gate.status()
@@ -615,6 +619,7 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         cash_units, peak, daily, weekly, halted, contract.account, contract.account_currency,
         prior.max_age, prior.gap_ticks, prior.round_trip_fee, prior.buffer, prior.max_spread,
         prior.risk_periods, prior.key, attempt, expected_tip, receipt.artifact, rewarm,
+        registry.plan.partition(manifest.phase, manifest.fold).window.end, book.scope,
     )
 
 

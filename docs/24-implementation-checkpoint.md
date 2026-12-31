@@ -2,7 +2,17 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — realized excess loss and halted financial evidence
+## Current continuation — dated carry and destination identity
+
+Baseline 56fcf30. **8/15 accepted (53.3%). B3a partial. G01 draft.**
+Authenticated carried-risk-v2 pins the prior partition end and exact
+destination book. Registered entry rejects overlap before replay,
+including on the same contract and on idle windows. See [31](31-b3a.md).
+Separate matrix accounts are still independent. Next address policy
+preregistration for dynamically funded forward windows, S1 restart
+parity and remaining stress cases. Preserve five stashes. Synthetic only.
+
+## Prior continuation — realized excess loss and halted financial evidence
 
 Baseline b8141d5. **8/15 accepted (53.3%). B3a partial. G01 draft.**
 See [31](31-b3a.md) for distinct gap, depth, silence and latency cases.

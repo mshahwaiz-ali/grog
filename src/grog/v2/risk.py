@@ -252,8 +252,16 @@ class CarriedRisk:
     prior_tip: str
     prior_artifact: str
     rewarm: bool
+    prior_end_ms: int | None = None
+    next_scope: str | None = None
 
     def __post_init__(self):
+        if self.prior_end_ms is not None:
+            _uint("prior end", self.prior_end_ms, 1)
+            _require(type(self.next_scope) is str and len(self.next_scope) == 64
+                     and set(self.next_scope) <= set("0123456789abcdef"), "opening scope")
+        else:
+            _require(self.next_scope is None, "undated opening scope")
         _uint("cash", self.cash, 1)
         _uint("peak", self.peak, 1)
         _uint("daily", self.daily_base, 1)
@@ -277,7 +285,12 @@ class CarriedRisk:
 
     def to_json(self) -> str:
         body = asdict(self)
-        body["schema"] = "carried-risk-v1"
+        if self.prior_end_ms is None:
+            body.pop("prior_end_ms")
+            body.pop("next_scope")
+            body["schema"] = "carried-risk-v1"
+        else:
+            body["schema"] = "carried-risk-v2"
         body["risk_periods"] = [list(pair) for pair in self.risk_periods]
         return canonical_json(body)
 
@@ -285,7 +298,13 @@ class CarriedRisk:
     def from_json(cls, raw: str):
         try:
             data = json.loads(raw)
-            _require(type(data) is dict and data.get("schema") == "carried-risk-v1", "carried risk")
+            _require(type(data) is dict, "carried risk")
+            if data.get("schema") == "carried-risk-v2":
+                _require(data.get("prior_end_ms") is not None, "missing prior end")
+            else:
+                _require(data.get("schema") == "carried-risk-v1"
+                         and not {"prior_end_ms", "next_scope"}.intersection(data),
+                         "carried risk")
             periods = data.pop("risk_periods")
             data.pop("schema")
             _require(type(periods) is list and all(
@@ -327,6 +346,8 @@ class Gate:
                 "carried policy",
             )
             _require(policy.risk_periods == carried.risk_periods, "carried calendar")
+            if carried.next_scope is not None:
+                _require(carried.next_scope == policy.book.scope, "carried scope mismatch")
             halted, peak = int(carried.halted), carried.peak
             daily, weekly, link = carried.daily_base, carried.weekly_base, carried.to_json()
         with path.open("xb"):
@@ -341,8 +362,9 @@ class Gate:
             )
             db.execute(
                 "INSERT INTO control(id,policy,halted,clock,peak,daily_base,weekly_base,carried)"
-                " VALUES(1,?,?,0,?,?,?,?)",
-                (policy.key, halted, peak, daily, weekly, link),
+                " VALUES(1,?,?,?,?,?,?,?)",
+                (policy.key, halted, (carried.prior_end_ms or 0) if carried else 0,
+                 peak, daily, weekly, link),
             )
             db.execute("CREATE TABLE intents(token TEXT PRIMARY KEY,request,snapshot,created)")
             db.execute(
@@ -410,10 +432,14 @@ class Gate:
 
     def carried(self) -> CarriedRisk | None:
         with self._transaction() as db:
-            raw = db.execute("SELECT carried FROM control WHERE id=1").fetchone()[0]
+            raw, clock = db.execute("SELECT carried,clock FROM control WHERE id=1").fetchone()
         if raw is None:
             return None
-        return CarriedRisk.from_json(raw)
+        link = CarriedRisk.from_json(raw)
+        if link.prior_end_ms is not None:
+            _require(link.next_scope == self.policy.book.scope, "carried scope mismatch")
+            _require(type(clock) is int and clock >= link.prior_end_ms, "carried clock regression")
+        return link
 
     @staticmethod
     def _audit(db, reason, now):
