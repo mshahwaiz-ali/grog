@@ -18,32 +18,36 @@ from grog.v2.trial_run import run_trial
 from grog.v2.trial_study import run_study
 
 
-def roster(root, *, full=False, omit=0, duplicate=False):
+def roster(root, *, full=False, omit=0, duplicate=False, folds=1):
     calendar = tuple(SessionWindow(start, start + 101 * H, start + 100 * H + 10)
-                     for start in (0, 102 * H))
+                     for start in range(0, 204 * folds * H, 102 * H))
     strategies = [Strategy(Rule.FLAT), Strategy(Rule.S2)]
     if full:
         strategies = [Strategy(Rule.S2, c, a) for c in CHANNELS for a in (3, 4, 5)]
         strategies.extend(Strategy(rule) for rule in (Rule.EMA, Rule.MOMENTUM, Rule.FLAT))
     strategies = {s.key: s for s in strategies}
     manifests, parts, by_phase, profiles = [], [], {}, {}
-    for phase, session in zip((r.Phase.TRAIN, r.Phase.FORWARD), calendar, strict=True):
-        args = args_for(root / phase.value, origin=session.start, phase=phase,
+    for ordinal, session in enumerate(calendar):
+        fold = ordinal // 2
+        phase = r.Phase.FORWARD if ordinal % 2 else r.Phase.TRAIN
+        args = args_for(root / f"{fold}-{phase.value}", origin=session.start, phase=phase,
                         calendar=calendar, closeout=True)
         seed = args.pop("registry")
         base = seed.view(args.pop("expected_tip")).attempts[0].manifest
         args.pop("attempt")
         parts.append(seed.plan.partition(phase, 0))
-        by_phase[phase] = args
+        by_phase[fold, phase] = args
         for stress in (tuple(Stress) if full else (Stress.BASE,)):
             friction = replace(F, case=stress)
             for key in strategies:
                 pins = dict(base.pins)
                 pins.update(strategy=key, simulator=simulator_pin(friction, False, checked=True))
-                m = replace(base, attempt=f"cell-{len(manifests)}", pins=tuple(pins.items()))
+                m = replace(base, fold=fold, attempt=f"cell-{len(manifests)}",
+                            pins=tuple(pins.items()))
                 profiles[m.profile] = friction
                 manifests.append(m)
-    plan = replace(seed.plan, folds=(r.Fold(*parts),), trials=tuple(sorted(strategies)),
+    pairs = tuple(r.Fold(parts[i], parts[i + 1]) for i in range(0, len(parts), 2))
+    plan = replace(seed.plan, folds=pairs, trials=tuple(sorted(strategies)),
                    profiles=tuple(sorted(profiles)))
     active = r.Registry.create(root / "study.grogresearch", plan)
     tip = plan.key
@@ -55,7 +59,7 @@ def roster(root, *, full=False, omit=0, duplicate=False):
     folder.mkdir()
 
     def execute(registry, m, before):
-        args = by_phase[m.phase].copy()
+        args = by_phase[m.fold, m.phase].copy()
         policy = args["gate"].policy
         ledger = root / f"{m.attempt}.grogledger"
         create_empty(ledger, policy.book)

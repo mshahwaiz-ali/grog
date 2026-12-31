@@ -2,7 +2,15 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — filled S1 rolls and H1 study matrix
+## Current continuation — financial reports and gate identity
+
+Baseline 7fdc44e. **8/15 accepted (53.3%). B3a partial. G01 draft.**
+Synthetic study reporting checks exact trip economics, idle sessions and
+per-fold intervals. Forward accounts are independent. New claims bind
+opening carry and original local gate. Old evidence remains readable but
+cannot establish the new opening binding. See [31](31-b3a.md).
+
+## Prior continuation — filled S1 rolls and H1 study matrix
 
 Baseline 9138036. **8/15 accepted (53.3%). B3a partial. G01 draft.**
 Three distinct synthetic S1 contracts filled and closed. H1 development

@@ -113,6 +113,12 @@ def _verify_claim(registry, key, body):
         _require(marker.is_file() and not marker.is_symlink()
                  and json.loads(marker.read_bytes()) == _digest_body(body),
                  "prepared evidence mismatch")
+    return claim
+
+
+def _carry_digest(gate):
+    carried = gate.carried()
+    return _digest(["trial-carry-v1", asdict(carried) if carried else None])
 
 
 def _digest_body(body):
@@ -439,7 +445,8 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
                 window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
-                policy=gate.policy.key, qualified=False, trips=[])
+                policy=gate.policy.key, opening_carry=_carry_digest(gate),
+                qualified=False, trips=[])
     if "contract_expiry_ms" in options:
         expiry = options.pop("contract_expiry_ms")
         contract = gate.policy.book.contract
@@ -500,7 +507,10 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
     receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
     body = _verify_artifact(artifacts, attempt, receipt, registry.plan)
     _require("claim" in body, "missing claim")
-    _verify_claim(registry, attempt, body)
+    claim = _verify_claim(registry, attempt, body)
+    _require(claim.get("gate") == _identity(prior_gate.path), "prior gate identity")
+    _require(claim["header"].get("opening_carry") == _carry_digest(prior_gate),
+             "prior carry binding")
     _require(body.get("qualified") is False and body.get("evidence") == "SYNTHETIC",
              "synthetic evidence")
     record = _registered(registry, expected_tip, attempt)
@@ -678,6 +688,7 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
         _require(claim["schema"] == "trial-claim-v2" and claim["attempt"] == attempt
                  and claim["before"] == expected_tip and claim["plan"] == registry.plan.key
                  and claim["policy"] == gate.policy.key and claim["gate"] == _identity(gate.path)
+                 and claim["header"].get("opening_carry") == _carry_digest(gate)
                  and not artifacts.is_symlink() and claim["folder"] == _identity(artifacts),
                  "recovery binding")
         marker = path.with_suffix(".prepared")

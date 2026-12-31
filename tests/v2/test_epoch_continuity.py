@@ -391,3 +391,29 @@ def test_partial_fill_at_contract_expiry(tmp_path):
     assert body["position"] == 1 and body["pending"] == 0
     assert body["expiry_state"]["reduce_at"] < expiry
     assert body["halted"] and gate.status().halted and not body["trips"]
+
+
+def test_no_signal_receipt_cannot_reset_risk_with_substituted_gate(tmp_path):
+    from test_trial_entry import H
+
+    first = args_for(tmp_path / "first", closeout=True)
+    receipt = run_trial(**first)
+    idle = args_for(tmp_path / "idle", breakout=False, origin=102 * H,
+                    initial=Decimal("99992.2"), carried_from=_prior(first, receipt))
+    result = run_trial(**idle)
+    original = idle["gate"]
+    assert original.carried().peak > original.carried().cash
+
+    def opening(gate):
+        return authenticate_opening(
+            idle["registry"], idle["attempt"], expected_tip=result.tip, artifacts=idle["artifacts"],
+            prior_gate=gate, book=original.policy.book, now=204 * H)
+
+    assert opening(original).peak == 10_000_000
+    fresh = Gate.create(tmp_path / "fresh.grogrisk", original.policy)
+    with pytest.raises(ValueError, match="prior gate identity"):
+        opening(fresh)
+    with original._transaction() as db:
+        db.execute("UPDATE control SET carried=NULL, peak=0")
+    with pytest.raises(ValueError, match="prior carry binding"):
+        opening(original)
