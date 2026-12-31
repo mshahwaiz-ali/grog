@@ -1,6 +1,6 @@
 # 21 · First study protocol G01
 
-**Draft to freeze before results.** No data imported or strategy tested. Can a fixed H1 breakout produce positive net expectancy on a specific gold contract at affordable size? The fallback earns zero trading P&L. Profit maximization without a loss constraint is outside the objective.
+**Draft pending freeze.** [Synthetic engineering runs](31-b3a.md) exist. No qualifying historical G01 result has been established. Can a fixed H1 breakout produce positive net expectancy on a specific gold contract at affordable size? The fallback earns zero trading P&L. Profit maximization without a loss constraint is outside the objective.
 
 ## What success means
 
@@ -13,6 +13,15 @@ Before running, assign an experiment ID and record immutable versions for code, 
 - Account currency, starting balance, zero external flows, permitted sides, order type, volume steps and capacity. Use one dated contract at a time. Freeze a calendar-based switch schedule known in advance, close before switch, warm up on actual new series history and never fill on a stitched price.
 - Exact UTC windows, session anchor, scheduled news source as known then, blackout intervals, entry expiry, flatten lead, quote age/spread limits and gap policy. Unknown calendar blocks entries. No discretionary exclusions of losing dates.
 - Tick economics, settlement FX timestamps, margin tiers, all fees, latency distribution, empirical slippage and executable size by side/session. Version seeds, clock resolution, bootstrap implementation and reviewer. Missing inputs permit labelled exploration only.
+
+### Open design questions before freeze
+
+The [review](32-v2-reassessment.md) and [proposed evidence plan](33-b3a-implementation-plan.md) leave the central rule and thresholds unchanged. Resolve the following in the versioned freeze sheet before scoring.
+
+- Map each nominal month boundary below to disjoint fit, purge, embargo and evaluation intervals in actual session time. Specify which side supplies the embargo, the maximum holding and exit latency horizon, and which earlier observations are available solely for warm-up. Do not double count intervals or use an evaluation outcome to fit its own assumptions.
+- Pin the first eligible bar after initial warm-up, every roll and each data gap. Record indicator-only history separately from scored opportunities. Show actual eligible time, idle sessions and the feasibility of the trip count before considering the separate evaluation year.
+- Identify the exact forward predecessor for each strategy and stress path. Keep training cash separate. Pair on common dates, genesis, economic assumptions and rules. Report differences in actual exposure, execution semantics and feasibility. Exclude incomparable S1 paths from rankings and retain all vetoes and failed attempts.
+- Freeze paired resampling, conditional cost estimates, missing-input handling, rounding and the comparison to zero. An attribution study of costs relative to ATR does not introduce a filter in G01. Any challenger needs separate preregistration and fresh evaluation data.
 
 ### Causal rules supplementing [05](05-strategies.md)
 

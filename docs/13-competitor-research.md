@@ -2,6 +2,8 @@
 
 2026-12-31 design research. Distinguish publicly described features from audited performance. No commercial robots purchased, installed or independently backtested in this phase.
 
+See [32](32-v2-reassessment.md) for the comparison against the implemented offline core. It pairs each feature with a GROG experiment, including consumption of available depth, contract rolls, delayed pricing, data truncation and missed-trade stress. [33](33-b3a-implementation-plan.md) specifies the proposed evidence before relying on any of these capabilities.
+
 | Product/platform | Observable approach / lesson | GROG decision |
 |---|---|---|
 | MetaTrader 5 Expert Advisors / MQL5 Market gold EAs | Commercial gold products commonly advertise trend, breakout, indicator combinations, news filters, grids or money management. Native strategy tester and order/deal events offer useful engineering references. | Adopt tested lifecycle and execution concepts, not seller parameters or returns. Reject recovery grids/martingale; qualify EA permission at actual broker. |

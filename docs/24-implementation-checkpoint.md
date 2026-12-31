@@ -1,8 +1,16 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
+31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — dated carry and destination identity
+## Current continuation — research and planning review
+
+Reviewed local and GitHub main at `181201891568371d950cf7102d9bc577c2f37dfe`, clean at inspection with five stashes. Repository Python 3.11.16. This update changes documentation only. No test suite or strategy replay was run for this review. The earlier 1,264-test run and subsequent focused checks remain historical.
+
+- [32 · What is worth building next?](32-v2-reassessment.md) records the source audit, competing systems, primary references, cost and venue constraints, and how to interpret the old one-fold fixture. All 72 referenced artifact hashes matched local files. Gross less fees reconciled to the closing cash change in all 54 filled cells. The 9 ms primary holding period cannot establish H1 performance.
+- [33 · Implementation plan](33-b3a-implementation-plan.md) gives ten findings, five proposed batches and falsification cases. Begin with one-factor comparisons and common terminal verification. Next prove dynamically funded forward windows without weakening the exact policy binding. Keep separate paths for each strategy and stress case. Preserve S1 restart, multi-roll, stress, uncertainty, custody and capacity obligations.
+- Retain the offline boundary. Contract terms, machine-trading approval, data rights, usable history, qualified costs and independent review are unresolved. No holdout, broker, demo or funded access. No acceptance change.
+
+## Prior continuation — dated carry and destination identity
 
 Baseline 56fcf30. **8/15 accepted (53.3%). B3a partial. G01 draft.**
 Authenticated carried-risk-v2 pins the prior partition end and exact

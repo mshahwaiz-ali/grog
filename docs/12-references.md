@@ -2,6 +2,8 @@
 
 Research reset 2026-12-31. Sources support feasibility or hypotheses, not GROG profitability. Recheck dated legal rules, contracts, software versions and commercial terms before implementation or release. No external dataset or broker credentials were acquired during the reset.
 
+[32 · Research update](32-v2-reassessment.md) records the additional sources beside the claims they support, including PMEX contract terms, execution and reconciliation models, trading-cost benchmarks, intraday gold evidence and competing findings on volatility scaling. Use the linked primary documents for current terms and record the effective version before qualification.
+
 ## Venue and regulatory primary sources
 
 - State Bank of Pakistan, EPD Circular Letter No. 08 of 2022, 18 May 2022, offshore forex/margin/CFD trading platforms: https://archive.sbp.org.pk/epd/2022/FECL8.htm . Read the operative circular and applicable Foreign Exchange Regulation Act provisions; no offshore funding workaround.

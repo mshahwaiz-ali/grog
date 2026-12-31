@@ -2,7 +2,11 @@
 
 **Decision for the owner** — Keep GROG and its Git history. Build the order and accounting path separately from the signal application. First prove that one realistic trade can be priced, protected and reconciled. Then ask whether repeating a simple rule earns enough after costs. Spend nothing on a GUI, commercial robot or live integration at this stage.
 
-## What the repository actually contains
+## Feasibility checkpoint at 1812018
+
+The historical USD Gold terms introduce a USD quote and PKR cash settlement. Existing V2 entry restrictions cannot represent that combination end to end. [32](32-v2-reassessment.md) traces the constraints and a one-tick conversion example. Require dated terms, a broker quantity mapping and a reproducible statement before declaring even the minimum ticket affordable. Use the independent synthetic worksheet in [33](33-b3a-implementation-plan.md) for development only. No enquiry has been sent in this review.
+
+## Historical repository snapshot at 23ca7cb
 
 Local main and GitHub HEAD/main matched at 23ca7cb64db0a9ebcb8fbddfb1b0e22b74787b4d before this edit. Git shows no src or tests diff from the V1 baseline 060fc32. The previous rewrite already establishes V2. [Settings](../src/grog/settings.py) rejects execution and [replay](../src/grog/replay/runner.py) uses S1 with ordered ticks and indeterminate gaps. Keep those as regression evidence. Switching a flag or treating an S1 result as a broker fill would invalidate the comparison.
 

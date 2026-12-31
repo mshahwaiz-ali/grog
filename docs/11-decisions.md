@@ -49,3 +49,7 @@ Selected, 2026-12-31: opening a later synthetic epoch from terminal cash must ke
 ### V2-19 — a registered FINISH hash is not terminal evidence
 
 Selected, 2026-12-31: `run_registered_walk` accepts a cell only after `read_receipt` matches the registry tip to a claimed artifact. The claim file must name the same attempt, plan and pre-finish tip. A placeholder digest such as sixty-four `a` characters does not finish the walk. Missing claims are rejected. This is still the trusted offline registry, not an external attestation, and it does not accept B3a.
+
+### V2-20 — proposed priorities after the offline research review
+
+Proposal, 2026-12-31. [32](32-v2-reassessment.md) finds that a short generated exit, independent starting accounts and unqualified trading costs cannot answer the G01 question. [33](33-b3a-implementation-plan.md) proposes isolated comparisons, precommitted forward chains, causal snapshots, multi-session recovery and cost attribution. Validate instrument affordability separately. Preserve V2-16 through V2-19, the current lock, execution authority, strategy parameters and risk limits. No release gate changes. A different filter, horizon, risk policy or venue requires its own evidence and decision before use. This record grants no implementation, market or publication authority.

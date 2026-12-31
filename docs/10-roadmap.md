@@ -1,6 +1,6 @@
 # Implementation roadmap and stage gates
 
-Current phase: B0 accepted on owner-reported evidence; T0 offline experiments completed. The original candidate remains in Git. B1 passed synthetic engineering review. Approved T0 documentation published at e8ab3e3. See [26](26-b1.md) and [B2a](27-b2a.md). See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). No external execution or qualified strategy exists.
+**Current phase.** B3a offline research is partial. Eight of 15 cards are accepted through B2d. [24](24-implementation-checkpoint.md) tracks current evidence. [31](31-b3a.md) records the synthetic work. G01 is a draft and V0 remains open. No qualified strategy or external execution route exists.
 
 | Stage | Work | Required evidence before progression |
 |---|---|---|
@@ -20,10 +20,20 @@ Venue/API/data blockers do not prevent isolated B0–B2 development or explorato
 
 At each milestone: inspect current source, define tests and scope; implement minimal changes; record source/commit, test counts/skips, environment, assumptions, unresolved issues and next gate. Keep Git changes scoped; no invented pass counts. Do not migrate production or use unrelated credentials. Local verification commands should be labeled read-only or state-changing and target local checkout only.
 
-Next action — after [B2d synthetic integration](30-b2d.md), implement B3a causal strategy controls, experiment registration and holdout isolation. Preserve G01 as a draft until its missing data and economics are documented. No fresh clone, MT5 installation or broker funding is required.
+## Next offline work
+
+Follow the proposed [implementation plan](33-b3a-implementation-plan.md) and [research rationale](32-v2-reassessment.md). These are subdivisions of the current work and a separate V0 feasibility exercise. They do not add cards or change release criteria.
+
+1. Separate strategy comparisons from friction changes. Validate the evidence behind terminal results and every planned control.
+2. Bind a single causal forward account per strategy and stress path. Keep training separate and prove continuity even with interleaved terminal writes.
+3. Exercise genuine multi-session holds, repeated rolls, incidents, recovery and bounded resources.
+4. Explain all costs, marked daily risk, adverse losses and uncertainty over verified paths.
+5. Independently check synthetic contract affordability and FX accounting off the order path. Start the V0 evidence checklist in parallel. Keep unresolved facts explicitly unknown.
+
+Continue to require qualified economics and a frozen protocol for B3b. Synthetic runs, vendor claims and public price charts confer no rights to data, holdout or account access.
 
 The initial D0 review records the official PMEX machine-trading gate, named commercial product comparisons, market-data candidates and exact source references. Remaining account/venue-specific questions require written external evidence; offline B0–B2 can proceed without them. No tests, actual broker connection, data acquisition, account opening or trade execution are claimed by D0. Scope of static audit: repository-wide inventory and focused review, not formal line-by-line certification; characterize and review modules before changing them.
 
-## D0 documentation cleanup and B0 handoff
+## Historical D0 documentation cleanup and B0 handoff
 
-The V1 documentation snapshot is isolated in [archive](archive/README.md). The [module disposition map](19-module-disposition.md) covers the complete non-documentation tree and proposed new capabilities with acceptance gates. D0 did not run or modify source or tests. B0 environment observation (owner output, 2026-12-31): Ubuntu host python3 3.14.4, uv 0.14.0, repository .python-version 3.11, 4.6 GiB available memory and nearly full 4 GiB swap at the time of inspection. Recheck memory and installed supported interpreter; use the pinned 3.11 baseline, locked dependencies, disposable state and sequential/controlled test workload. Do not change host Python or run heavy research until resource conditions are understood. Owner reported 883 passing baseline tests, clean Ruff and Python 3.11.16. T0 completed in a separate disposable environment; native V2 candidate characterization passed 39 focused tests, but B1 and combined regression remain unaccepted. See 24 and 25. No physical source deletion or lock changes are authorized by this decision.
+The V1 documentation snapshot is isolated in [archive](archive/README.md). The [module disposition map](19-module-disposition.md) covers the original non-documentation tree and migration gates. D0 did not run or modify source or tests. At B0 the owner reported Ubuntu host Python 3.14.4, uv 0.14.0, repository Python 3.11.16, 4.6 GiB available memory, nearly full 4 GiB swap, 883 passing tests and clean Ruff. T0 ran separately. Its 39 focused native characterization tests predated B1 acceptance. Recheck resources before heavy work. Use the locked project environment, disposable state and controlled workloads. Preserve host Python and source history.

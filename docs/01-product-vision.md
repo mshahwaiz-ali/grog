@@ -31,6 +31,8 @@ No compulsory GUI, social trading, multi-asset diversification, copy trading, AI
 
 RESEARCH and SIMULATION cannot send broker orders. SHADOW observes a real feed and records virtual decisions. DEMO sends orders only through an independently qualified demo adapter and verified account; manual arming authorizes the bounded session, not each trade. LIVE is a separate future release/approval, not a boolean toggle or fallback. See [execution](16-execution-and-venues.md) and [validation](08-validation.md).
 
-Current state: legacy V1 remains intact; an isolated offline V2 domain candidate exists but is unaccepted. T0 experiments completed and the GROG-owned core selected, not implemented. No actual dataset, execution venue, strategy, V2 trading runtime or profitability is certified. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md).
+**Current state.** Legacy V1 is preserved. The GROG-owned V2 core has passed the offline B1 through B2d gates. [B3a](31-b3a.md) is partial. Real market data, venue eligibility, trading performance and live readiness remain unqualified. See [24](24-implementation-checkpoint.md) for current evidence and [25](25-t0-evaluation.md) for the framework evaluation.
+
+**What an operator should be able to verify.** Follow one opportunity from the data available at decision time through the risk decision, executable price, fill or abstention and reconciled account outcome. Show the cost of trading, the reason for every veto and the loss beyond planned risk when a gap occurs. A day with no affordable setup is a valid result. See [32](32-v2-reassessment.md) for the measures and alternatives.
 
 The local simulator may exercise autonomous entry, management and exit immediately after the internal safety gates are implemented. External demo execution is separately gated by current applicable Exchange and broker authorization; a demo account is not by itself permission for machine trading.

@@ -2,6 +2,8 @@
 
 Date 2026-12-31. Evidence classes: official regulatory/technical documentation supports rules and capabilities; academic studies motivate hypotheses and validation; vendor descriptions are marketing evidence; design decisions below are provisional engineering choices; actual GROG performance and venue integration remain untested.
 
+**Follow-up at 1812018.** [32](32-v2-reassessment.md) compares the earlier conclusions with the saved synthetic study, the implemented currency restrictions and external methods. [33](33-b3a-implementation-plan.md) prioritizes causal forward state, comparable controls and cost attribution. The review found no basis for a strategy promotion, a risk increase or a framework switch.
+
 ## What the evidence changes
 
 1. **Venue precedes execution technology.** SBP restrictions on offshore forex/margin/CFD platforms and SECP warnings mean technical XAUUSD access is not legal approval for a Pakistan resident. PMEX is the first domestic regulated futures candidate. Its gold products have contract-specific quantity, settlement, expiry and pricing rules. Actual broker, demo automation permission, API, executable liquidity, historical quote rights and costs are unresolved. No funded venue selected.

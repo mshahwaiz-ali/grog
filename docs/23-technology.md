@@ -2,6 +2,8 @@
 
 **Decision, 31 December 2026.** Select a headless, GROG-owned Python execution/accounting core on Ubuntu. NautilusTrader 1.231.0 remains an isolated comparator, not a runtime dependency or order authority. See [25](25-t0-evaluation.md) for completed T0 evidence and unresolved gates. The independent accounting oracle remains test-only. No broker connection, actual return or production capacity is claimed.
 
+[32 · Technology reassessment](32-v2-reassessment.md) retains the current architecture and project lock. Recheck interpreter support, filesystem durability and measured bottlenecks before a change. The conditional Python 3.13 target still requires its own qualification. The next offline work in [33](33-b3a-implementation-plan.md) requires no new infrastructure.
+
 ## What the system must do well
 
 One personal account, one expiring gold instrument, hourly decisions, continuous protection and fill supervision. A missed fill, a wrong contract multiplier or a cost assumption can reverse the research result. Prioritize accounting, replay fidelity and restart safety over raw throughput. A faster language alone has no demonstrated link to higher net returns. The same choice would apply with an empty repository.
@@ -45,9 +47,11 @@ Run after B0 with separate implementation authorization. Use disposable environm
 
 **Authority contract.** GROG owns the serialized state transition loop, risk budgets and one-use durable approval, order lifecycle, ledger/projections and routing. Exactly one execution port implementation per authorized session; only fake offline port now. Broker facts remain authoritative for future external execution. Persist intent/reservation/authorization before dispatch, bind exact mode/account/instrument/side/quantity/expiry and request hash. Timeout cannot prove rejection; latch UNKNOWN and reconcile, no blind resend. SQLite local transaction is not atomic with venue send. No secondary framework ledger or direct broker bypass. Independent oracle is test-only.
 
-## Acceptance record
+## Historical T0 acceptance record
 
-| Question | Current state |
+Read this table as the state at the T0 decision. Later offline integration evidence is recorded in [27](27-b2a.md), [28](28-b2b.md), [29](29-b2c.md) and [30](30-b2d.md). See [24](24-implementation-checkpoint.md) for the current work.
+
+| Question | State at T0 |
 |---|---|
 | V2 interpreter and framework lock reproducibly install? | Isolated CPython 3.13.15 / NautilusTrader 1.231.0 trial installed; integrated GROG V2 lock and clean reinstall pending |
 | Exact accounting and deterministic replay across restart? | Mixed native results; independent recovery 5/5; integrated B2 ledger not implemented |

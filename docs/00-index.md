@@ -4,9 +4,11 @@ Effective 2026-12-31. The following documents form the active engineering specif
 
 ## Start here
 
-Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 passed the offline engineering gate. See [27 B2a accounting](27-b2a.md) and [28 B2b entry risk](28-b2b.md). See [29 B2c lifecycle and recovery](29-b2c.md) for the simulator and [30 B2d](30-b2d.md) for the offline session. The approved T0 decision was published at e8ab3e3. See [26 B1 implementation and evidence](26-b1.md). V0 remains separate.
+Start with [24 Implementation checkpoint](24-implementation-checkpoint.md) for current status, [31 B3a](31-b3a.md) for dated evidence, [32 V2 reassessment](32-v2-reassessment.md) for the research review and [33 Implementation plan](33-b3a-implementation-plan.md) for the proposed next offline batches. Eight of 15 cards accepted. B3a is partial, G01 remains a draft and V0 is open. The review and plan change no acceptance or permissions.
 
-Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for the next prompt. These supplement the specialized contracts below.
+The [technology decision](23-technology.md) and [T0 evidence](25-t0-evaluation.md) explain the GROG-owned core. Earlier offline gates cover [B1 replay](26-b1.md), [B2a accounting](27-b2a.md), [B2b entry risk](28-b2b.md), [B2c lifecycle and recovery](29-b2c.md) and [B2d session](30-b2d.md).
+
+Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for card boundaries and handoff rules. These supplement the specialized contracts below.
 
 | Document | Canonical responsibility |
 |---|---|
@@ -40,6 +42,8 @@ Read [20 Market decision](20-market-decision.md) for the product and venue choic
 | [29 B2c](29-b2c.md) | Simulated lifecycle and recovery |
 | [30 B2d](30-b2d.md) | Offline command-line session and verification |
 | [31 B3a](31-b3a.md) | Partial offline research primitives and verification gaps |
+| [32 V2 reassessment](32-v2-reassessment.md) | Synthetic economics, external research, competitor capabilities, technology and experiment priorities |
+| [33 Implementation plan](33-b3a-implementation-plan.md) | Proposed offline batches, counterexamples and evidence for review |
 
 ## Historical material
 

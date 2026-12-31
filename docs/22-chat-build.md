@@ -1,6 +1,6 @@
 # 22 · Build GROG one chat at a time
 
-**Current handoff** — D0 reconciled, B0 accepted on owner-reported evidence, T0 experiments completed. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). GROG-owned core selected; Nautilus isolated comparator only. B1 passed the synthetic engineering gate. See [B2a](27-b2a.md). B1 and B2a published at 676d0b5. B2b published at 89b7e2d. B2c published at 454dce2. Read [B2d](30-b2d.md) before B3a. V0 unverified; no measured edge, authorized demo route or live release. Preserve unpublished work when checking main. Never reset a dirty tree to start a chat.
+**Current handoff.** Read [24](24-implementation-checkpoint.md) and [31](31-b3a.md) first. B2d passed its offline gate. B3a remains partial. Use [32](32-v2-reassessment.md) for the review and [33](33-b3a-implementation-plan.md) for the proposed next implementation batches within the authorized card. Begin with isolated comparisons and terminal evidence. The main dependency is one verified forward account per path. Preserve unrelated work and stashes. No external access, qualified edge, demo authority or funded release.
 
 ## Historical B0 prompt (already completed; repeat only if baseline changes or evidence is invalidated)
 
