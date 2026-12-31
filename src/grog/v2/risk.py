@@ -503,6 +503,8 @@ def reconcile(
     path: Path,
     expected_tip: str,
     now: int,
+    *,
+    opening: bool = False,
 ) -> Snapshot:
     """Check trusted synthetic controls against a decoded B1 quote and pinned B2a journal."""
     _text("expected tip", expected_tip)
@@ -520,16 +522,24 @@ def reconcile(
     size = quote.ask_size_steps if o.side == "BUY" else quote.bid_size_steps
     _require(size is not None and s.liquidity <= size, "unverified liquidity")
     history = read(path, p.book, expected_tip=expected_tip)
-    _require(not history.blocked and history.rows, "unreconciled ledger")
-    row = history.rows[-1]
-    _require(not row.position and row.at <= s.observed, "occupied or stale")
-    mark = row.mark(p.book, s.bid, s.ask, now)
+    _require(not history.blocked, "unreconciled ledger")
     unit = Fraction(p.book.quantum)
-    _require(
-        mark.equity == s.equity * unit
-        and row.margin == s.margin_used * unit
-        and s.available_margin * unit <= mark.free,
-        "account mismatch",
-    )
+    if opening is True:
+        _require(not history.rows and expected_tip==p.book.scope,"invalid opening ledger")
+        initial=exact_units(p.book.initial,p.book.quantum)
+        _require(s.equity==s.daily_base==s.weekly_base==s.peak==initial and
+                 s.available_margin==initial and not s.margin_used and not s.other_risk,
+                 "account mismatch")
+    else:
+        _require(opening is False and history.rows,"unreconciled ledger")
+        row = history.rows[-1]
+        _require(not row.position and row.at <= s.observed, "occupied or stale")
+        mark = row.mark(p.book, s.bid, s.ask, now)
+        _require(
+            mark.equity == s.equity * unit
+            and row.margin == s.margin_used * unit
+            and s.available_margin * unit <= mark.free,
+            "account mismatch",
+        )
     evidence = _digest([history.tip, manifest.fingerprint, quote.canonical_record()])
     return replace(s, evidence=evidence)

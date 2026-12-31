@@ -20,7 +20,7 @@ Venue/API/data blockers do not prevent isolated B0–B2 development or explorato
 
 At each milestone: inspect current source, define tests and scope; implement minimal changes; record source/commit, test counts/skips, environment, assumptions, unresolved issues and next gate. Keep Git changes scoped; no invented pass counts. Do not migrate production or use unrelated credentials. Local verification commands should be labeled read-only or state-changing and target local checkout only.
 
-Next action — integrate the [B2c lifecycle](29-b2c.md) into the B2d offline control and recovery session. No fresh clone, MT5 installation or broker funding is required.
+Next action — after [B2d synthetic integration](30-b2d.md), implement B3a causal strategy controls, experiment registration and holdout isolation. Preserve G01 as a draft until its missing data and economics are documented. No fresh clone, MT5 installation or broker funding is required.
 
 The initial D0 review records the official PMEX machine-trading gate, named commercial product comparisons, market-data candidates and exact source references. Remaining account/venue-specific questions require written external evidence; offline B0–B2 can proceed without them. No tests, actual broker connection, data acquisition, account opening or trade execution are claimed by D0. Scope of static audit: repository-wide inventory and focused review, not formal line-by-line certification; characterize and review modules before changing them.
 

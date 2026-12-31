@@ -4,7 +4,7 @@ Effective 2026-12-31. The following documents form the active engineering specif
 
 ## Start here
 
-Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 passed the offline engineering gate. See [27 B2a accounting](27-b2a.md) and [28 B2b entry risk](28-b2b.md). See [29 B2c lifecycle and recovery](29-b2c.md) for the simulator. The approved T0 decision was published at e8ab3e3. See [26 B1 implementation and evidence](26-b1.md). V0 remains separate.
+Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 passed the offline engineering gate. See [27 B2a accounting](27-b2a.md) and [28 B2b entry risk](28-b2b.md). See [29 B2c lifecycle and recovery](29-b2c.md) for the simulator and [30 B2d](30-b2d.md) for the offline session. The approved T0 decision was published at e8ab3e3. See [26 B1 implementation and evidence](26-b1.md). V0 remains separate.
 
 Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for the next prompt. These supplement the specialized contracts below.
 
@@ -34,6 +34,11 @@ Read [20 Market decision](20-market-decision.md) for the product and venue choic
 | [23 Technology](23-technology.md) | T0 comparison and execution authority selection |
 | [24 Implementation checkpoint](24-implementation-checkpoint.md) | Current progress, test evidence, unresolved gates and next action |
 | [25 T0 evaluation](25-t0-evaluation.md) | Completed experiments, negative findings, evidence provenance, architecture recommendation and acceptance obligations |
+| [26 B1](26-b1.md) | Domain, input boundaries and replay |
+| [27 B2a](27-b2a.md) | Accounting and ledger |
+| [28 B2b](28-b2b.md) | Entry gate and reservations |
+| [29 B2c](29-b2c.md) | Simulated lifecycle and recovery |
+| [30 B2d](30-b2d.md) | Offline command-line session and verification |
 
 ## Historical material
 

@@ -145,3 +145,16 @@ def append(
     if blocked:
         raise ValueError("conflicting fact retained, valid prefix committed, writes frozen")
     return History(rows, tip, False)
+
+
+def create_empty(path: Path,book:Book)->History:
+    """Create a new synthetic account at the declared opening balance without fake trades."""
+    if path.suffix!=".grogledger" or type(book) is not Book:
+        raise ValueError("dedicated synthetic ledger required")
+    with path.open("xb"):
+        pass
+    with closing(sqlite3.connect(path,isolation_level=None)) as db,db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        _initialize(db,book.scope)
+    return read(path,book,expected_tip=book.scope)

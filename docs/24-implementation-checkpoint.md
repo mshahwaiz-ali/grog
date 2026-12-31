@@ -1,6 +1,6 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. Current handoff in [29](29-b2c.md). B2b published at 89b7e2d. B2c is synthetic only. Next is B2d offline integration. No venue qualification or external authority. Earlier entries below are historical.
+Date: 2026-12-31. Current handoff in [30](30-b2d.md). B2c published at 454dce2. B2d passed synthetic checks. Next is B3a offline research infrastructure. Earlier entries below are historical.
 
 ## Baseline and owner evidence
 
@@ -67,3 +67,7 @@ B1 and B2a published together at `676d0b564ffb3b2f087b621d123703e832a1415b` afte
 ## B2c handoff — 2026-12-31
 
 Base `89b7e2d57f6fc09a783d162dd2e0308fbdf3c963`. [29](29-b2c.md) records the N05/N06 synthetic lifecycle, failure cases and recovery results. Ruff clean, 42 lifecycle tests within 272 V2 tests and 1,155 combined passed. Five process windows, 50 restore comparisons and a SQLite quota fault were checked. Next is B2d, a headless offline session with a separately derived statement, mandatory startup recovery, operator controls, closure and no-network verification. No real venue data or orders. Preserve all prior gates.
+
+## B2d handoff — 2026-12-31
+
+[30](30-b2d.md) records N01–N07 offline session integration against `454dce2fc60eb623ac13c8192e9fa85a309134c6`. Both paths replayed with identical entries, full close, no residual reservation and disarmed restore. Ruff clean, 293 focused and 1,176 combined passed. Eight of 15 build cards complete. Next is B3a offline strategy controls, causal signal tests, immutable experiment registration and holdout isolation. Keep [G01](21-first-study.md) a draft until the missing instrument, dates, costs, data rights and independent review are available. No venue authorization, external orders, model services or production operations.

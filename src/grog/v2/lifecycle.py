@@ -197,7 +197,7 @@ class Lifecycle:
     gate: Gate
     token: str
 
-    def _open(self, db):
+    def _context(self, db):
         row = db.execute(
             "SELECT request,snapshot,created,at,state FROM intents "
             "JOIN attempts USING(token) JOIN outbox USING(token) WHERE token=?",
@@ -209,6 +209,24 @@ class Lifecycle:
             _digest([self.gate.policy.key, request, snapshot, created]) == self.token, "binding"
         )
         _require(not db.execute("SELECT 1 FROM fills").fetchone(), "legacy fixture history")
+        return (Request(**json.loads(request)), Snapshot(**json.loads(snapshot)), at), state
+
+    def inspect(self, db):
+        """Replay an already initialized store using the caller's read-only transaction."""
+        ctx, _ = self._context(db)
+        self._verify_seal(db)
+        return self._rebuild(db, ctx)[0]
+
+    @staticmethod
+    def _verify_seal(db):
+        seal = db.execute("SELECT seal FROM uncertainty").fetchone()
+        _require(
+            seal == (_digest(db.execute("SELECT seq,body FROM reports ORDER BY seq").fetchall()),),
+            "history mismatch",
+        )
+
+    def _open(self, db):
+        ctx, state = self._context(db)
         fresh = not db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone()
         db.execute("CREATE TABLE IF NOT EXISTS reports(seq INTEGER PRIMARY KEY,body TEXT NOT NULL)")
         db.execute(
@@ -220,14 +238,10 @@ class Lifecycle:
             db.execute(
                 "INSERT INTO uncertainty VALUES(1,?,0,?)", (int(state == "UNKNOWN"), _digest([]))
             )
-        seal = db.execute("SELECT seal FROM uncertainty").fetchone()
-        _require(
-            seal == (_digest(db.execute("SELECT seq,body FROM reports ORDER BY seq").fetchall()),),
-            "history mismatch",
-        )
+        self._verify_seal(db)
         db.execute("CREATE TABLE IF NOT EXISTS quotes(seq INTEGER PRIMARY KEY,digest,at,source)")
         db.execute("CREATE TABLE IF NOT EXISTS seen(id PRIMARY KEY,payload,number,stamp)")
-        return Request(**json.loads(request)), Snapshot(**json.loads(snapshot)), at
+        return ctx
 
     def _rebuild(self, db, ctx):
         o, s, at = ctx
