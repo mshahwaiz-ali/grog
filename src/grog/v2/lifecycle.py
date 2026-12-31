@@ -21,6 +21,7 @@ from grog.v2.risk import Gate, Request, Snapshot, _require, assess
 
 
 class Action(StrEnum):
+    REDUCE = "REDUCE"
     TRIGGER = "TRIGGER"
     ACK = "ACK"
     REJECTED = "REJECTED"
@@ -113,6 +114,7 @@ class View(Proof):
     triggered: bool = False
     terminal_at: int | None = None
     breach: bool = False
+    reduce_at: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +165,10 @@ def _step(v, e, o):
             "unconfirmed replacement",
         )
         return replace(v, stop=e.stop, protected=e.protected, replacement=None)
+    if a is Action.REDUCE:
+        _require(v.position and v.stop and v.protected == abs(v.position)
+                 and v.reduce_at is None, "invalid reduction")
+        return replace(v, reduce_at=e.at)
     if a is Action.TRIGGER:
         _require(v.position and v.stop and v.protected == abs(v.position), "missing protection")
         return replace(v, triggered=True)
@@ -198,6 +204,7 @@ def _step(v, e, o):
         v,
         phase=phase,
         position=position,
+        reduce_at=v.reduce_at if position else None,
         filled=filled,
         stop=e.stop,
         protected=e.protected,
@@ -567,6 +574,36 @@ class Lifecycle:
                 self.gate.halt("quote rejected", q.stamp.received_time_ms)
             raise
 
+    def _reduce(self, db, ctx, v, now):
+        if v.unknown or v.breach:
+            return v
+        if v.pending and v.phase in ("PARTIAL", "WORKING"):
+            v = self._insert(db, ctx, Report(self.token, v.watermark + 1, now,
+                                             Action.CANCEL_REQUEST))
+        if v.position and v.reduce_at is None and not v.triggered:
+            v = self._insert(db, ctx, Report(self.token, v.watermark + 1, now, Action.REDUCE))
+        return v
+
+    def request_exit(self, proof: Proof, now: int, reason: str) -> View:
+        """Schedule a synthetic close against a reconciled position, without filling."""
+        _uint("exit clock", now)
+        _require(reason in ("scheduled-closeout", "time-stop", "opposite-signal"),
+                 "exit reason")
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            v, _ = self._rebuild(db, ctx)
+            self._check_proof(db, v, proof)
+            last = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+            clock = db.execute("SELECT clock FROM control").fetchone()[0]
+            _require(now >= max(clock, last or 0, v.at), "exit regression")
+            _require(not v.unknown and v.position and v.stop and v.protected == abs(v.position),
+                     "unconfirmed position")
+            if v.reduce_at is not None or (v.triggered and not v.pending):
+                return v
+            db.execute("UPDATE control SET clock=?", (now,))
+            self.gate._audit(db, canonical_json(["exit", self.token, reason]), now)
+            return self._reduce(db, ctx, v, now)
+
     def _mark(self, db, snapshot, q, v, facts, stage):
         """Use cumulative cash and this flat-start cycle's open basis only."""
         book = self.gate.policy.book
@@ -649,16 +686,19 @@ class Lifecycle:
             # At an equal receipt watermark, expire the known entry remainder
             # first; any still-owned protection remains eligible on this quote.
             v = self._expire(db, ctx, v, stamp.received_time_ms)
-            self._mark(db, s, q, v, facts, "before")
+            if self._mark(db, s, q, v, facts, "before"):
+                v = self._reduce(db, ctx, v, stamp.received_time_ms)
             sign = 1 if o.side == "BUY" else -1
             close = q.bid_ticks if sign > 0 else q.ask_ticks
             stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
-            if stop and v.position:
+            reducing = (v.reduce_at is not None and stamp.event_time_ms > v.reduce_at
+                        and not v.unknown and not v.pending and not v.breach)
+            if (stop or reducing) and v.position:
                 _require(v.protected == abs(v.position), "protection mismatch")
                 size = q.bid_size_steps if sign > 0 else q.ask_size_steps
                 qty = -sign * min(abs(v.position), size or 0)
                 price = close
-                action = Action.STOP
+                action = Action.STOP if stop else Action.EXIT
             elif v.unknown:
                 return v
             elif (
@@ -698,7 +738,8 @@ class Lifecycle:
             )
 
             facts[f.identity] = f
-            self._mark(db, s, q, result, facts, "after")
+            if self._mark(db, s, q, result, facts, "after"):
+                result = self._reduce(db, ctx, result, stamp.received_time_ms)
             return result
 
     def backup(self, path: Path, expected_tip: str, now: int):
