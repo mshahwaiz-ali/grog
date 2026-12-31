@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — cost diagnosis, FX illustration, and roster stop
+## Current continuation — one account across the regime catalog
+
+Parent `05d90aa07a62ede965e2cf32e4ec2caf1bb34027`. **8/15 accepted. B3a partial. G01 draft.** The path below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- All eleven declared regimes keep a decision slot. The row has no cash balance and does not dispatch. Long, short, reversal and trend produce bid/ask round trips. Equality, chop and no-breakout do not enter. A holiday and a price gap rewarm. An early close has no full bar. A late bar expires.
+- Those decisions post onto one chain in order. Cash comes from the ledger projection. Idle slots keep the prior cash. The reversal slot closes lower than the slot before it. Skipping the second window is rejected. The curve stays unqualified.
+- This projection is not the checked order manager. The registered linked-forward replay remains that path. The 624-cell roster was not started. About 0.9 GiB was available and swap was full.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — cost diagnosis, FX illustration, and roster stop
 
 Parent `b00da01c4ac8d9ef4e6941b1d990c7b14de59e38`. **8/15 accepted. B3a partial. G01 draft.** The checks below are synthetic. They do not accept B3a, qualify a strategy, or enable a currency. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

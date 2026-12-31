@@ -11,7 +11,14 @@ from grog.v2.strategy import (
     HOUR,
     MAX_BARS,
     WARMUP,
+    Action,
+    Bar,
     DecisionFeatures,
+    Position,
+    Rule,
+    SessionWindow,
+    Strategy,
+    decide,
     manage,
 )
 
@@ -162,6 +169,183 @@ def hold_until_time_stop(strategy, frames, position):
         if intent.reason == "time-stop":
             break
     return current, tuple(reasons)
+
+
+REGIMES = (
+    "long", "short", "no_breakout", "equality", "reversal", "trend", "chop", "gap",
+    "holiday", "early_close", "stale",
+)
+
+
+def _bar(scope, origin, index, close, *, high=None, low=None, available=None):
+    start = origin + index * HOUR
+    if high is None:
+        high = close + 1
+    if low is None:
+        low = close - 1
+    if available is None:
+        available = start + HOUR
+    return Bar(scope, start, start + HOUR, available, index + 1, close, high, low, close, 1)
+
+
+def _session_frame(scope, clock, close):
+    start, end = clock[0], clock[1]
+    session = SessionWindow(start, end, end)
+    return _frames(scope, start, (close,), sessions=(session,))[0]
+
+
+def _frames(scope, origin, closes, *, sessions=None, stale=False):
+    count = len(closes)
+    end = origin + (count + 2) * HOUR
+    if sessions is None:
+        sessions = (SessionWindow(origin, end, end),)
+    features = DecisionFeatures(scope, sessions)
+    frames = []
+    for index, close in enumerate(closes):
+        available = None
+        if stale and index == count - 1:
+            available = origin + index * HOUR + 3 * HOUR
+        frames.append(features.push(_bar(scope, origin, index, close, available=available)))
+    return tuple(frames)
+
+
+def _decision(strategy, frame, *, short_allowed):
+    return decide(strategy, frame, occupied=False, short_allowed=short_allowed,
+                  entries_allowed=True)
+
+
+def _round_trip(strategy, entry, later, *, short_allowed):
+    """Prices stay on the bar's bid and ask. The proposal is not cash and not a dispatch."""
+    intent = _decision(strategy, entry, short_allowed=short_allowed)
+    _require(intent.action is Action.ENTER, "regime entry")
+    side = intent.side
+    stop = entry.bar.close - 10 if side > 0 else entry.bar.close + 10
+    position = Position(
+        entry.bar.scope, "cd" * 32, strategy.key, side, entry.bar.end, entry.bar.end + 40 * HOUR,
+        stop, stop)
+    current = position
+    exit_intent = None
+    for frame in later:
+        current, exit_intent = manage(
+            strategy, frame, current, adjustment_pending=False, exit_pending=False)
+        if exit_intent.action is Action.EXIT:
+            return intent, (exit_intent, _exit_bar(later, exit_intent))
+    raise ValueError("regime exit")
+
+
+def _exit_bar(later, exit_intent):
+    for frame in later:
+        if frame.bar.seq == exit_intent.seq:
+            return frame.bar
+    raise ValueError("regime exit")
+
+
+def regime_decisions(scope):
+    """Every declared regime keeps a slot. None of these rows is a fill or a cash balance."""
+    _require(type(scope) is str and len(scope) == 64, "regime scope")
+    strategy = Strategy(Rule.S2)
+    origin_step = 300 * HOUR
+    rows = []
+    for index, name in enumerate(REGIMES):
+        origin = index * origin_step
+        rows.append(_regime(strategy, scope, name, origin))
+    _require(tuple(row["regime"] for row in rows) == REGIMES, "dropped regime")
+    return tuple(rows)
+
+
+def _regime(strategy, scope, name, origin):
+    flat = (100,) * 99
+    row = {"regime": name, "qualified": False, "dispatch": False, "cash": None, "rewarm": False,
+           "eligible": True}
+    if name == "early_close":
+        clocks = regime_clocks(name, origin)
+        session = SessionWindow(clocks[0][0], clocks[0][1], clocks[0][1])
+        try:
+            _frames(scope, clocks[0][0], (100,), sessions=(session,))
+        except ValueError as exc:
+            _require(str(exc) == "unexpected bar, scope, watermark or epoch limit", "early close")
+        else:
+            raise ValueError("early close accepted a full bar")
+        row.update(action="NONE", side=0, reason="no eligible bar", bid=None, ask=None, fills=())
+        return row
+    if name == "holiday":
+        clocks = regime_clocks(name, origin)
+        _require(clocks[1][0] - clocks[0][1] == 2 * HOUR, "holiday gap")
+        first = _session_frame(scope, clocks[0], 100)
+        second = _session_frame(scope, clocks[1], 140)
+        _require(first.count == second.count == 1 and first.bar.close != second.bar.close,
+                 "holiday rewarm")
+        row.update(action="NONE", side=0, reason="warmup-or-zero-atr", bid=None, ask=None,
+                   fills=(), rewarm=True, eligible=False)
+        return row
+    if name == "gap":
+        first = _frames(scope, origin, (100, 101, 102))
+        second_origin = origin + 10 * HOUR
+        second = _frames(scope, second_origin, (180, 181, 182))
+        _require(second[0].count == 1 and first[-1].bar.close != second[0].bar.close, "gap")
+        row.update(action="NONE", side=0, reason="warmup-or-zero-atr", bid=None, ask=None,
+                   fills=(), rewarm=True, eligible=False,
+                   ignored_jump=(first[-1].bar.close, second[0].bar.close))
+        return row
+    if name == "stale":
+        frames = _frames(scope, origin, flat + (130,), stale=True)
+        intent = _decision(strategy, frames[-1], short_allowed=False)
+        _require(intent.reason == "expired", "stale decision")
+        row.update(action="NONE", side=0, reason=intent.reason, bid=frames[-1].bar.close,
+                   ask=frames[-1].bar.close + 1, fills=())
+        return row
+    if name == "no_breakout":
+        frames = _frames(scope, origin, flat + (100,))
+        intent = _decision(strategy, frames[-1], short_allowed=False)
+    elif name == "equality":
+        frames = _frames(scope, origin, flat + (101,))
+        intent = _decision(strategy, frames[-1], short_allowed=False)
+        prior = max(frame.bar.high for frame in frames[-21:-1])
+        _require(frames[-1].bar.close == prior and intent.action is Action.NONE, "equality")
+    elif name == "chop":
+        closes = tuple(100 + (index % 2) for index in range(100))
+        frames = _frames(scope, origin, closes)
+        intent = _decision(strategy, frames[-1], short_allowed=False)
+    elif name == "long":
+        frames = _frames(scope, origin, flat + (130,) + (150,) * 12)
+        intent, held = _round_trip(strategy, frames[99], frames[100:], short_allowed=False)
+        _require(intent.side == 1 and held[0].reason == "time-stop", "long path")
+        return _filled(row, intent, frames[99].bar, held[1], held[0].reason)
+    elif name == "trend":
+        rise = tuple(102 + index for index in range(20))
+        frames = _frames(scope, origin, flat + rise)
+        intent, held = _round_trip(strategy, frames[99], frames[100:], short_allowed=False)
+        _require(intent.side == 1 and held[0].reason == "time-stop", "trend path")
+        return _filled(row, intent, frames[99].bar, held[1], held[0].reason)
+    elif name == "reversal":
+        frames = _frames(scope, origin, flat + (130, 80))
+        intent, held = _round_trip(strategy, frames[99], frames[100:], short_allowed=False)
+        _require(held[0].reason == "opposite-signal", "reversal")
+        return _filled(row, intent, frames[99].bar, held[1], held[0].reason)
+    elif name == "short":
+        frames = _frames(scope, origin, flat + (70,) + (50,) * 12)
+        intent, held = _round_trip(strategy, frames[99], frames[100:], short_allowed=True)
+        _require(intent.side == -1 and held[0].reason == "time-stop", "short path")
+        return _filled(row, intent, frames[99].bar, held[1], held[0].reason)
+    else:
+        raise ValueError("unknown regime")
+    _require(intent.action is Action.NONE, name)
+    bar = frames[-1].bar
+    row.update(action="NONE", side=0, reason=intent.reason, bid=bar.close, ask=bar.close + 1,
+               fills=())
+    return row
+
+
+def _filled(row, intent, entry, exit_bar, exit_reason):
+    if intent.side > 0:
+        fills = ((1, entry.close + 1), (-1, exit_bar.close))
+    else:
+        fills = ((-1, entry.close), (1, exit_bar.close + 1))
+    _require(all(price in (entry.close, entry.close + 1, exit_bar.close, exit_bar.close + 1)
+                 for _side, price in fills), "midpoint fill")
+    row.update(action="ENTER", side=intent.side, reason=intent.reason, bid=entry.close,
+               ask=entry.close + 1, fills=fills, exit_reason=exit_reason)
+    return row
 
 
 def path_digest(bars, volume, revisions):
