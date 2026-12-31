@@ -156,3 +156,5 @@ Continuous stressed-floor revaluation from 61dfd5d passed 138 related tests. See
 Accepted-stream consumption from 52c7012 passed 12 focused checks. Early closure and failed consumption cannot establish successful exhaustion. See [31](31-b3a.md).
 
 Independent protected-order fixture statement from 661fe61 passed five tests in [31](31-b3a.md). Next integrate registered observations. B3a partial, G01 draft.
+
+Checked H1 matching from 54c2855 now rotates on a quote-derived fixture proof. See [31](31-b3a.md) for pinning and limits. 15 trial-entry tests passed.

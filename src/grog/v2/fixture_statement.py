@@ -94,8 +94,8 @@ class FixtureStatement:
                  and now == s.available_at_ms and q.bid_ticks < q.ask_ticks
                  and now - s.event_time_ms <= min(f.max_age_ms, self.policy.max_age),
                  "fixture observation")
-        _require(p.phase != "SUBMITTED" and
-                 (now < o.expiry or p.phase not in ("WORKING", "PARTIAL")), "timer required")
+        _require(p.phase != "SUBMITTED" or now < self.sent + f.latency_ms, "ACK required")
+        _require(now < o.expiry or p.phase not in ("WORKING", "PARTIAL"), "timer required")
         current = replace(self, sequence=s.arrival_sequence, source=s.source_sequence,
                           event=s.event_time_ms, clock=now)
         direction = 1 if o.side == "BUY" else -1

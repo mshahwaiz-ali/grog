@@ -737,7 +737,10 @@ class Lifecycle:
             if profile:
                 clock = db.execute("SELECT clock FROM control").fetchone()[0]
                 _require(stamp.received_time_ms >= clock, "receipt before control")
-            _require(v.phase != "SUBMITTED", "unconfirmed order")
+            _require(v.phase != "SUBMITTED" or (
+                profile is not None and not v.unknown
+                and stamp.received_time_ms < attempted + profile.friction.latency_ms
+            ), "unconfirmed order")
             if v.unknown:
                 _require(
                     db.execute("SELECT incident FROM uncertainty").fetchone() == (0,)

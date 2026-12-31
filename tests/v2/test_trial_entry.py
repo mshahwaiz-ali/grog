@@ -2,7 +2,6 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
-from test_reduction import proof
 from test_research_input import Case, H, source_for, tick, wire
 from test_risk import P, S
 
@@ -19,13 +18,16 @@ from grog.v2.trial_entry import open_first, simulator_pin
 F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
-def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False):
+def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
+          checked=False, early=False):
     end = (102 if repeated else 101) * H
     sessions = (SessionWindow(0, end, end - 100),)
     events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
     events.extend(replace(tick(100 + i, 100 * H + 1 + i, 110 if breakout else 100),
                           bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
+    if early:
+        events[101] = replace(tick(102, 100 * H + 1, 110), bid_size_steps=2, ask_size_steps=2)
     if silence:
         events.append(replace(tick(104, 100 * H + 30, 110), bid_size_steps=2, ask_size_steps=2))
     if repeated:
@@ -44,7 +46,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     book = Book(source.contract, "trial", Decimal(100000), Decimal(".01"), Decimal(25), 10)
     policy = replace(P, book=book)
     pins = dict(case.manifest.pins)
-    pins.update(policy=policy.key, simulator=simulator_pin(F, False))
+    pins.update(policy=policy.key, simulator=simulator_pin(F, False, checked=checked))
     m = replace(case.manifest, pins=tuple(pins.items()))
     plan = replace(case.registry.plan, profiles=(m.profile,))
     registry = r.Registry.create(tmp_path / "trial.grogresearch", plan)
@@ -60,7 +62,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
                    strategy=Strategy(Rule.S2), friction=F, short_allowed=False,
                    gate=Gate.create(tmp_path / "trial.grogrisk", policy), ledger=ledger,
-                   snapshot=snapshot)
+                   snapshot=snapshot, checked=checked)
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
@@ -103,24 +105,27 @@ def test_mismatched_opening_rejected(tmp_path, change):
 
 
 def test_repeated_registered_decisions(tmp_path):
-    q, args = setup(tmp_path, repeated=True)
+    _, args = setup(tmp_path, repeated=True, checked=True)
     with open_first(**args) as (life, steps):
-        life.apply(Report(life.token, 1, q.stamp.received_time_ms, Action.ACK))
+        assert life.view().phase == "SUBMITTED"
         for expected in (0, 2, 0, 0):
-            v = life.quote(args["source"], next(steps).observation)
+            next(steps)
+            v = steps.match()
             assert v.position == expected
         step = next(steps)
-        assert v.cash * 100 == 9998980 and step.frame.bar.close == 120
+        independent = steps.statement.proof
+        assert independent.cash * 100 == 9998980 and step.frame.bar.close == 120
         account = replace(args["snapshot"], revision=2, bid=120, ask=121,
                           observed=101 * H + 1, quote_observed=101 * H,
                           available_margin=9998980, equity=9998980)
-        current, history = steps.rotate(proof(v), account, archive_tip=genesis(life.gate.policy))
+        current, history = steps.rotate(independent, account, archive_tip=genesis(life.gate.policy))
         assert history.cash == v.cash and current.gate.status().attempts == 2
         with pytest.raises(ValueError, match="missing rotation frame"):
-            steps.rotate(proof(v), account, archive_tip=history.tip)
-        current.apply(Report(current.token, 1, 101 * H + 1, Action.ACK))
+            steps.rotate(independent, account, archive_tip=history.tip)
+        assert current.view().phase == "SUBMITTED"
         assert not current.quote(args["source"], step.observation).position
-        assert current.quote(args["source"], next(steps).observation).position == 2
+        next(steps)
+        assert steps.match().position == 2
         assert not tuple(steps)
 
 
@@ -167,3 +172,29 @@ def test_early_close_never_certifies_exhaustion(tmp_path):
     with pytest.raises(ValueError, match="failed trial stream"):
         next(steps)
     assert not steps.exhausted
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_checked_latency_and_duplicate(tmp_path, early):
+    _, args = setup(tmp_path, checked=True, early=early, duplicate=True)
+    with open_first(**args) as (_, steps):
+        next(steps)
+        v = steps.match()
+        assert v.phase == ("SUBMITTED" if early else "WORKING")
+        assert v.position == 0
+        next(steps)
+        assert steps.match().position == 2
+        assert steps.statement.proof.cash == 99996
+        assert not tuple(steps) and steps.exhausted
+
+
+def test_checked_mode_pinned_and_no_bypass(tmp_path):
+    _, args = setup(tmp_path, checked=True)
+    with pytest.raises(ValueError, match="trial pins"):
+        with open_first(**(args | {"checked": False})):
+            pytest.fail()
+    with open_first(**args) as (life, steps):
+        next(steps)
+        with pytest.raises(ValueError, match="unchecked"):
+            next(steps)
+        assert not steps.exhausted and life.gate.status().halted

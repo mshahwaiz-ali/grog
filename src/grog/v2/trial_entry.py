@@ -9,14 +9,17 @@ from grog.v2.decision_stream import open_decisions
 from grog.v2.domain import _digest
 from grog.v2.evaluation import Friction
 from grog.v2.execution_profile import ExecutionProfile, bind_profile
+from grog.v2.fixture_statement import FixtureStatement
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
 from grog.v2.strategy import Action, Strategy, decide
 
 
-def simulator_pin(friction, short_allowed):
+def simulator_pin(friction, short_allowed, *, checked=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
-    return _digest(["first-h1-v1", asdict(friction), short_allowed])
+    _require(type(checked) is bool, "fixture mode")
+    model = "checked-h1-v1" if checked else "first-h1-v1"
+    return _digest([model, asdict(friction), short_allowed])
 
 
 def _open_order(policy, profile, intent, step, snapshot):
@@ -67,7 +70,8 @@ def _duplicate(life, source, q):
 class _Schedule:
     """Advance only through observed receipt time. No synthetic tail at EOF."""
 
-    def __init__(self, age, trigger, expiry):
+    def __init__(self, age, trigger, expiry, statement):
+        self.statement = statement
         self.age = age
         self.expiry = expiry
         self.timeout = trigger.stamp.event_time_ms + age + 1
@@ -75,11 +79,24 @@ class _Schedule:
     def before(self, life, q, *, duplicate=False):
         now = q.stamp.received_time_ms
         due = {t for t in (self.expiry, self.timeout) if t is not None and t <= now}
+        witness = self.statement
+        ack = None
+        if witness and witness.proof.phase == "SUBMITTED":
+            ack = witness.sent + witness.friction.latency_ms
+            if ack <= now:
+                due.add(ack)
         for at in sorted(due):
             state = life.view()
-            if state.unknown or state.pending or state.position:
+            if at == ack:
+                _require(not state.unknown and state.phase == "SUBMITTED", "unexpected ACK state")
+                self.statement, report = self.statement.acknowledge(at)
+                state = life.apply(report)
+            if (at == self.expiry or at == self.timeout) and (
+                    state.unknown or state.pending or state.position):
                 life.supervise_clock(at)
             if at == self.expiry:
+                if self.statement and self.statement.proof.phase in ("WORKING", "PARTIAL"):
+                    self.statement = self.statement.expire(at)
                 self.expiry = None
             if at == self.timeout:
                 self.timeout = None
@@ -106,7 +123,10 @@ class _Schedule:
 class _Remaining:
     """Only the most recently yielded decision may rotate a proven flat cycle."""
 
-    def __init__(self, steps, rotate):
+    def __init__(self, steps, rotate, schedule, active, source):
+        self._schedule = schedule
+        self._active = active
+        self._source = source
         self._steps = steps
         self._rotate = rotate
         self._failed = False
@@ -117,6 +137,11 @@ class _Remaining:
         return self
 
     def __next__(self):
+        if self.statement and self._current is not None:
+            self._failed = True
+            self._active().gate.halt("unchecked observation",
+                                     self._current.observation.stamp.received_time_ms)
+            raise ValueError("unchecked observation")
         self._current = None
         _require(not self._failed, "failed trial stream")
         try:
@@ -133,10 +158,37 @@ class _Remaining:
     def exhausted(self):
         return self._exhausted and not self._failed
 
+    @property
+    def statement(self):
+        return self._schedule.statement
+
+    def match(self):
+        """Compare one verified observation against the independently computed wire tip."""
+        step, self._current = self._current, None
+        _require(step is not None and self.statement is not None, "missing checked step")
+        life = self._active()
+        q = step.observation
+        try:
+            expected = self.statement.observe(q)
+            actual = life.quote(self._source, q)
+            _require(not actual.unknown and not actual.breach, "unresolved fixture")
+            if expected.proof.watermark:
+                life.reconcile(expected.proof)
+            else:
+                _require(actual.phase == "SUBMITTED" and not actual.watermark, "early ACK")
+            self._schedule.statement = expected
+            return actual
+        except Exception:
+            self._failed = True
+            life.gate.halt("fixture reconciliation failed", q.stamp.received_time_ms)
+            raise
+
     def rotate(self, proof, account, *, archive_tip):
         step, self._current = self._current, None
         _require(step is not None and step.frame is not None, "missing rotation frame")
         try:
+            if self.statement:
+                _require(proof == self.statement.proof, "fixture proof mismatch")
             return self._rotate(step, proof, account, archive_tip)
         except Exception:
             self._failed = True
@@ -153,7 +205,7 @@ class _Remaining:
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
-                snapshot: Snapshot):
+                snapshot: Snapshot, checked=False):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -161,7 +213,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     manifest = matches[0]
     pins = dict(manifest.pins)
     _require(pins["policy"] == gate.policy.key
-             and pins["simulator"] == simulator_pin(friction, short_allowed), "trial pins")
+             and pins["simulator"] == simulator_pin(friction, short_allowed, checked=checked),
+             "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
     life = None
 
@@ -177,6 +230,10 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                                expected_tip=archive_tip)
         gate.dispatch(rotated.token, order, rotated.snapshot, now)
         life = Lifecycle(gate, rotated.token)
+        if checked:
+            schedule.statement = FixtureStatement.submitted(
+                gate.policy, friction, order, rotated.token, step.observation,
+                previous=schedule.statement)
         schedule.expiry = order.expiry
         return life, rotated.history
 
@@ -221,8 +278,11 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             gate.dispatch(token, order, bound, now)
             life = Lifecycle(gate, token)
             age = min(friction.max_age_ms, gate.policy.max_age)
-            schedule = _Schedule(age, q, order.expiry)
-            remaining = _Remaining(schedule.stream(steps, active), rotate)
+            statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
+                         if checked else None)
+            schedule = _Schedule(age, q, order.expiry, statement)
+            remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
+                                   source)
             try:
                 yield life, remaining
             finally:
