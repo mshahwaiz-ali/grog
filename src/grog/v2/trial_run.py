@@ -344,6 +344,24 @@ def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, sche
     return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
 
 
+def opening_from_terminal(body, book):
+    """Carry flat terminal cash into the next epoch. The new baselines equal that cash."""
+    from fractions import Fraction
+
+    from grog.v2.accounting import Book
+
+    _require(type(body) is dict and body.get("schema") in _RESULT_SCHEMAS, "terminal schema")
+    _require(type(book) is Book and body.get("qualified") is False, "carried opening")
+    _require(body.get("position") == 0 and not body.get("pending") and not body.get("unknown"),
+             "flat transition")
+    cash = Fraction(body["cash"])
+    _require(Fraction(book.initial) == cash
+             and Fraction(body["economics"]["closing"]) == cash
+             and Fraction(body["marks"]["last"]) == cash, "cash continuity")
+    return {"cash": str(cash), "flat": True, "rewarm": True, "baselines": "carried-cash",
+            "prior_peak": body["marks"]["peak"]}
+
+
 def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
                   accounts: tuple[Snapshot, ...] = (), **options) -> Prepared:
     """Registered checked H1 result. An S1 attempt cannot use this schema."""

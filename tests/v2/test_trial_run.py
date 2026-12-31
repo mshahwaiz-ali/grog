@@ -146,6 +146,40 @@ def test_financial_bridge_and_funnel(tmp_path):
     assert report["turnover"] == "223/10" and report["break_even_cost_per_turnover"] == "1/223"
 
 
+def test_second_epoch_opens_on_terminal_cash_and_fills(tmp_path):
+    from decimal import Decimal
+    from fractions import Fraction
+
+    from test_trial_entry import H
+
+    from grog.v2.research import Phase
+    from grog.v2.trial_run import opening_from_terminal
+
+    first_dir = tmp_path / "first"
+    first_dir.mkdir()
+    args = args_for(first_dir, closeout=True)
+    first = run_trial(**args)
+    first_body = json.loads((args["artifacts"] / first.artifact).read_bytes())
+    assert first.outcome is Outcome.COMPLETE and len(first_body["trips"]) == 1
+    cash = Fraction(first_body["cash"])
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    _, later = setup(second_dir, checked=True, closeout=True, origin=102 * H, phase=Phase.FORWARD,
+                     initial=Decimal(cash.numerator) / Decimal(cash.denominator))
+    later["artifacts"] = second_dir / "artifacts"
+    later["artifacts"].mkdir()
+    del later["checked"]
+    carried = opening_from_terminal(first_body, later["gate"].policy.book)
+    assert carried["flat"] and carried["rewarm"] and carried["baselines"] == "carried-cash"
+    assert carried["cash"] == first_body["economics"]["closing"]
+    second = run_trial(**later)
+    second_body = json.loads((later["artifacts"] / second.artifact).read_bytes())
+    assert second.outcome is Outcome.COMPLETE and len(second_body["trips"]) == 1
+    assert second_body["economics"]["opening"] == first_body["cash"]
+    assert Fraction(carried["prior_peak"]) >= Fraction(second_body["economics"]["opening"])
+    assert second_body["phase"] == "FORWARD" and second_body["qualified"] is False
+
+
 def test_no_signal_has_no_invented_returns(tmp_path):
     args = args_for(tmp_path, breakout=False)
     result = run_trial(**args)

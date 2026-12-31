@@ -9,6 +9,7 @@ from grog.v2 import research as r
 from grog.v2.accounting import Book
 from grog.v2.cycle_history import archive_cycle, genesis
 from grog.v2.cycle_statement import reconcile_archive
+from grog.v2.domain import exact_units
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.ledger import create_empty
 from grog.v2.lifecycle import Action, Report
@@ -21,35 +22,37 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
-          trailing=False, race_depth=None):
-    end = (102 if repeated or trailing else 101) * H
-    cutoff = 100 * H + (17 if tie else 10) if closeout else end - 100
-    sessions = (SessionWindow(0, end, cutoff),)
-    events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
+          trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN):
+    end = origin + (102 if repeated or trailing else 101) * H
+    cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
+    sessions = (SessionWindow(origin, end, cutoff),)
+    events = [replace(tick(i + 1, origin + i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
-    events.extend(replace(tick(100 + i, 100 * H + 1 + i, 110 if breakout else 100),
+    events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
                           bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
     if early:
-        events[101] = replace(tick(102, 100 * H + 1, 110), bid_size_steps=2, ask_size_steps=2)
+        events[101] = replace(tick(102, origin + 100 * H + 1, 110),
+                              bid_size_steps=2, ask_size_steps=2)
     if partial:
         events[-1] = replace(events[-1], ask_size_steps=1)
     if closeout:
         for offset in ((17, 18, 19) if tie else (10, 12, 13)):
-            events.append(replace(tick(len(events) + 1, 100 * H + offset, 112),
+            events.append(replace(tick(len(events) + 1, origin + 100 * H + offset, 112),
                                   bid_size_steps=2, ask_size_steps=2))
     if silence:
-        events.append(replace(tick(104, 100 * H + 30, 110), bid_size_steps=2, ask_size_steps=2))
+        events.append(replace(tick(104, origin + 100 * H + 30, 110),
+                              bid_size_steps=2, ask_size_steps=2))
     if trailing:
-        for at, price in ((100 * H + 10, 120), (101 * H, 121),
-                          (101 * H + 1, 111), (101 * H + 4, 111)):
+        for at, price in ((origin + 100 * H + 10, 120), (origin + 101 * H, 121),
+                          (origin + 101 * H + 1, 111), (origin + 101 * H + 4, 111)):
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
     if race_depth is not None:
         events[-2] = replace(events[-2], bid_ticks=90, ask_ticks=91, bid_size_steps=race_depth)
         events[-1] = replace(events[-1], bid_ticks=125, ask_ticks=126)
     if repeated:
-        later = [(100 * H + 5, 100), (100 * H + 7, 120), (101 * H, 120),
-                 (101 * H + 4, 120)]
+        later = [(origin + 100 * H + 5, 100), (origin + 100 * H + 7, 120),
+                 (origin + 101 * H, 120), (origin + 101 * H + 4, 120)]
         for at, price in later:
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
@@ -59,8 +62,10 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         events[-1] = replace(events[-1], stamp=replace(events[-1].stamp, arrival_sequence=104))
     source = source_for(b"".join(map(wire, events)), sessions, fees="aggregate-half-up-v1",
                         tax="zero-v1", settlement="variation-v1", margin="fixed-v1")
-    case = Case(tmp_path, events, sessions=sessions, window=r.Window(0, end), source=source)
-    book = Book(source.contract, "trial", Decimal(100000), Decimal(".01"), Decimal(25), 10)
+    case = Case(tmp_path, events, sessions=sessions, window=r.Window(origin, end),
+                source=source, phase=phase)
+    book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,
+                Decimal(".01"), Decimal(25), 10)
     policy = replace(P, book=book, max_age=H if trailing else P.max_age)
     friction = replace(F, max_age_ms=H) if trailing else F
     pins = dict(case.manifest.pins)
@@ -73,9 +78,11 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     ledger = tmp_path / "opening.grogledger"
     create_empty(ledger, book)
     q = events[100]
+    units = exact_units(book.initial, book.quantum)
     snapshot = replace(S, scope=book.scope, observed=q.stamp.received_time_ms,
                        quote_observed=q.stamp.event_time_ms, liquidity=2,
-                       bid=q.bid_ticks, ask=q.ask_ticks)
+                       bid=q.bid_ticks, ask=q.ask_ticks, equity=units, daily_base=units,
+                       weekly_base=units, peak=units, available_margin=units)
     return q, dict(registry=registry, attempt=m.key, expected_tip=tip, root=case.root,
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
                    strategy=Strategy(Rule.S2), friction=friction, short_allowed=False,

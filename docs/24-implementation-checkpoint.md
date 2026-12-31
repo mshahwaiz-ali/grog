@@ -2,17 +2,16 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — replayed segment walk
+## Current continuation — carried filled epochs
 
-Parent f25efb2ba014fc5ddeacf6610bcf78523fefe8c9. **8/15 accepted
-(53.3%). B3a partial. G01 draft.** Ordered segment files now pass through
-decision replay and checked H1 preparation. The registered walk reads those
-files, commits a no-signal train receipt, and retains the failed forward
-attempt. A segment whose digest is the holdout is rejected before replay.
-A later contract cannot share one B1 store: ingest reports changed stream
-policy. The separate boundary still requires flat rewarm and continuous cash.
-External G01 evidence remains absent. B3a is not accepted. Preserve five
-stashes.
+Parent f02508221ce2c6cf2cb4aaafd5a971f64e3e4864. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** A checked closeout fills one trip. A
+later forward epoch uses a separate ledger whose opening cash equals that
+terminal cash. It also fills one trip. The new daily, weekly and peak
+baselines equal the carried cash. The prior peak remains in the linkage and
+is not below the new opening. Flat and rewarm are required. This is not one
+store with two contracts. External G01 evidence remains absent. B3a is not
+accepted. Preserve five stashes.
 
 ## Prior continuation — ordered multi-segment epochs
 
