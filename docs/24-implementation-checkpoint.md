@@ -93,3 +93,5 @@ Profiled recovery from 24eee83 requires separately retained store and report tip
 Delayed profiled quotes from 3c8ef0a passed 74 focused tests. [31](31-b3a.md) records the exposure-change rejection boundary.
 
 Verified duplicate receipts from 6f198ba now preserve the H1 execution timeline. [31](31-b3a.md) includes byte-cap, delivery and focused evidence.
+
+Trial inventory from e807e2e passed 28 registry and reporting checks. [31](31-b3a.md) records scope and gaps.
