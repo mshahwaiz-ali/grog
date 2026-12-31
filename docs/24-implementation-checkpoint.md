@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — forward budgets, recovery identity and calendar checks
+## Current continuation — registered multi-event calendar (candidate)
+
+1 January 2027. Published parent `d35172a214507c2416948196de992e695c571c43` preserves the previously local changes. **8/15 accepted, B3a partial, G01 draft, V0 open.**
+
+- Extract the existing scheduled-event primitives into a dedicated immutable calendar module; retain compatibility imports. Add a versioned full-content pin, explicit published coverage, original IANA timezone, causal per-event revision selection and overlap-aware entry horizon. Registered H1 observation replay authenticates the optional event calendar before exposing quotes. Session and contract deadlines remain independent. The full future calendar pin does not enter causal feature identity.
+- Candidate tests cover coverage gaps, boundary ties, overlapping events, publication/revision prefix invariance and registration mismatch. Local Python execution is pending; no new pass count is claimed.
+- **Execution not enabled for event-bound attempts yet.** Next wire publication and flatten timers into the checked lifecycle, including cancellation of pending-only entries, reschedule while a position is open, coincident deadlines, missing executable quotes, recovery and terminal evidence. The existing management deadline binding must remain authenticated. S1 event-bound execution is explicitly unsupported pending integration. No roster replay or acceptance change.
+
+## Prior continuation — forward budgets, recovery identity and calendar checks
 
 1 January 2027. Detached HEAD `2c6c5a1bc0c8931ec1a733f8e8b9e9230f15410c` matched remote main. Local unpublished work, five stashes preserved. B3a partial, 8/15 accepted, G01 draft. [31](31-b3a.md) records separate focused runs and the four isolated H1 samples.
 

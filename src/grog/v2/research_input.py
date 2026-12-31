@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from grog.v2.boundary import Manifest as B1Manifest
 from grog.v2.domain import QuoteEvent, _digest, _wire_decimal
+from grog.v2.event_calendar import EventCalendar
 from grog.v2.ingest import MAX_LINE, _decode, ingest, open_verified_replay, verify_bars
 from grog.v2.research import (
     Evidence,
@@ -38,14 +39,31 @@ def contract_pin(source: B1Manifest) -> str:
     return _digest(["g01-b1-contract-v1", data])
 
 
-def calendar_pin(source: B1Manifest, sessions: tuple[SessionWindow, ...]) -> str:
-    """Pin the exact B1 schedule and explicit session flatten deadlines."""
+def _event_pin(session_pin, event_calendar):
+    if event_calendar is None:
+        return session_pin
+    if type(event_calendar) is not EventCalendar:
+        raise ValueError("versioned event calendar required")
+    return _digest(["g01-b1-event-calendar-v1", session_pin, event_calendar.key])
+
+
+def calendar_pin(source: B1Manifest, sessions: tuple[SessionWindow, ...], *,
+                 event_calendar: EventCalendar | None = None,
+                 segments: tuple[B1Manifest, ...] | None = None) -> str:
+    """Preserve session identity and optionally bind a complete event calendar."""
     if (type(source) is not B1Manifest or type(sessions) is not tuple
-            or any(type(s) is not SessionWindow for s in sessions)
-            or tuple((s.start, s.end) for s in sessions)
-            != tuple((s.start, s.end) for s in source.contract.sessions)):
+            or any(type(s) is not SessionWindow for s in sessions)):
         raise ValueError("calendar differs from B1 contract")
-    return _digest(["g01-b1-calendar-v1", [asdict(s) for s in sessions]])
+    manifests, rewarm = _segment_sources(source, segments)
+    if rewarm is None:
+        expected = tuple((s.start, s.end) for s in source.contract.sessions)
+        schema = "g01-b1-calendar-v1"
+    else:
+        expected = tuple((s.start, s.end) for m in manifests for s in m.contract.sessions)
+        schema = "g01-b1-calendar-v2"
+    if tuple((s.start, s.end) for s in sessions) != expected:
+        raise ValueError("calendar differs from B1 contract")
+    return _event_pin(_digest([schema, [asdict(s) for s in sessions]]), event_calendar)
 
 
 def _schedule(window, sessions):
@@ -94,6 +112,7 @@ class Epoch:
     bars: tuple[Bar, ...]
     cash: str = "continuous"
     rewarm_at: int | None = None
+    event_calendar: EventCalendar | None = None
 
     def frames(self) -> Iterator[DecisionFrame]:
         features = DecisionFeatures(self.scope, self.sessions, start_at=self.start_at)
@@ -108,7 +127,8 @@ class Epoch:
 def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Path,
                max_bytes: int, source: B1Manifest,
                sessions: tuple[SessionWindow, ...],
-               segments: tuple[B1Manifest, ...] | None = None) -> Epoch:
+               segments: tuple[B1Manifest, ...] | None = None,
+               event_calendar: EventCalendar | None = None) -> Epoch:
     """Read one bounded, registered synthetic development segment; no holdout route.
 
     This deliberately supports one B1 segment/dated contract per partition. The
@@ -117,7 +137,8 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
     """
     with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
                      max_bytes=max_bytes, source=source, sessions=sessions,
-                     replay=False, segments=segments) as (epoch, _):
+                     replay=False, segments=segments,
+                     event_calendar=event_calendar) as (epoch, _):
         return epoch
 
 
@@ -126,6 +147,7 @@ def open_epoch_replay(
     registry: Registry, attempt: str, *, expected_tip: str, root: Path,
     max_bytes: int, source: B1Manifest, sessions: tuple[SessionWindow, ...],
     on_duplicate=None, segments: tuple[B1Manifest, ...] | None = None,
+    event_calendar: EventCalendar | None = None,
 ) -> Iterator[tuple[Epoch, Iterator[QuoteEvent]]]:
     """Verified epoch plus its accepted bid/ask observations, in B1 arrival order.
 
@@ -135,7 +157,8 @@ def open_epoch_replay(
     """
     with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
                      max_bytes=max_bytes, source=source, sessions=sessions,
-                     replay=True, on_duplicate=on_duplicate, segments=segments) as (
+                     replay=True, on_duplicate=on_duplicate, segments=segments,
+                     event_calendar=event_calendar) as (
         epoch, quotes,
     ):
         yield epoch, quotes
@@ -186,7 +209,7 @@ def _segment_sources(source, segments):
 
 @contextmanager
 def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
-                replay, on_duplicate=None, segments=None):
+                replay, on_duplicate=None, segments=None, event_calendar=None):
     policy = scope_pin(source)
     plan = registry.plan
     matches = [a.manifest for a in registry.view(expected_tip).attempts
@@ -200,13 +223,8 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
     manifests, rewarm_at = _segment_sources(source, segments)
     if any(item.input_sha256 == plan.holdout.digest for item in manifests):
         raise ValueError("holdout segment")
-    if rewarm_at is None:
-        calendar = calendar_pin(source, sessions)
-    else:
-        expected = tuple((s.start, s.end) for item in manifests for s in item.contract.sessions)
-        if tuple((s.start, s.end) for s in sessions) != expected:
-            raise ValueError("calendar differs from B1 contract")
-        calendar = _digest(["g01-b1-calendar-v2", [asdict(s) for s in sessions]])
+    session_pin = calendar_pin(source, sessions, segments=segments)
+    calendar = _event_pin(session_pin, event_calendar)
     c = source.contract
     if (registered.evidence is not Evidence.SYNTHETIC
             or policy != plan.scope or calendar != plan.calendar
@@ -251,7 +269,8 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
         if state != initial or state["blocked"]:
             raise ValueError("blocked or changed B1 epoch")
         # Row materialization above is from the verified transaction, not a later SELECT.
-        scope = _digest(["g01-b1-epoch-v1", policy, calendar, asdict(window)])
+        # The full calendar is registered above, not part of the causal feature identity.
+        scope = _digest(["g01-b1-epoch-v1", policy, session_pin, asdict(window)])
         bars = tuple(Bar(scope, *row) for row in rows)
         for bar in bars:
             window.check_observation(bar.start, bar.available)
@@ -266,5 +285,5 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
         epoch = Epoch(attempt, expected_tip, partition.digest, fingerprint, state["chain"],
                      scope, window, selected, expected[0], len(expected),
                      remaining[0] if remaining else None, state["time"], state["receipt"], bars,
-                     "continuous", rewarm_at)
+                     "continuous", rewarm_at, event_calendar)
         yield epoch, quotes

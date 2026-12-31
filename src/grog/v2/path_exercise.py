@@ -1,12 +1,15 @@
 """Deterministic synthetic paths, calendars and capacity stops. No venue evidence."""
 
-from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
 from math import isfinite
-from zoneinfo import ZoneInfo
 
 from grog.v2.cycle_history import MAX_CYCLES
 from grog.v2.domain import _digest
+from grog.v2.event_calendar import (
+    ScheduledRelease as ScheduledRelease,
+    event_window as event_window,
+    utc_ms as utc_ms,
+    visible_revision as visible_revision,
+)
 from grog.v2.research import ARTIFACT_BYTES, CLAIM_BYTES, MAX_ATTEMPTS
 from grog.v2.risk import _require
 from grog.v2.strategy import (
@@ -25,7 +28,6 @@ from grog.v2.strategy import (
 )
 
 ARCHIVE_BUDGET = 2**20  # Conservative forecast cap, separate from the storage limit.
-NY = ZoneInfo("America/New_York")
 # A lost reply after a send is not permission to transmit the order again.
 RECOVERY = {
     "submit": "halt-unknown",
@@ -123,77 +125,6 @@ def exit_certificate(*, quote_after):
         return "unknown"
     _require(type(quote_after) is int, "quote")
     return "executable"
-
-
-def utc_ms(local, *, fold=None):
-    """Resolve a New York wall clock only if its occurrence is unambiguous."""
-    _require(type(local) is datetime and local.tzinfo is None
-             and not local.microsecond % 1000, "local time")
-    _require(fold is None or (type(fold) is int and fold in (0, 1)), "fold")
-    candidates = []
-    for occurrence in (0, 1):
-        instant = local.replace(tzinfo=NY, fold=occurrence).astimezone(UTC)
-        back = instant.astimezone(NY)
-        if back.replace(tzinfo=None) == local and back.fold == occurrence:
-            if fold is None or fold == occurrence:
-                candidates.append(instant)
-    _require(len(candidates) == 1, "ambiguous or nonexistent local time")
-    return (candidates[0] - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
-
-
-def visible_revision(revisions, decision_ms):
-    """Select a published schedule. Reject duplicate or regressing versions."""
-    _require(type(revisions) is tuple and type(decision_ms) is int and decision_ms >= 0,
-             "revision")
-    prior, publication, visible = -1, -1, None
-    for item in revisions:
-        _require(type(item) is dict and all(type(item.get(k)) is int and item[k] >= 0
-                 for k in ("available_ms", "revision", "release_ms")), "revision")
-        _require(item["revision"] > prior and item["available_ms"] >= publication, "revision")
-        prior, publication = item["revision"], item["available_ms"]
-        if publication <= decision_ms:
-            visible = item
-    return visible
-
-
-@dataclass(frozen=True, slots=True)
-class ScheduledRelease:
-    """Synthetic schedule only. No release value or revised surprise enters a decision."""
-
-    event_id: str
-    revision: int
-    available_ms: int
-    local: datetime
-    blackout_before_ms: int
-    blackout_after_ms: int
-    flatten_lead_ms: int
-    fold: int | None = None
-
-    def record(self):
-        _require(type(self.event_id) is str and self.event_id.strip(), "event identity")
-        release = utc_ms(self.local, fold=self.fold)
-        _require(all(type(x) is int and x > 0 for x in (
-            self.blackout_before_ms, self.blackout_after_ms, self.flatten_lead_ms)), "event lead")
-        start = release - self.blackout_before_ms
-        flatten = start - self.flatten_lead_ms
-        _require(flatten >= 0, "event time")
-        return {**asdict(self), "local": self.local.isoformat(), "timezone": NY.key,
-                "release_ms": release, "blackout_start": start,
-                "blackout_end": release + self.blackout_after_ms, "flatten_at": flatten}
-
-
-def event_window(revisions, decision_ms):
-    """One scheduled event, half-open blackout, no authority to assume an exit fill."""
-    _require(type(revisions) is tuple and all(type(r) is ScheduledRelease for r in revisions),
-             "event calendar")
-    _require(len({r.event_id for r in revisions}) <= 1, "event identity")
-    records = tuple(r.record() for r in revisions)
-    event = visible_revision(records, decision_ms)
-    if event is None:
-        return dict(known=False, entries_allowed=False, flatten_at=None, visible_tip=None)
-    blocked = event["flatten_at"] <= decision_ms < event["blackout_end"]
-    return dict(known=True, entries_allowed=not blocked, flatten_at=event["flatten_at"],
-                visible_tip=_digest(["scheduled-event-v1", event]))
 
 
 def exposure_at(event, decision_ms):

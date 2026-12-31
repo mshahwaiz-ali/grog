@@ -65,10 +65,12 @@ def source_for(data, sessions=DEFAULT, **changes):
 
 class Case:
     def __init__(self, tmp, events, *, window=W, sessions=DEFAULT, source=None,
-                 phase=r.Phase.TRAIN, evidence=r.Evidence.SYNTHETIC, wrong_contract=False):
+                 phase=r.Phase.TRAIN, evidence=r.Evidence.SYNTHETIC, wrong_contract=False,
+                 event_calendar=None):
         data = events if isinstance(events, bytes) else b"".join(map(wire, events))
         self.source = source or source_for(data, sessions)
         self.sessions = sessions
+        self.event_calendar = event_calendar
         self.root = tmp / "development"
         self.root.mkdir(parents=True)
         self.path = self.root / digest(data)
@@ -83,7 +85,8 @@ class Case:
         (self.root / holdout.digest).write_bytes(b"sealed")
         strategy = Strategy(Rule.S2).key
         pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
-        pins.update(calendar=calendar_pin(self.source, sessions), strategy=strategy,
+        pins.update(calendar=calendar_pin(self.source, sessions, event_calendar=event_calendar),
+                    strategy=strategy,
                     contract="0" * 64 if wrong_contract else contract_pin(self.source))
         m = r.Manifest("b" * 64, "first", phase, 0, p.digest, evidence, "c" * 40,
                        tuple((k, pins[k]) for k in r.PIN_NAMES), 4201)
@@ -96,7 +99,8 @@ class Case:
 
     def read(self, **overrides):
         args = dict(expected_tip=self.tip, root=self.root, max_bytes=self.max_bytes,
-                    source=self.source, sessions=self.sessions)
+                    source=self.source, sessions=self.sessions,
+                    event_calendar=self.event_calendar)
         args.update(overrides)
         return read_epoch(self.registry, self.manifest.key, **args)
 
