@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — checked twelve-bar hold
+## Current continuation — checked short hold and protective stop
+
+Parent `ed5d5ab9ef3e6572865c3f4ac62772c45a05b9c2`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- A checked short breakout sells and stays open across later hourly bars. The twelfth eligible hold exits with audit reason `time-stop`. The entry fill has a negative quantity. The attempt count stays 1.
+- A checked long that trades through its stop exits with `STOP` before the twelfth bar. The management audit has neither `time-stop` nor `opposite-signal`. The live stop is inside the channel, so that reversal is not the projection's opposite-signal row.
+- Equality, chop, gap, holiday, early close and stale remain ledger projections. The 624-cell roster was not started.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — checked twelve-bar hold
 
 Parent `e59b4f5ae513d5242f3907afc50beb6dadece606`. **8/15 accepted. B3a partial. G01 draft.** The hold below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

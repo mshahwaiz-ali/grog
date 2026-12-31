@@ -24,21 +24,31 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
-          stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False):
-    end = origin + (116 if time_stop else 102 if repeated or trailing else 101) * H
+          stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
+          short=False, stop_out=False):
+    held = time_stop or short
+    end = origin + (116 if held else 104 if stop_out else 102 if repeated or trailing else 101) * H
     cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = calendar or (SessionWindow(origin, end, cutoff),)
-    hours = 116 if time_stop else 101
+    hours = 116 if held else 104 if stop_out else 101
     events = []
     for i in range(hours):
-        price = 110 if breakout and i >= 99 else 100 + i % 2
+        if short and breakout and i >= 99:
+            price = 70
+        elif breakout and i >= 99:
+            price = 110
+        else:
+            price = 100 + i % 2
         events.append(replace(tick(len(events) + 1, origin + i * H, price),
                               bid_size_steps=2, ask_size_steps=2))
-        if time_stop and i == 100:
+        if (held or stop_out) and i == 100:
             # Fill before the entry deadline. The next hour would expire a working order.
             events.append(replace(tick(len(events) + 1, origin + i * H + 10, price),
                                   bid_size_steps=2, ask_size_steps=2))
-    if not time_stop:
+        if stop_out and i == 102:
+            events.append(replace(tick(len(events) + 1, origin + i * H + 10, 90),
+                                  bid_size_steps=2, ask_size_steps=2))
+    if not held and not stop_out:
         events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
                               bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
     if early:
@@ -92,7 +102,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                 Decimal(".01"), Decimal(25), 10)
     # Hourly bars need the quote gap to remain inside the fixture age. H is one bar.
     # H + 2 covers that bar plus the one-millisecond receipt. The default age stays 10.
-    policy = replace(P, book=book, max_age=H + 2 if time_stop else H if trailing else P.max_age)
+    wide = held or stop_out
+    policy = replace(P, book=book, max_age=H + 2 if wide else H if trailing else P.max_age)
     carried = None
     if carried_from is not None:
         from grog.v2.trial_run import authenticate_opening
@@ -101,10 +112,10 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
             expected_tip=carried_from["receipt"].tip, artifacts=carried_from["artifacts"],
             book=book, prior_gate=carried_from["gate"], now=carried_from.get("now", 1))
     friction = F if stress is Stress.BASE else replace(F, case=stress)
-    friction = replace(friction, max_age_ms=H + 2 if time_stop else H) if (
-        trailing or time_stop) else friction
+    friction = replace(friction, max_age_ms=H + 2 if wide else H) if (
+        trailing or wide) else friction
     pins = dict(case.manifest.pins)
-    pins.update(policy=policy.key, simulator=simulator_pin(friction, False, checked=checked))
+    pins.update(policy=policy.key, simulator=simulator_pin(friction, short, checked=checked))
     m = replace(case.manifest, pins=tuple(pins.items()))
     plan = replace(case.registry.plan, profiles=(m.profile,))
     registry = r.Registry.create(tmp_path / "trial.grogresearch", plan)
@@ -124,7 +135,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                        weekly_base=weekly, peak=peak, available_margin=equity)
     return q, dict(registry=registry, attempt=m.key, expected_tip=tip, root=case.root,
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
-                   strategy=Strategy(Rule.S2), friction=friction, short_allowed=False,
+                   strategy=Strategy(Rule.S2), friction=friction, short_allowed=short,
                    gate=Gate.create(tmp_path / "trial.grogrisk", policy, carried=carried),
                    ledger=ledger, snapshot=snapshot, checked=checked)
 
@@ -317,6 +328,46 @@ def test_checked_twelve_bar_hold_exits_on_time_stop(tmp_path):
     exits = [json.loads(row)[4] for row in raw
              if row.startswith('["management-v1"') and len(json.loads(row)) > 4]
     assert "time-stop" in exits
+    assert args["gate"].status().attempts == 1
+
+
+def _management_exits(gate):
+    import json
+    import sqlite3
+
+    with sqlite3.connect(gate.path) as db:
+        raw = [row[0] for row in db.execute("SELECT reason FROM audit")]
+    return [json.loads(row)[4] for row in raw
+            if row.startswith('["management-v1"') and len(json.loads(row)) > 4]
+
+
+def test_checked_short_hold_sells_and_exits_on_time_stop(tmp_path):
+    _, args = setup(tmp_path, checked=True, short=True)
+    with open_first(**args) as (life, steps):
+        for _step in steps:
+            steps.match()
+        assert steps.exhausted and life.view().position == 0
+        archived = archive_cycle(
+            life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+    reports = [Report.decode(body) for _, body in archived.cycles[0].reports]
+    sold = [item for item in reports if item.action is Action.ENTRY]
+    assert sold and sold[0].deal.steps < 0
+    assert "time-stop" in _management_exits(args["gate"])
+    assert args["gate"].status().attempts == 1
+
+
+def test_checked_reversal_stops_out_before_the_time_stop(tmp_path):
+    _, args = setup(tmp_path, checked=True, stop_out=True)
+    with open_first(**args) as (life, steps):
+        for _step in steps:
+            steps.match()
+        assert steps.exhausted and life.view().position == 0
+        archived = archive_cycle(
+            life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+    actions = [Report.decode(body).action for _, body in archived.cycles[0].reports]
+    assert Action.STOP in actions and Action.ENTRY in actions
+    exits = _management_exits(args["gate"])
+    assert "time-stop" not in exits and "opposite-signal" not in exits
     assert args["gate"].status().attempts == 1
 
 
