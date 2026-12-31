@@ -20,18 +20,75 @@ from grog.v2.trial_entry import open_first, simulator_pin
 F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
+def _sized(n, at, price):
+    return replace(tick(n, at, price), bid_size_steps=2, ask_size_steps=2)
+
+
+def _quiet_stream(name, origin):
+    """Checked inputs for regimes that must not become fills."""
+    if name == "equality":
+        events = []
+        for i in range(101):
+            at = origin + i * H
+            events.append(_sized(len(events) + 1, at, 90))
+            events.append(_sized(len(events) + 1, at + 1, 100))
+        end = origin + 101 * H
+        return events, (SessionWindow(origin, end, end - 100),), end
+    if name == "chop":
+        events = []
+        for i in range(101):
+            price = 130 if i == 90 else 110 if i >= 91 else 100
+            events.append(_sized(len(events) + 1, origin + i * H, price))
+        end = origin + 101 * H
+        return events, (SessionWindow(origin, end, end - 100),), end
+    if name == "holiday":
+        events = []
+        for i in range(100):
+            at = origin + i * H
+            events.append(_sized(len(events) + 1, at, 90))
+            events.append(_sized(len(events) + 1, at + 1, 100))
+        events.append(_sized(len(events) + 1, origin + 102 * H, 100))
+        events.append(_sized(len(events) + 1, origin + 103 * H, 100))
+        sessions = (
+            SessionWindow(origin, origin + 100 * H, origin + 100 * H),
+            SessionWindow(origin + 102 * H, origin + 104 * H, origin + 104 * H),
+        )
+        return events, sessions, origin + 104 * H
+    if name == "stale":
+        events = [_sized(i + 1, origin + i * H, 200 if i == 99 else 100) for i in range(100)]
+        events.append(_sized(101, origin + 102 * H, 100))
+        sessions = (
+            SessionWindow(origin, origin + 100 * H, origin + 100 * H),
+            SessionWindow(origin + 102 * H, origin + 103 * H, origin + 103 * H),
+        )
+        return events, sessions, origin + 103 * H
+    if name == "gap":
+        events = [_sized(1, origin, 100), _sized(2, origin + 2 * H, 180)]
+        end = origin + 3 * H
+        return events, (SessionWindow(origin, end, end),), end
+    if name == "early_close":
+        end = origin + H // 2
+        return [_sized(1, origin, 100)], (SessionWindow(origin, end, end),), end
+    raise ValueError(name)
+
+
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
-          short=False, stop_out=False):
+          short=False, stop_out=False, quiet=None):
     held = time_stop or short
-    end = origin + (116 if held else 104 if stop_out else 102 if repeated or trailing else 101) * H
-    cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
-    sessions = calendar or (SessionWindow(origin, end, cutoff),)
-    hours = 116 if held else 104 if stop_out else 101
-    events = []
+    if quiet is None:
+        span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
+        end = origin + span * H
+        cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
+        sessions = calendar or (SessionWindow(origin, end, cutoff),)
+        hours = 116 if held else 104 if stop_out else 101
+    else:
+        events, sessions, end = _quiet_stream(quiet, origin)
+        hours = 0
+    events = [] if quiet is None else events
     for i in range(hours):
         if short and breakout and i >= 99:
             price = 70
@@ -48,30 +105,30 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         if stop_out and i == 102:
             events.append(replace(tick(len(events) + 1, origin + i * H + 10, 90),
                                   bid_size_steps=2, ask_size_steps=2))
-    if not held and not stop_out:
+    if quiet is None and not held and not stop_out:
         events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
                               bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
-    if early:
+    if quiet is None and early:
         events[101] = replace(tick(102, origin + 100 * H + 1, 110),
                               bid_size_steps=2, ask_size_steps=2)
-    if partial:
+    if quiet is None and partial:
         events[-1] = replace(events[-1], ask_size_steps=1)
-    if closeout:
+    if quiet is None and closeout:
         for offset in ((17, 18, 19) if tie else (10, 12, 13)):
             events.append(replace(tick(len(events) + 1, origin + 100 * H + offset, 112),
                                   bid_size_steps=2, ask_size_steps=2))
-    if silence:
+    if quiet is None and silence:
         events.append(replace(tick(104, origin + 100 * H + 30, 110),
                               bid_size_steps=2, ask_size_steps=2))
-    if trailing:
+    if quiet is None and trailing:
         for at, price in ((origin + 100 * H + 10, 120), (origin + 101 * H, 121),
                           (origin + 101 * H + 1, 111), (origin + 101 * H + 4, 111)):
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
-    if race_depth is not None:
+    if quiet is None and race_depth is not None:
         events[-2] = replace(events[-2], bid_ticks=90, ask_ticks=91, bid_size_steps=race_depth)
         events[-1] = replace(events[-1], bid_ticks=125, ask_ticks=126)
-    if repeated:
+    if quiet is None and repeated:
         later = [(origin + 100 * H + 5, 100), (origin + 100 * H + 7, 120),
                  (origin + 101 * H, 120), (origin + 101 * H + 4, 120)]
         for at, price in later:
@@ -81,7 +138,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
             # Touch the confirmed stop inside the freshness window. No policy change.
             events.append(replace(tick(len(events) + 1, origin + 101 * H + 8, 114),
                                   bid_size_steps=2, ask_size_steps=2))
-    if duplicate:
+    if quiet is None and duplicate:
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
         events[-1] = replace(events[-1], stamp=replace(events[-1].stamp, arrival_sequence=104))
@@ -123,7 +180,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     tip = registry.begin(m, expected_tip=plan.key)
     ledger = tmp_path / "opening.grogledger"
     create_empty(ledger, book)
-    q = events[100]
+    q = events[100] if quiet is None else events[-1]
     units = exact_units(book.initial, book.quantum)
     equity = units if carried is None else carried.cash
     daily = units if carried is None else carried.daily_base
@@ -438,3 +495,93 @@ def test_drawdown_matches_full_path_during_stop_race(tmp_path, depth):
         assert Fraction(summary["loss"]) == expected.amount
         assert Fraction(summary["fraction"]) == expected.fraction
         assert summary["duration_ms"] == expected.duration_ms
+
+
+def _epoch(args):
+    from grog.v2.research_input import read_epoch
+
+    return read_epoch(
+        args["registry"], args["attempt"], expected_tip=args["expected_tip"],
+        root=args["root"], max_bytes=args["max_bytes"], source=args["source"],
+        sessions=args["sessions"])
+
+
+def _band(frame):
+    for length, high, low in frame.channels:
+        if length == 20:
+            return high, low
+    raise AssertionError("missing channel")
+
+
+def _abstain(tmp_path, quiet):
+    seen = []
+    _, args = setup(tmp_path, checked=True, quiet=quiet)
+    with open_first(**args, _trace=seen.append) as (life, steps):
+        assert life is None and not tuple(steps)
+    assert args["gate"].status().attempts == 0 and not args["gate"].status().halted
+    assert seen and all(item.action.value == "NONE" for item in seen)
+    return args, seen
+
+
+def test_checked_equality_touches_the_channel_and_does_not_enter(tmp_path):
+    args, seen = _abstain(tmp_path, "equality")
+    ready = [frame for frame in _epoch(args).frames() if frame.ready]
+    high, low = _band(ready[-1])
+    assert ready[-1].bar.close == high and ready[-1].bar.close > low
+    assert ready[-1].breakout(20) == 0
+    assert seen[-1].reason == "no-signal" and seen[-1].reference == high
+
+
+def test_checked_chop_stays_inside_the_channel(tmp_path):
+    args, seen = _abstain(tmp_path, "chop")
+    ready = [frame for frame in _epoch(args).frames() if frame.ready]
+    high, low = _band(ready[-1])
+    assert low < ready[-1].bar.close < high and ready[-1].breakout(20) == 0
+    assert seen[-1].reason == "no-signal"
+
+
+def test_checked_holiday_carries_the_channel_and_does_not_fill(tmp_path):
+    from grog.v2.research_input import session_rewarm
+
+    args, seen = _abstain(tmp_path, "holiday")
+    first, second = args["sessions"]
+    assert session_rewarm(first, second) is True
+    frames = tuple(_epoch(args).frames())
+    stale = [frame for frame in frames if frame.bar.available >= frame.expires]
+    fresh = [frame for frame in frames if frame.bar.start >= second.start]
+    assert stale and fresh
+    assert fresh[-1].count > 1 and fresh[-1].breakout(20) == 0
+    assert {item.reason for item in seen} >= {"expired", "no-signal"}
+    assert args["gate"].status().attempts == 0
+
+
+def test_checked_stale_breakout_expires_without_a_fill(tmp_path):
+    args, seen = _abstain(tmp_path, "stale")
+    ready = [frame for frame in _epoch(args).frames() if frame.ready]
+    assert len(ready) == 1
+    assert ready[0].bar.available >= ready[0].expires and ready[0].breakout(20) == 1
+    assert seen[-1].reason == "expired" and seen[-1].action.value == "NONE"
+
+
+def test_checked_gap_blocks_the_epoch_without_a_fill(tmp_path):
+    _, args = setup(tmp_path, checked=True, quiet="gap")
+    with pytest.raises(ValueError, match="blocked B1 replay"):
+        with open_first(**args):
+            pytest.fail()
+    assert args["gate"].status().attempts == 0 and not args["gate"].status().halted
+
+
+def test_checked_early_close_rejects_a_full_bar(tmp_path):
+    from grog.v2.research import Window
+    from grog.v2.research_input import _schedule
+
+    _, args = setup(tmp_path, checked=True, quiet="early_close")
+    with pytest.raises(ValueError, match="no scheduled full bars"):
+        with open_first(**args):
+            pytest.fail()
+    assert args["gate"].status().attempts == 0
+    selected, starts = _schedule(Window(0, 2 * H), (
+        SessionWindow(0, H + 10, H + 10),
+        SessionWindow(H + 10, H + 10 + H // 2, H + 10 + H // 2),
+    ))
+    assert len(selected) == 1 and starts and all(start < H + 10 for start in starts)

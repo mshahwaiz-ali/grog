@@ -2,7 +2,16 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — checked short hold and protective stop
+## Current continuation — checked abstentions
+
+Parent `bc373bd15be42a264a7c544bd28898e8fb89a3d7`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- Equality closes on the prior 20-bar high and the checked stream does not dispatch. Chop closes strictly inside that band and does not dispatch. A scheduled holiday keeps the indicator count, lets the bar that spans the break expire, and does not fill the later close. A breakout whose bar is finalized only after that break expires instead of entering. An unresolved missing hour blocks the replay. A session shorter than one bar schedules nothing. None of these six opens an attempt.
+- The long, short and stop-out fills from the parent remain the checked round trips. The older eleven-row projection is unchanged. The 624-cell roster was not started.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — checked short hold and protective stop
 
 Parent `ed5d5ab9ef3e6572865c3f4ac62772c45a05b9c2`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 
