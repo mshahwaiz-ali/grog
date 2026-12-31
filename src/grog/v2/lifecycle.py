@@ -18,7 +18,7 @@ from grog.v2.boundary import Manifest
 from grog.v2.domain import QuoteEvent, _digest, _uint
 from grog.v2.execution_profile import read_profile
 from grog.v2.ledger import _decode
-from grog.v2.risk import Gate, Request, Snapshot, _require, assess
+from grog.v2.risk import Gate, Request, Snapshot, _require, assess, through_floor
 
 
 class Action(StrEnum):
@@ -397,7 +397,9 @@ class Lifecycle:
             or notional > s.equity
             or margin + p.buffer > s.available_margin
             or (s.margin_used + margin) * 5 > s.equity
-            or post * 100 < max(s.daily_base * 99, s.weekly_base * 98, s.peak * 95)
+            or through_floor(post, 99, s.daily_base)
+            or through_floor(post, 98, s.weekly_base)
+            or through_floor(post, 95, s.peak)
         ):
             db.execute("UPDATE control SET halted=1")
         db.execute(
@@ -674,8 +676,10 @@ class Lifecycle:
         peak = max(stored, snapshot.peak, ceil(units))
         _uint("marked peak", peak, 1)
         limits = (99 * snapshot.daily_base, 98 * snapshot.weekly_base, 95 * peak)
-        breaches = [name for name, floor in zip(("daily", "weekly", "hard"), limits,
-                                                strict=True) if units * 100 <= floor]
+        breaches = [name for name, percent, base in (
+            ("daily", 99, snapshot.daily_base), ("weekly", 98, snapshot.weekly_base),
+            ("hard", 95, peak),
+        ) if through_floor(units, percent, base)]
         if not breaches and not v.unknown and (v.pending or v.position):
             # Current marks already include open P&L and paid charges. Stress
             # only the additional move to protection, gap and remaining fees.
@@ -694,13 +698,18 @@ class Lifecycle:
                         (max(0, distance) + policy.gap_ticks) * policy.tick_units
                         + ceil(Fraction(policy.round_trip_fee, 2))
                     )
-            if (units - additional) * 100 < max(limits):
+            if (units - additional) * 100 <= max(limits):
                 breaches.append("stressed-floor")
         db.execute("UPDATE control SET peak=?,halted=max(halted,?) WHERE id=1",
                    (peak, int(bool(breaches))))
+        shared = [self.token, q.stamp.arrival_sequence, stage, v.watermark,
+                  v.position, q.bid_ticks, q.ask_ticks, str(units), peak]
+        self.gate._audit(db, canonical_json(["mark-v1", *shared, breaches]), now)
         self.gate._audit(db, canonical_json([
-            "mark-v1", self.token, q.stamp.arrival_sequence, stage, v.watermark,
-            v.position, q.bid_ticks, q.ask_ticks, str(units), peak, breaches,
+            "mark-v2", *shared, snapshot.daily_base, snapshot.weekly_base, v.pending,
+            v.unknown, v.stop, v.protected, policy.gap_ticks, str(policy.tick_units),
+            policy.round_trip_fee, snapshot.other_risk, order.adverse_entry, order.stop,
+            breaches,
         ]), now)
         return breaches
 

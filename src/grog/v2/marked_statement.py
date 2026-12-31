@@ -5,7 +5,7 @@ from fractions import Fraction
 from math import ceil
 
 from grog.v2.domain import _digest
-from grog.v2.risk import _require
+from grog.v2.risk import _require, through_floor
 
 
 def mark_payload(row, *, bind_reasons):
@@ -18,14 +18,16 @@ def mark_payload(row, *, bind_reasons):
 def independent_breaches(*, units, daily_base, weekly_base, peak, position=0, pending=0,
                          unknown=False, stop=None, protected=0, bid=None, ask=None,
                          gap_ticks=0, tick_units=0, round_trip_fee=0, other_risk=0,
-                         adverse_entry=None):
-    """Recompute the lifecycle latch. Equality on a floor is a mark breach."""
+                         adverse_entry=None, request_stop=None):
+    """Recompute the lifecycle latch. Equality on a floor is a breach."""
+    breaches = [name for name, percent, base in (
+        ("daily", 99, daily_base), ("weekly", 98, weekly_base), ("hard", 95, peak),
+    ) if through_floor(units, percent, base)]
     limits = (99 * daily_base, 98 * weekly_base, 95 * peak)
-    breaches = [name for name, floor in zip(("daily", "weekly", "hard"), limits, strict=True)
-                if units * 100 <= floor]
     if not breaches and not unknown and (pending or position):
-        pending_cost = pending * (
-            (abs(adverse_entry - stop) + gap_ticks) * tick_units + round_trip_fee)
+        level = request_stop if request_stop is not None else stop
+        pending_cost = 0 if not pending else pending * (
+            (abs(adverse_entry - level) + gap_ticks) * tick_units + round_trip_fee)
         additional = pending_cost + other_risk
         if position:
             if not stop or protected != abs(position):
@@ -36,9 +38,43 @@ def independent_breaches(*, units, daily_base, weekly_base, peak, position=0, pe
                     (max(0, distance) + gap_ticks) * tick_units
                     + ceil(Fraction(round_trip_fee, 2))
                 )
-        if (units - additional) * 100 < max(limits):
+        if (units - additional) * 100 <= max(limits):
             breaches.append("stressed-floor")
     return breaches
+
+
+def verify_bound_marks(gate):
+    """mark-v1 stays readable. mark-v2 fails if its breach list was replaced."""
+    import json
+
+    v1, v2 = [], []
+    with gate._transaction() as db:
+        rows = db.execute(
+            """SELECT reason FROM audit WHERE reason LIKE '["mark-v%' ORDER BY seq"""
+        )
+        for (body,) in rows:
+            row = json.loads(body)
+            if row[0] == "mark-v1":
+                v1.append(row)
+            elif row[0] == "mark-v2":
+                v2.append(row)
+    if not v2:
+        _require(all(len(row) == 11 for row in v1), "mark format")
+        return {"schema": "mark-v1", "bound": False, "count": len(v1)}
+    _require(len(v1) == len(v2), "mark version count")
+    tip = _digest(["mark-v2", gate.policy.key])
+    for left, right in zip(v1, v2, strict=True):
+        _require(len(left) == 11 and len(right) == 23 and left[1:10] == right[1:10],
+                 "mark version prefix")
+        expected = independent_breaches(
+            units=Fraction(right[8]), daily_base=right[10], weekly_base=right[11],
+            peak=right[9], position=right[5], pending=right[12], unknown=right[13],
+            stop=right[14], protected=right[15], bid=right[6], ask=right[7],
+            gap_ticks=right[16], tick_units=Fraction(right[17]), round_trip_fee=right[18],
+            other_risk=right[19], adverse_entry=right[20], request_stop=right[21])
+        _require(left[-1] == right[-1] == expected, "mark reasons")
+        tip = _digest([tip, right])
+    return {"schema": "mark-v2", "bound": True, "count": len(v2), "tip": tip}
 
 
 def audit_mark_reasons(row, expected):

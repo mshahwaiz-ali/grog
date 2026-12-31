@@ -9,7 +9,7 @@ from grog.v2.accounting import Fact, Kind
 from grog.v2.domain import QuoteEvent, _digest, _uint
 from grog.v2.evaluation import Friction
 from grog.v2.lifecycle import Action, Proof, Report
-from grog.v2.risk import Policy, Request, _require
+from grog.v2.risk import Policy, Request, _require, through_floor
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +209,8 @@ class FixtureStatement:
         units = equity / Fraction(book.quantum)
         peak = max(self.peak, ceil(units))
         limits = (99 * self.daily_base, 98 * self.weekly_base, 95 * peak)
-        breaches = [units * 100 <= floor for floor in limits]
+        breaches = [through_floor(units, percent, base) for percent, base in (
+            (99, self.daily_base), (98, self.weekly_base), (95, peak))]
         terminal = p.phase in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED")
         if not any(breaches) and (p.position or not terminal):
             pending_steps = 0 if terminal else self.order.quantity - p.filled
@@ -222,7 +223,7 @@ class FixtureStatement:
                 additional += abs(p.position) * (
                     (max(0, distance) + policy.gap_ticks) * policy.tick_units
                     + ceil(Fraction(policy.round_trip_fee, 2)))
-            breaches.append((units - additional) * 100 < max(limits))
+            breaches.append((units - additional) * 100 <= max(limits))
         return replace(self, peak=peak), any(breaches)
 
     def _fill(self, q, qty, price, action):

@@ -24,7 +24,7 @@ from grog.v2.evaluation import Friction, RoundTrip, Stress, summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
-from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require
+from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, through_floor
 from grog.v2.strategy import Action, decide
 from grog.v2.trial_entry import check_epoch_window, open_first, simulator_pin
 
@@ -196,6 +196,14 @@ def _validate_terminal(body, manifest, plan):
                  and body["execution"]["closed"] == len(body["trips"]), "terminal execution")
     if "economics" in body:
         _reconcile_economics(body)
+        if "cost_explanation" in body:
+            _require_cost_explanation(body)
+    if body.get("mark_evidence"):
+        _require(body["mark_evidence"].get("schema") == "mark-v2"
+                 and body["mark_evidence"].get("bound") is True
+                 and type(body["mark_evidence"].get("count")) is int
+                 and type(body["mark_evidence"].get("tip")) is str
+                 and len(body["mark_evidence"]["tip"]) == 64, "mark evidence")
     for key in ("fold", "position", "pending", "unfilled"):
         if key in body and body[key] is not None:
             _require(type(body[key]) is int, "non-integer evidence")
@@ -293,6 +301,14 @@ def _summarize(body, gate, history, result):
     body["loss_over_initial_risk"] = [
         str(max(Fraction(0), -trip.net - trip.initial_risk)) for trip in result.trips
     ]
+    from grog.v2.cost_explain import extra_cost_headroom
+
+    headroom = extra_cost_headroom(metrics.gross, metrics.costs)
+    body["cost_explanation"] = {
+        "executable_gross": str(metrics.gross), "explicit_charges": str(metrics.costs),
+        "headroom": None if headroom["headroom"] is None else str(headroom["headroom"]),
+        "reason": headroom["reason"], "shortfall": "unknown", "qualified": False,
+    }
     cycles = [row.closed for row in history.cycles]
     body["execution"] = dict(
         submitted=len(cycles), unfilled=result.unfilled,
@@ -326,6 +342,11 @@ def _finish_replay(gate, life, steps, tip, body):
     body.update(archive=history.tip, store=recovery_pin(life), cash=str(result.cash),
                 unfilled=result.unfilled, trips=[_trip(t) for t in result.trips])
     _summarize(body, gate, history, result)
+    from grog.v2.marked_statement import verify_bound_marks
+
+    bound = verify_bound_marks(gate)
+    if bound["bound"]:
+        body["mark_evidence"] = bound
     if result.halted:
         return Outcome.FAILED, "halted", history
     return Outcome.COMPLETE, "reconciled synthetic replay", history
@@ -410,6 +431,9 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
     cursor = 0
     reasons = Counter()
     body["decisions"] = reasons
+    causal = options.get("causal_rotations") is True
+    if causal:
+        _require(not accounts, "unused account snapshots")
 
     def trace(intent):
         reasons[intent.reason] += 1
@@ -430,9 +454,19 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
                                   short_allowed=options["short_allowed"], entries_allowed=enabled)
                 trace(proposal)
                 if proposal.action is Action.ENTER:
-                    _require(cursor < len(accounts), "missing account snapshot")
-                    life, history = steps.rotate(p, accounts[cursor], archive_tip=tip)
-                    cursor += 1
+                    if causal:
+                        from grog.v2.cycle_history import read_history
+
+                        archived = read_history(gate, expected_tip=tip)
+                        account = rotation_snapshot(
+                            gate.policy, archived, step.observation,
+                            step.observation.stamp.received_time_ms,
+                            side="BUY" if proposal.side == 1 else "SELL")
+                    else:
+                        _require(cursor < len(accounts), "missing account snapshot")
+                        account = accounts[cursor]
+                        cursor += 1
+                    life, history = steps.rotate(p, account, archive_tip=tip)
                     tip = history.tip
                     continue
             steps.match()
@@ -518,6 +552,21 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
 def opening_from_terminal(*_args, **_kwargs):
     """A result dictionary is not authority to open an epoch."""
     raise ValueError("unauthenticated terminal")
+
+
+def _require_cost_explanation(body):
+    from grog.v2.cost_explain import extra_cost_headroom
+
+    shown = body["cost_explanation"]
+    econ = body["economics"]
+    found = extra_cost_headroom(Fraction(econ["gross"]), Fraction(econ["fees"]))
+    expected = None if found["headroom"] is None else str(found["headroom"])
+    _require(type(shown) is dict and shown.get("qualified") is False
+             and shown.get("shortfall") == "unknown"
+             and shown.get("executable_gross") == econ["gross"]
+             and shown.get("explicit_charges") == econ["fees"]
+             and shown.get("reason") == found["reason"]
+             and shown.get("headroom") == expected, "cost explanation")
 
 
 def _reconcile_economics(body):
@@ -643,7 +692,7 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
         cash_units = exact_units(book.initial, book.quantum)
         _require(control_peak >= cash_units, "peak below equity")
         halted = bool(body["halted"])
-        if cash_units * 100 < 95 * control_peak:
+        if through_floor(cash_units, 95, control_peak):
             _require(halted, "inconsistent drawdown")
         snap = last.snapshot
         daily, weekly = snap.daily_base, snap.weekly_base
@@ -745,6 +794,154 @@ def run_contracts(factories, *, s1=False):
                         artifacts=args["artifacts"], receipt=receipt, gate=gate)
     _require(bool(receipts), "empty contract sequence")
     return tuple(receipts)
+
+
+def opening_snapshot(policy, ledger, quote, now, *, side, carried=None):
+    """Build the decision account from the ledger and carry. A caller snapshot is not an input."""
+    from grog.v2.domain import QuoteEvent
+    from grog.v2.ledger import read
+
+    _require(type(quote) is QuoteEvent and side in ("BUY", "SELL"), "opening quote")
+    _require(type(now) is int and quote.stamp.available_at_ms <= now, "opening clock")
+    history = read(ledger, policy.book, expected_tip=policy.book.scope)
+    _require(not history.blocked and not history.rows, "opening ledger")
+    initial = exact_units(policy.book.initial, policy.book.quantum)
+    if carried is None:
+        equity = daily = weekly = peak = initial
+    else:
+        _require(type(carried) is CarriedRisk and carried.cash == initial, "cash continuity")
+        equity, daily, weekly, peak = (
+            carried.cash, carried.daily_base, carried.weekly_base, carried.peak)
+        if carried.halted or through_floor(equity, 95, peak):
+            raise ValueError("carried drawdown halt")
+    depth = quote.ask_size_steps if side == "BUY" else quote.bid_size_steps
+    _require(type(depth) is int and depth > 0, "missing depth")
+    return Snapshot(
+        policy.book.scope, 1, now, quote.stamp.event_time_ms, True, True, True, True,
+        False, False, equity, daily, weekly, peak, 0, 0, equity, depth,
+        quote.bid_ticks, quote.ask_ticks)
+
+
+def rotation_snapshot(policy, history, quote, now, *, side):
+    """Next flat cycle account from the archive and the decision quote."""
+    from grog.v2.cycle_history import _baselines
+    from grog.v2.domain import QuoteEvent
+
+    _require(type(quote) is QuoteEvent and side in ("BUY", "SELL"), "rotation quote")
+    _require(history.cycles and type(now) is int, "rotation history")
+    previous = history.cycles[-1]
+    unit = Fraction(policy.book.quantum)
+    cash = history.cash / unit
+    _require(cash.denominator == 1 and cash > 0, "rotation cash")
+    equity = int(cash)
+    daily, weekly = _baselines(policy, previous, now)
+    peak = max(previous.control_peak, ceil(equity))
+    depth = quote.ask_size_steps if side == "BUY" else quote.bid_size_steps
+    _require(type(depth) is int and depth > 0, "missing depth")
+    return Snapshot(
+        policy.book.scope, previous.closed.snapshot.revision + 1, now,
+        quote.stamp.event_time_ms, True, True, True, True, False, False,
+        equity, daily, weekly, peak, 0, 0, equity, depth, quote.bid_ticks, quote.ask_ticks)
+
+
+def _chain_marks(gate, book, cash, end):
+    unit = Fraction(book.quantum)
+    found = []
+    with gate._transaction() as db:
+        rows = db.execute(
+            """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
+        )
+        for at, reason in rows:
+            row = json.loads(reason)
+            found.append((at, Fraction(row[8]) * unit))
+    if not found:
+        return ((end - 1, cash),)
+    _require(found[-1][1] == cash, "mark cash")
+    return tuple(found)
+
+
+def _finish_link(chain, spec, trial, book, chain_tip):
+    raw = (trial["artifacts"] / trial["artifact"]).read_bytes()
+    _require(sha256(raw).hexdigest() == trial["artifact"], "linked artifact")
+    body = json.loads(raw)
+    if body["reason"] == "no signal":
+        cash = Fraction(book.initial)
+        halted = False
+        facts = ()
+    elif "economics" in body and body.get("position") == 0 and not body.get("unresolved"):
+        history = read_history(trial["gate"], expected_tip=body["archive"])
+        cash = Fraction(body["cash"])
+        _require(history.cash == cash and history.cycles, "archive cash")
+        halted = bool(body["halted"])
+        facts = history.facts
+    else:
+        raise ValueError("unresolved link")
+    marks = _chain_marks(trial["gate"], book, cash, spec["end"])
+    return chain.finish(
+        {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
+        expected_tip=chain_tip, book=book, facts=facts, marks=marks)
+
+
+def _linked_snapshot(spec, trial, book, quote, now, side):
+    if "snapshot" in trial or "accounts" in trial:
+        raise ValueError("fixture account")
+    registry, attempt = trial["registry"], trial["attempt"]
+    record = _registered(registry, trial["expected_tip"], attempt)
+    part = registry.plan.partition(record.manifest.phase, record.manifest.fold)
+    _require(spec["phase"] == record.manifest.phase.value, "linked phase")
+    _require((spec["start"], spec["end"]) == (part.window.start, part.window.end),
+             "linked window")
+    _require(spec["strategy"] == dict(record.manifest.pins)["strategy"], "linked strategy")
+    _require(spec["policy_key"] == trial["gate"].policy.key, "linked policy")
+    _require(spec["account"] == book.contract.account, "linked account")
+    _require(book.contract.grid.identity.contract_id == spec["contract"], "linked contract")
+    _require(book.scope == trial["gate"].policy.book.scope, "linked book")
+    snapshot = opening_snapshot(
+        trial["gate"].policy, trial["ledger"], quote, now, side=side,
+        carried=trial["gate"].carried())
+    if "oracle" in spec:
+        _require(spec["oracle"] == asdict(snapshot), "snapshot oracle")
+    return snapshot
+
+
+def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip, **trial):
+    """Bind the forward window, derive its opening, run the registered trial, then carry cash."""
+    from grog.v2.account_chain import ChainLog
+
+    _require(type(chain) is ChainLog, "linked chain")
+    snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    bound = chain.bind(
+        {**spec, "observed": now}, expected_tip=chain_tip, book=book, quote={
+            "available": quote.stamp.available_at_ms, "bid": quote.bid_ticks,
+            "ask": quote.ask_ticks}, previous=spec.get("previous"))
+    receipt = run_trial(**trial, snapshot=snapshot, accounts=())
+    trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
+             "expected_tip": receipt.tip}
+    link = _finish_link(chain, spec, trial, book, bound)
+    return receipt, link
+
+
+def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY", **trial):
+    """Reuse one open binding. A started gate is not sent again."""
+    from grog.v2.account_chain import ChainLog
+
+    _require(type(chain) is ChainLog, "linked chain")
+    state = chain.verify()
+    key = (spec["strategy"], spec["scenario"], spec["account"])
+    binding = state["chains"][key]["open"]
+    _require(binding is not None and binding["window"] == spec["window"]
+             and binding["book_scope"] == book.scope, "missing binding")
+    record = _registered(trial["registry"], trial["expected_tip"], trial["attempt"])
+    if record.outcome is not None:
+        raise ValueError("interrupted execution")
+    with trial["gate"]._transaction() as db:
+        _require(not db.execute("SELECT 1 FROM intents").fetchone(), "interrupted execution")
+    snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    receipt = run_trial(**trial, snapshot=snapshot, accounts=())
+    trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
+             "expected_tip": receipt.tip}
+    link = _finish_link(chain, spec, trial, book, chain.tip())
+    return receipt, link
 
 
 def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):

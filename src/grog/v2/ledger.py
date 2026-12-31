@@ -86,6 +86,16 @@ def _load(db, book, expected_tip):
     return known, tip, blocked
 
 
+def read_facts(path: Path, book: Book, *, expected_tip: str | None = None):
+    """Return the ordered facts behind a verified statement. A blocked journal stays unusable."""
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db, db:
+        db.execute("BEGIN")
+        known, tip, blocked = _load(db, book, expected_tip)
+    if blocked:
+        raise ValueError("unresolved conflict")
+    return tuple(known.values()), tip
+
+
 def read(path: Path, book: Book, *, expected_tip: str | None = None) -> History:
     """Supply the independently retained tip to detect rollback of an entire database."""
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db, db:

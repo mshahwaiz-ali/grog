@@ -302,7 +302,9 @@ def test_drawdown_floor_uses_the_gate_and_initial_cash_stays_in_the_key(tmp_path
 
     with pytest.raises(ValueError, match="drawdown_floor"):
         reserve(10200, 82)
-    reserve(10200, 92)
+    with pytest.raises(ValueError, match="drawdown_floor"):
+        reserve(10200, 92)
+    reserve(10200, 93)
     with pytest.raises(ValueError, match="drawdown_floor"):
         reserve(10200, 91)
     reserve(9700, 82)

@@ -2,7 +2,19 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — five offline batches
+## Current continuation — chain, marks and the hard floor
+
+Parent `2d9c70f9ec30c203bb867b6d16fc08a26e6119f4`. **8/15 accepted. B3a partial. G01 draft.** The floor, mark and forward-window checks below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- Observed equity at exactly 95% of peak is through the hard floor. The same equality rejects a stressed reservation on the daily, weekly or hard floor. The previous reservation gate allowed that landing. [07](07-risk-and-monitoring.md) now states the stricter rule. Risk ceilings did not move.
+- New marks are written as mark-v1 and mark-v2. mark-v1 is unchanged. mark-v2 carries the bases, position and both stop fields, and `verify_bound_marks` recomputes the breach list. Replacing that list fails. Old rows without mark-v2 stay readable and unbound.
+- `run_linked_forward` binds a `ChainLog` window, builds the opening snapshot from the empty ledger and carried state, then runs the registered trial. A supplied cash figure that disagrees is rejected. One checked closeout carried its closing cash onto the chain. The curve stays unqualified. An open binding on a fresh gate can run once. A gate that already has an intent is not sent again.
+- The terminal explanation records executable gross, explicit charges and unknown shortfall. It does not invent a midpoint fill.
+- A rotation snapshot can be built from a closed archive and the decision quote. A second live entry inside one window was not replayed.
+
+Focused commands and the cash trace are in [31](31-b3a.md). No combined regression.
+
+## Prior continuation — five offline batches
 
 Parent `e9317a401c0b7880ca1553be3f92792c19a9fc21`. **8/15 accepted. B3a partial. G01 draft.** Findings A1–A10 in [33](33-b3a-implementation-plan.md) were reproduced in source before editing. The five batches are implemented as additive contracts. They do not accept B3a, qualify a strategy, or enable a new currency. Five stashes were left untouched. No broker, holdout, demo or funded access.
 

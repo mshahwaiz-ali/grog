@@ -121,6 +121,17 @@ def _require(ok, reason):
         raise ValueError(reason)
 
 
+def through_floor(units, percent, base):
+    """True when equity has reached the floor. Equality is already through it."""
+    if type(units) not in (int, Fraction) or type(percent) is not int or type(base) not in (
+        int, Fraction,
+    ):
+        raise ValueError("floor")
+    if percent not in (95, 98, 99) or base <= 0:
+        raise ValueError("floor")
+    return units * 100 <= percent * base
+
+
 def _bounds(p: Policy, o: Request, s: Snapshot, now: int):
     _require(type(p) is Policy and type(o) is Request and type(s) is Snapshot, "invalid types")
     c = p.book.contract
@@ -185,9 +196,9 @@ def _evaluate(p, s, quantity, bounds):
     _require(margin + p.buffer <= s.available_margin, "margin_available")
     _require(quantity <= s.liquidity, "liquidity")
     post = s.equity - total
-    _require(post * 100 >= 99 * s.daily_base, "daily_floor")
-    _require(post * 100 >= 98 * s.weekly_base, "weekly_floor")
-    _require(post * 100 >= 95 * s.peak, "drawdown_floor")
+    _require(not through_floor(post, 99, s.daily_base), "daily_floor")
+    _require(not through_floor(post, 98, s.weekly_base), "weekly_floor")
+    _require(not through_floor(post, 95, s.peak), "drawdown_floor")
     return Reservation(risk, notional, margin)
 
 
@@ -268,7 +279,7 @@ class CarriedRisk:
         _uint("weekly", self.weekly_base, 1)
         _require(self.peak >= self.cash, "peak below equity")
         _require(type(self.halted) is bool and type(self.rewarm) is bool, "carried flags")
-        if self.cash * 100 < 95 * self.peak:
+        if through_floor(self.cash, 95, self.peak):
             _require(self.halted, "unlatched drawdown")
         for name in ("max_age", "gap_ticks", "round_trip_fee", "max_spread"):
             _uint(name, getattr(self, name), 1)
@@ -707,7 +718,9 @@ class Gate:
             or notional > s.equity
             or (s.margin_used + margin) * 5 > s.equity
             or margin + p.buffer > s.available_margin
-            or post * 100 < max(99 * s.daily_base, 98 * s.weekly_base, 95 * s.peak)
+            or through_floor(post, 99, s.daily_base)
+            or through_floor(post, 98, s.weekly_base)
+            or through_floor(post, 95, s.peak)
             or any((f.ticks <= o.stop if o.side == "BUY" else f.ticks >= o.stop) for f in fills)
         ):
             db.execute("UPDATE control SET halted=1")
@@ -771,7 +784,7 @@ def reconcile(
             and carried.currency == p.book.contract.account_currency,
             "carried account",
         )
-        if carried.halted or s.equity * 100 < 95 * s.peak:
+        if carried.halted or through_floor(s.equity, 95, s.peak):
             raise ValueError("carried drawdown halt")
     elif opening is True:
         _require(not history.rows and expected_tip==p.book.scope,"invalid opening ledger")

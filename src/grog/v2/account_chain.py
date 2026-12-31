@@ -9,7 +9,7 @@ from grog.domain.ids import canonical_json
 from grog.v2.accounting import Book, Fact, project
 from grog.v2.domain import _digest
 from grog.v2.research_input import contract_boundary
-from grog.v2.risk import _require
+from grog.v2.risk import _require, through_floor
 
 _PIN = frozenset("0123456789abcdef")
 _TEMPLATE_FIELDS = (
@@ -226,11 +226,14 @@ class ChainLog:
             _require(previous.grid.identity.contract_id == chain["contract"],
                      "contract transition")
             require_transition(previous, book.contract)
-        snapshot = derive_snapshot(book, (), quote, spec["policy_key"], 0, window["start"])
+        observed = spec.get("observed", window["start"])
+        _require(type(observed) is int and window["start"] <= observed < window["end"],
+                 "observation")
+        snapshot = derive_snapshot(book, (), quote, spec["policy_key"], 0, observed)
         if supplied is not None:
             _require(supplied == snapshot, "snapshot oracle")
         return {"schema": "study-child-v1", "chain": list(key), "window": window["id"],
-                "phase": window["phase"], "start": window["start"],
+                "phase": window["phase"], "start": window["start"], "observed": observed,
                 "predecessor": spec["predecessor"], "book_scope": book.scope,
                 "policy_key": spec["policy_key"], "snapshot": snapshot,
                 "contract": window["contract"]}
@@ -252,7 +255,7 @@ class ChainLog:
         cash = rows[-1].cash if rows else opening
         peak, peak_at, underwater = _marks(
             chain["peak"], chain["peak_at"], chain["underwater_ms"], binding["start"], marks, cash)
-        if cash * 100 < peak * 95:
+        if through_floor(cash, 95, peak):
             _require(spec["halted"], "inconsistent drawdown")
         return {"schema": "study-terminal-v1", "chain": list(key), "window": spec["window"],
                 "phase": binding["phase"], "cash": str(cash), "peak": str(peak),
