@@ -20,8 +20,8 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
-          checked=False, early=False, closeout=False, partial=False, tie=False):
-    end = (102 if repeated else 101) * H
+          checked=False, early=False, closeout=False, partial=False, tie=False, trailing=False):
+    end = (102 if repeated or trailing else 101) * H
     cutoff = 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = (SessionWindow(0, end, cutoff),)
     events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
@@ -38,6 +38,11 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                                   bid_size_steps=2, ask_size_steps=2))
     if silence:
         events.append(replace(tick(104, 100 * H + 30, 110), bid_size_steps=2, ask_size_steps=2))
+    if trailing:
+        for at, price in ((100 * H + 10, 120), (101 * H, 121),
+                          (101 * H + 1, 111), (101 * H + 4, 111)):
+            events.append(replace(tick(len(events) + 1, at, price),
+                                  bid_size_steps=2, ask_size_steps=2))
     if repeated:
         later = [(100 * H + 5, 100), (100 * H + 7, 120), (101 * H, 120),
                  (101 * H + 4, 120)]
@@ -52,9 +57,10 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                         tax="zero-v1", settlement="variation-v1", margin="fixed-v1")
     case = Case(tmp_path, events, sessions=sessions, window=r.Window(0, end), source=source)
     book = Book(source.contract, "trial", Decimal(100000), Decimal(".01"), Decimal(25), 10)
-    policy = replace(P, book=book)
+    policy = replace(P, book=book, max_age=H if trailing else P.max_age)
+    friction = replace(F, max_age_ms=H) if trailing else F
     pins = dict(case.manifest.pins)
-    pins.update(policy=policy.key, simulator=simulator_pin(F, False, checked=checked))
+    pins.update(policy=policy.key, simulator=simulator_pin(friction, False, checked=checked))
     m = replace(case.manifest, pins=tuple(pins.items()))
     plan = replace(case.registry.plan, profiles=(m.profile,))
     registry = r.Registry.create(tmp_path / "trial.grogresearch", plan)
@@ -68,7 +74,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                        bid=q.bid_ticks, ask=q.ask_ticks)
     return q, dict(registry=registry, attempt=m.key, expected_tip=tip, root=case.root,
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
-                   strategy=Strategy(Rule.S2), friction=F, short_allowed=False,
+                   strategy=Strategy(Rule.S2), friction=friction, short_allowed=False,
                    gate=Gate.create(tmp_path / "trial.grogrisk", policy), ledger=ledger,
                    snapshot=snapshot, checked=checked)
 
@@ -241,3 +247,17 @@ def test_checked_expiry_wins_equal_cancel_then_archive(tmp_path):
         statement = reconcile_archive(life.gate, expected_tip=h.tip)
         assert statement.halted and statement.cash * 100 == 9999610
         assert statement.trips[0].net * 100 == -390
+
+
+def test_registered_trailing_effective_only_after_ack(tmp_path):
+    _, args = setup(tmp_path, checked=True, trailing=True)
+    with open_first(**args) as (life, steps):
+        states = [steps.match() for _ in steps]
+        proposed, prior, stopped = states[-3:]
+        assert proposed.replacement > 111 > proposed.stop
+        assert prior.position == 2 and prior.stop == proposed.stop
+        assert not stopped.position
+        h = archive_cycle(life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+        actions = [Report.decode(body).action for _, body in h.cycles[0].reports]
+        assert actions == [Action.ACK, Action.ENTRY, Action.REPLACE_REQUEST,
+                           Action.REPLACED, Action.STOP]

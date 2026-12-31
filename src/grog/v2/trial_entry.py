@@ -11,6 +11,7 @@ from grog.v2.evaluation import Friction
 from grog.v2.execution_profile import ExecutionProfile, bind_profile
 from grog.v2.fixture_statement import FixtureStatement
 from grog.v2.lifecycle import Lifecycle
+from grog.v2.management import supervise
 from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
 from grog.v2.strategy import Action, Strategy, decide
 
@@ -18,7 +19,7 @@ from grog.v2.strategy import Action, Strategy, decide
 def simulator_pin(friction, short_allowed, *, checked=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
-    model = "checked-h1-v2" if checked else "first-h1-v1"
+    model = "checked-h1-v3" if checked else "first-h1-v1"
     return _digest([model, asdict(friction), short_allowed])
 
 
@@ -70,7 +71,8 @@ def _duplicate(life, source, q):
 class _Schedule:
     """Advance only through observed receipt time. No synthetic tail at EOF."""
 
-    def __init__(self, age, trigger, expiry, statement, flatten):
+    def __init__(self, age, trigger, expiry, statement, flatten, strategy):
+        self.strategy = strategy
         self.flatten = flatten if statement else None
         self.statement = statement
         self.age = age
@@ -86,7 +88,8 @@ class _Schedule:
                 if witness.proof.phase == "SUBMITTED":
                     ack = witness.sent + witness.friction.latency_ms
                 cancel = witness.cancel_at
-            timers = (self.expiry, self.timeout, self.flatten, ack, cancel)
+            adjustment = witness.replace_at if witness else None
+            timers = (self.expiry, self.timeout, self.flatten, ack, cancel, adjustment)
             at = min((t for t in timers if t is not None), default=None)
             if at is None or at > now:
                 break
@@ -108,6 +111,9 @@ class _Schedule:
                 self.timeout = None
             if at == cancel and witness.cancel_at is not None:
                 witness, report = witness.cancel(at)
+                state = life.apply(report)
+            if at == adjustment:
+                witness, report = witness.confirm(at)
                 state = life.apply(report)
             if at == self.flatten:
                 if witness.proof.position and witness.reduce_at is None and not witness.triggered:
@@ -194,6 +200,17 @@ class _Remaining:
                 life.reconcile(expected.proof)
             else:
                 _require(actual.phase == "SUBMITTED" and not actual.watermark, "early ACK")
+            if (step.frame and expected.proof.position and not expected.triggered
+                    and expected.reduce_at is None):
+                managed = supervise(life, expected.proof, self._schedule.strategy,
+                                    scope=step.frame.bar.scope, deadline=self._schedule.flatten,
+                                    now=q.stamp.received_time_ms, frame=step.frame, quote=q)
+                proposal = managed.proposal
+                if proposal.action is Action.TIGHTEN:
+                    expected = expected.tighten(proposal.decision_ms, proposal.stop)
+                elif proposal.action is Action.EXIT:
+                    expected = expected.reduce(proposal.decision_ms)
+                actual = life.reconcile(expected.proof)
             self._schedule.statement = expected
             return actual
         except Exception:
@@ -299,7 +316,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             age = min(friction.max_age_ms, gate.policy.max_age)
             statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
                          if checked else None)
-            schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at)
+            schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy)
             remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
                                    source)
             try:

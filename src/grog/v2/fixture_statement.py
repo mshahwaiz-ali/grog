@@ -33,6 +33,8 @@ class FixtureStatement:
     triggered: bool = False
     reduce_at: int | None = None
     cancel_at: int | None = None
+    replacement: int | None = None
+    replace_at: int | None = None
 
     @classmethod
     def submitted(cls, policy, friction, order, token, trigger, *, previous=None):
@@ -62,12 +64,14 @@ class FixtureStatement:
         return cls(policy, friction, order, at, proof, cash, prior, stamp.arrival_sequence,
                    stamp.source_sequence, stamp.event_time_ms, at)
 
-    def _report(self, action, at, *, fact=None, **updates):
+    def _report(self, action, at, *, fact=None, requested=None, **updates):
         p = self.proof
         _require(at >= self.clock, "fixture clock regression")
         updated = replace(p, watermark=p.watermark + 1, **updates)
+        confirms = fact is not None or action is Action.REPLACED
         report = Report(p.token, updated.watermark, at, action, fact,
-                        updated.stop if fact else None, updated.protected if fact else 0)
+                        updated.stop if confirms else requested,
+                        updated.protected if confirms else 0)
         tip = _digest([p.tip, report.body()])
         return replace(self, proof=replace(updated, tip=tip), clock=at), report
 
@@ -77,6 +81,21 @@ class FixtureStatement:
         due = self.sent + self.friction.latency_ms
         _require(self.proof.phase == "SUBMITTED" and due <= through, "ACK not due")
         return self._report(Action.ACK, due, phase="WORKING")
+
+    def tighten(self, at, stop):
+        self.policy.book.price(stop)
+        p = self.proof
+        _require(p.position and p.stop and (stop - p.stop) * p.position > 0
+                 and self.replacement is None and not self.triggered
+                 and self.reduce_at is None, "fixture replacement")
+        state, _ = self._report(Action.REPLACE_REQUEST, at, requested=stop)
+        return replace(state, replacement=stop, replace_at=at + self.friction.latency_ms)
+
+    def confirm(self, at):
+        _require(self.replace_at == at and self.replacement is not None
+                 and self.proof.position and not self.triggered, "replacement not due")
+        state, report = self._report(Action.REPLACED, at, stop=self.replacement)
+        return replace(state, replacement=None, replace_at=None), report
 
     def reduce(self, at):
         """Expected cancellation and close requests. Neither is a fill."""
@@ -119,7 +138,8 @@ class FixtureStatement:
                           event=s.event_time_ms, clock=now)
         direction = 1 if o.side == "BUY" else -1
         bid, ask = f.spread(q.bid_ticks, q.ask_ticks)
-        stopping = self.triggered or (bid <= o.stop if direction == 1 else ask >= o.stop)
+        level = p.stop or o.stop
+        stopping = self.triggered or (bid <= level if direction == 1 else ask >= level)
         reducing = (self.reduce_at is not None and p.phase in ("FILLED", "CANCELLED", "EXPIRED")
                     and s.event_time_ms > self.reduce_at + f.latency_ms)
         if (stopping or reducing) and p.position:
@@ -164,8 +184,11 @@ class FixtureStatement:
                     Kind.FILL, qty, price, amount)
         state, _ = self._report(action, self.clock,
                                 fact=fact, phase=phase, filled=filled, position=held,
-                                stop=self.order.stop if held else None, protected=abs(held),
+                                stop=(p.stop or self.order.stop) if held else None,
+                                protected=abs(held),
                                 cash=self.opening + realized - charged)
         return replace(state, fees=fees, basis=basis, realized=realized,
                        triggered=action is Action.STOP and bool(held),
-                       reduce_at=self.reduce_at if held else None)
+                       reduce_at=self.reduce_at if held else None,
+                       replacement=self.replacement if held else None,
+                       replace_at=self.replace_at if held else None)
