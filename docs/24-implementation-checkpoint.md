@@ -9,8 +9,8 @@ Parent b04f63667fe5dbd35f7f94580efae22d9237fbae. **8/15 accepted
 tuple. One file still uses its historical digest and open_development.
 Two files keep their own digests, combine only through segment-set-v1, and
 reconstruct the same bars. A changed contract is rejected. development_cells
-lists train then forward and excludes the holdout. It does not execute
-trials. A session gap is omitted from the schedule. The small two-segment
+lists train then forward and excludes the holdout. walk_forward calls a
+supplied executor for those cells only. A session gap is omitted from the schedule. The small two-segment
 read is bounded below one second. Contract changes, trial execution,
 combined regression and B3a acceptance remain open. Preserve five stashes.
 

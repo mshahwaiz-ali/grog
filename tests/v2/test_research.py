@@ -42,6 +42,13 @@ def test_development_cells_are_ordered_and_exclude_holdout():
     assert [(fold, phase) for fold, phase, _ in cells] == [(0, r.Phase.TRAIN), (0, r.Phase.FORWARD)]
     assert all(partition.digest != PLAN.holdout.digest for _, _, partition in cells)
     assert cells[0][2].window.start < cells[1][2].window.start
+    seen = []
+    result = r.walk_forward(PLAN, lambda fold, phase, partition: seen.append(
+        (fold, phase, partition.digest)) or "recorded")
+    assert seen == [(fold, phase, partition.digest) for fold, phase, partition in cells]
+    assert [item[2] for item in result] == ["recorded", "recorded"]
+    with pytest.raises(ValueError, match="cell executor"):
+        r.walk_forward(PLAN, None)
 
 
 def test_one_segment_keeps_its_historical_digest():

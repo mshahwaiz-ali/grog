@@ -402,6 +402,18 @@ def development_cells(plan):
     return cells
 
 
+def walk_forward(plan, execute):
+    """Run development cells in order. The caller cannot receive the holdout."""
+    if not callable(execute):
+        raise ValueError("cell executor")
+    results = []
+    for fold, phase, partition in development_cells(plan):
+        if partition.digest == plan.holdout.digest:
+            raise ValueError("holdout execution")
+        results.append((fold, phase, execute(fold, phase, partition)))
+    return tuple(results)
+
+
 def copy_verified(root: Path, digest: str, max_bytes: int, destination: Path) -> int:
     """Copy one content-addressed development file before its bytes are parsed."""
     _pin(digest)
