@@ -144,3 +144,26 @@ def test_eof_does_not_create_timer_or_fill(tmp_path):
         for step in steps:
             v = life.quote(args["source"], step.observation)
         assert life.view() == v and v.position == 2 and v.reduce_at is None
+
+
+def test_unconsumed_final_event_cannot_look_like_exhaustion(tmp_path):
+    q, args = setup(tmp_path)
+    with open_first(**args) as (life, steps):
+        life.apply(Report(life.token, 1, q.stamp.received_time_ms, Action.ACK))
+        life.quote(args["source"], next(steps).observation)
+        next(steps)
+        with pytest.raises(ValueError, match="unconsumed"):
+            next(steps)
+        assert life.gate.status().halted and life.view().pending == 2
+        with pytest.raises(ValueError, match="failed trial stream"):
+            next(steps)
+        assert not steps.exhausted
+
+
+def test_early_close_never_certifies_exhaustion(tmp_path):
+    _, args = setup(tmp_path)
+    with open_first(**args) as (_, steps):
+        assert not steps.exhausted
+    with pytest.raises(ValueError, match="failed trial stream"):
+        next(steps)
+    assert not steps.exhausted

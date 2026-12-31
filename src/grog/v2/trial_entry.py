@@ -90,6 +90,17 @@ class _Schedule:
         for step in steps:
             self.before(active(), step.observation)
             yield step
+            # The caller must match this exact accepted observation or consume
+            # it as a rotation trigger before any later timer can run.
+            life = active()
+            q = step.observation
+            with life.gate._transaction() as db:
+                latest = db.execute(
+                    "SELECT seq,digest FROM quotes ORDER BY seq DESC LIMIT 1"
+                ).fetchone()
+            if latest != (q.stamp.arrival_sequence, _digest(q.canonical_record())):
+                life.gate.halt("unconsumed trial observation", q.stamp.received_time_ms)
+                raise ValueError("unconsumed trial observation")
 
 
 class _Remaining:
@@ -98,6 +109,8 @@ class _Remaining:
     def __init__(self, steps, rotate):
         self._steps = steps
         self._rotate = rotate
+        self._failed = False
+        self._exhausted = False
         self._current = None
 
     def __iter__(self):
@@ -105,15 +118,33 @@ class _Remaining:
 
     def __next__(self):
         self._current = None
-        self._current = next(self._steps)
+        _require(not self._failed, "failed trial stream")
+        try:
+            self._current = next(self._steps)
+        except StopIteration:
+            self._exhausted = True
+            raise
+        except Exception:
+            self._failed = True
+            raise
         return self._current
+
+    @property
+    def exhausted(self):
+        return self._exhausted and not self._failed
 
     def rotate(self, proof, account, *, archive_tip):
         step, self._current = self._current, None
         _require(step is not None and step.frame is not None, "missing rotation frame")
-        return self._rotate(step, proof, account, archive_tip)
+        try:
+            return self._rotate(step, proof, account, archive_tip)
+        except Exception:
+            self._failed = True
+            raise
 
     def close(self):
+        if not self._exhausted:
+            self._failed = True
         self._current = None
         self._steps = iter(())
         self._rotate = None
