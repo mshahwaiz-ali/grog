@@ -85,3 +85,5 @@ Execution profile and partition checks from 86eb1a9 passed 228 focused tests. Se
 Independent synthetic archive statement from 4d285e0 passed three focused tests in [31](31-b3a.md). Next bind registered attempts to replay and reporting.
 
 Registered decision stream from d594e11 passed 63 focused tests. See [31](31-b3a.md). No G01 freeze or acceptance change.
+
+First registered H1 dispatch from 9212d76 passed six synthetic checks in [31](31-b3a.md). Preserve the registered stream, supply independent ACK/proof and complete ongoing supervision before scoring.

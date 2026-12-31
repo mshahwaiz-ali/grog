@@ -1,0 +1,89 @@
+"""First registered synthetic H1 entry. No automatic ACK or fill."""
+
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+
+from grog.domain.ids import canonical_json
+from grog.v2.cycle_rotation import _remember_trigger
+from grog.v2.decision_stream import open_decisions
+from grog.v2.domain import _digest
+from grog.v2.evaluation import Friction
+from grog.v2.execution_profile import ExecutionProfile, bind_profile
+from grog.v2.lifecycle import Lifecycle
+from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
+from grog.v2.strategy import Action, Strategy, decide
+
+
+def simulator_pin(friction, short_allowed):
+    _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
+    return _digest(["first-h1-v1", asdict(friction), short_allowed])
+
+
+def _open_order(policy, profile, intent, step, snapshot):
+    c = policy.book.contract
+    q = step.observation
+    now = q.stamp.received_time_ms
+    f = profile.friction
+    _require(intent.decision_ms == now and step.before_cutoff, "decision clock")
+    expires = min(intent.expires, step.flatten_at, profile.window.end)
+    _require(now + f.latency_ms < expires, "no eligible interval")
+    price = f.price(q.bid_ticks, q.ask_ticks, intent.side)
+    order = Request(intent.identity, "OFFLINE", c.account, c.grid.identity.contract_id,
+                    "BUY" if intent.side == 1 else "SELL", c.min_steps, price,
+                    price - intent.side * intent.distance, expires)
+    depth = q.ask_size_steps if intent.side == 1 else q.bid_size_steps
+    _require(type(snapshot) is Snapshot and depth is not None and snapshot.liquidity <= depth,
+             "unverified decision depth")
+    stressed = replace(snapshot, liquidity=f.depth(snapshot.liquidity))
+    qty = capacity(policy, order, stressed, now)
+    _require(qty > 0, "insufficient capacity")
+    return replace(order, quantity=qty)
+
+
+@contextmanager
+def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
+                strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
+                snapshot: Snapshot):
+    """Consume the first actionable signal only. Never skip a failed reservation."""
+    matches = [a.manifest for a in registry.view(expected_tip).attempts
+               if a.manifest.key == attempt and a.outcome is None]
+    _require(len(matches) == 1 and type(strategy) is Strategy, "active H1 trial")
+    manifest = matches[0]
+    pins = dict(manifest.pins)
+    _require(pins["policy"] == gate.policy.key
+             and pins["simulator"] == simulator_pin(friction, short_allowed), "trial pins")
+    window = registry.plan.partition(manifest.phase, manifest.fold).window
+    with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
+                        max_bytes=max_bytes, source=source, sessions=sessions,
+                        strategy=strategy) as steps:
+        for step in steps:
+            if step.frame is None:
+                continue
+            intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
+                            entries_allowed=step.before_cutoff)
+            if intent.action is not Action.ENTER:
+                continue
+            q = step.observation
+            stamp = q.stamp
+            now = stamp.received_time_ms
+            profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
+            order = _open_order(gate.policy, profile, intent, step, snapshot)
+            bound = reconcile(gate.policy, order, snapshot, source, q, ledger,
+                              gate.policy.book.scope, now, opening=True)
+            bound = replace(bound, evidence=_digest([attempt, profile.key, bound.evidence]))
+            registry.view(expected_tip)
+            bind_profile(gate, profile)
+            with gate._checked(now, bound) as db:
+                token = gate._reserve(db, order, bound, now)
+                db.execute("CREATE TABLE quotes(seq INTEGER PRIMARY KEY,digest,at,source)")
+                db.execute("CREATE TABLE seen(id PRIMARY KEY,payload,number,stamp)")
+                stream = _digest([stamp.stream.record(), source.adapter_version])
+                _remember_trigger(db, (stamp.arrival_sequence, _digest(q.canonical_record()),
+                                       now, stream),
+                                  (q.event_id, q.payload_hash, stamp.source_sequence,
+                                   stamp.event_time_ms))
+                gate._audit(db, canonical_json(["trial-v1", attempt, intent.identity, token]), now)
+            gate.dispatch(token, order, bound, now)
+            yield Lifecycle(gate, token), steps
+            return
+        yield None, steps
