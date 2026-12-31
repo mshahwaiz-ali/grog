@@ -109,7 +109,8 @@ def _open_position_fault(events, fault, origin):
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
-          trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
+          trailing=False, trailing_peak=121, race_depth=None, initial=None, origin=0,
+          phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
           short=False, stop_out=False, quiet=None, periods=(), open_fault=None):
@@ -156,7 +157,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         events.append(replace(tick(104, origin + 100 * H + 30, 110),
                               bid_size_steps=2, ask_size_steps=2))
     if quiet is None and trailing:
-        for at, price in ((origin + 100 * H + 10, 120), (origin + 101 * H, 121),
+        for at, price in ((origin + 100 * H + 10, 120), (origin + 101 * H, trailing_peak),
                           (origin + 101 * H + 1, 111), (origin + 101 * H + 4, 111)):
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))

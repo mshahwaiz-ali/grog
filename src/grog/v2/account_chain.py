@@ -145,6 +145,7 @@ class ChainLog:
         return {"schema": "synthetic-path-v1", "qualified": False, "strategy": strategy,
                 "scenario": scenario, "slots": chain["slots"], "cash": str(chain["cash"]),
                 "peak": str(chain["peak"]), "evidence": "SYNTHETIC",
+                "mark_clock": chain["mark_clock"],
                 "risk_basis": distinct[0] if len(distinct) == 1 else "mixed",
                 "template_daily_base": chain["slots"][0]["daily_base"],
                 "template_weekly_base": chain["slots"][0]["weekly_base"]}
@@ -224,6 +225,7 @@ class ChainLog:
         if window["phase"] == "TRAIN":
             _require(spec["predecessor"] is None, "train cannot fund forward")
         else:
+            _require(chain["mark_clock"] == "longest-v2", "legacy mark clock")
             _require(spec["predecessor"] == chain["last_forward"], "stale parent")
             _require(Fraction(book.initial) == chain["cash"], "opening cash")
         if chain["contract"] not in (None, window["contract"]):
@@ -256,10 +258,12 @@ class ChainLog:
         rows = project(book, facts)
         opening = Fraction(book.initial)
         if binding["phase"] == "FORWARD":
+            _require(chain["mark_clock"] == "longest-v2", "legacy mark clock")
             _require(opening == chain["cash"], "opening cash")
         cash = rows[-1].cash if rows else opening
         peak, peak_at, underwater = _marks(
-            chain["peak"], chain["peak_at"], chain["underwater_ms"], binding["start"], marks, cash)
+            chain["peak"], chain["peak_at"], chain["underwater_ms"], binding["start"], marks,
+            cash, opening=opening)
         if through_floor(cash, 95, peak):
             _require(spec["halted"], "inconsistent drawdown")
         from grog.v2.domain import exact_units
@@ -283,7 +287,8 @@ class ChainLog:
             }
         return {"schema": "study-terminal-v1", "chain": list(key), "window": spec["window"],
                 "phase": binding["phase"], "cash": str(cash), "peak": str(peak),
-                "peak_at": peak_at, "underwater_ms": underwater, "halted": spec["halted"],
+                "peak_at": peak_at, "underwater_ms": underwater, "mark_clock": "longest-v2",
+                "halted": spec["halted"],
                 "reason": spec["reason"], "contract": binding["contract"],
                 "daily_base": template_daily, "weekly_base": template_weekly,
                 "risk_basis": basis, "authenticated_risk": carry, "external_flow": "0"}
@@ -308,6 +313,7 @@ def _genesis(template):
         chains[key] = {
             "windows": chain["windows"], "profile": chain["profile"], "index": 0,
             "cash": cash, "peak": cash, "peak_at": None, "underwater_ms": 0,
+            "mark_clock": "longest-v2",
             "daily": cash, "weekly": cash, "halted": False, "blocked": False,
             "last_end": None, "last_forward": None, "contract": None, "open": None,
             "slots": [], "train_cash": None,
@@ -341,9 +347,13 @@ def _apply(state, event, tip):
         slot.update({name: event[name] for name in (
             "cash", "peak", "peak_at", "underwater_ms", "halted", "reason", "contract",
             "daily_base", "weekly_base", "phase")})
+        clock = event.get("mark_clock", "legacy-v1")
+        _require(clock in ("legacy-v1", "longest-v2"), "mark clock")
+        slot["mark_clock"] = clock
         slot["risk_basis"] = basis
         slot["authenticated_risk"] = carry
         if event["phase"] == "FORWARD":
+            chain["mark_clock"] = clock
             chain["cash"] = _money(event["cash"])
             chain["peak"] = _money(event["peak"])
             chain["peak_at"] = event["peak_at"]
@@ -373,20 +383,21 @@ def _apply(state, event, tip):
     raise ValueError("chain event")
 
 
-def _marks(peak, peak_at, underwater, start, marks, cash):
-    """Carry the historical peak. An equal later equity does not move its time."""
+def _marks(peak, peak_at, underwater, start, marks, cash, *, opening):
+    """Carry the latest high-water time and the longest historical underwater period."""
     _require(marks, "marks")
     current = peak
     seen = peak_at if peak_at is not None else start
     last = start
-    equity = None
+    equity = opening
     for at, value in marks:
         _require(type(at) is int and at >= last, "stale mark")
+        previous = equity
         equity = value if type(value) is Fraction else Fraction(value)
-        if equity > current:
-            current, seen, underwater = equity, at, 0
-        elif equity < current:
+        if equity < current or previous < current:
             underwater = max(underwater, at - seen)
+        if equity >= current:
+            current, seen = equity, at
         last = at
     _require(equity == cash, "mark cash")
     return current, seen, underwater

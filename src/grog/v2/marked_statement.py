@@ -50,22 +50,22 @@ def verify_bound_marks(gate):
     v1, v2 = [], []
     with gate._transaction() as db:
         rows = db.execute(
-            """SELECT reason FROM audit WHERE reason LIKE '["mark-v%' ORDER BY seq"""
+            """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v%' ORDER BY seq"""
         )
-        for (body,) in rows:
+        for at, body in rows:
             row = json.loads(body)
             if row[0] == "mark-v1":
-                v1.append(row)
+                v1.append((at, row))
             elif row[0] == "mark-v2":
-                v2.append(row)
+                v2.append((at, row))
     if not v2:
-        _require(all(len(row) == 11 for row in v1), "mark format")
+        _require(all(len(row) == 11 for _, row in v1), "mark format")
         return {"schema": "mark-v1", "bound": False, "count": len(v1)}
     _require(len(v1) == len(v2), "mark version count")
     tip = _digest(["mark-v2", gate.policy.key])
-    for left, right in zip(v1, v2, strict=True):
-        _require(len(left) == 11 and len(right) == 23 and left[1:10] == right[1:10],
-                 "mark version prefix")
+    for (left_at, left), (right_at, right) in zip(v1, v2, strict=True):
+        _require(left_at == right_at and len(left) == 11 and len(right) == 23
+                 and left[1:10] == right[1:10], "mark version prefix")
         expected = independent_breaches(
             units=Fraction(right[8]), daily_base=right[10], weekly_base=right[11],
             peak=right[9], position=right[5], pending=right[12], unknown=right[13],
@@ -75,6 +75,32 @@ def verify_bound_marks(gate):
         _require(left[-1] == right[-1] == expected, "mark reasons")
         tip = _digest([tip, right])
     return {"schema": "mark-v2", "bound": True, "count": len(v2), "tip": tip}
+
+
+def read_verified_marks(gate, body, *, token, start, end):
+    """Resolve the original timed marks, not a replacement closing-cash series."""
+    summary = body["marks"]
+    expected = body.get("mark_evidence")
+    if expected is not None:
+        _require(verify_bound_marks(gate) == expected, "bound mark mismatch")
+    tip = _digest(["fixture-marks-v1", token])
+    unit = Fraction(gate.policy.book.quantum)
+    found = []
+    last = start
+    with gate._transaction() as db:
+        rows = db.execute(
+            """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
+        )
+        for at, raw in rows:
+            _require(type(at) is int and last <= at < end, "mark chronology")
+            row = json.loads(raw)
+            tip = _digest([tip, at, mark_payload(row, bind_reasons=False)])
+            found.append((at, Fraction(row[8]) * unit))
+            last = at
+    _require(len(found) == summary["count"] and tip == summary["tip"], "marked path mismatch")
+    if found:
+        _require(found[-1][1] == Fraction(summary["last"]), "mark cash")
+    return tuple(found)
 
 
 def audit_mark_reasons(row, expected):

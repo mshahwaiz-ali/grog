@@ -8,7 +8,7 @@ import pytest
 from test_accounting import book
 from test_boundary import C
 
-from grog.v2.account_chain import ChainLog, derive_snapshot, require_transition
+from grog.v2.account_chain import ChainLog, _marks, derive_snapshot, require_transition
 from grog.v2.accounting import Book, Fact, Kind
 from grog.v2.boundary import Session
 from grog.v2.risk import Gate, Policy, Request, Snapshot
@@ -200,7 +200,7 @@ def test_parallel_paths_keep_separate_peaks_and_reconstruct(tmp_path):
     assert base["peak"] == "10200" and base["cash"] == "10000"
     assert other_path["peak"] == "10000" and other_path["cash"] != base["cash"]
     assert [slot["daily_base"] for slot in base["slots"]] == [GENESIS, GENESIS, GENESIS]
-    assert base["slots"][1]["peak_at"] == 1500
+    assert base["slots"][1]["peak_at"] == 2500
     assert base["slots"][2]["underwater_ms"] > 0
 
 
@@ -357,3 +357,36 @@ def test_drawdown_floor_uses_the_gate_and_initial_cash_stays_in_the_key(tmp_path
     derived = derive_snapshot(ledger, (), _quote(0), policy.key, 0, 0)
     assert derived["cash"] == "10000" and derived["position"] == 0
     assert derived["cash"] != "10001"
+
+
+def test_mark_clock_keeps_completed_underwater_period_after_new_high():
+    marks = ((0, 100), (5, 90), (10, 100), (12, 110), (13, 109), (14, 110))
+    first = _marks(Fraction(100), None, 0, 0, marks[:3], Fraction(100),
+                   opening=Fraction(100))
+    assert first == (100, 10, 10)
+    peak, at, longest = _marks(*first, 11, marks[3:], Fraction(110), opening=Fraction(100))
+    assert (peak, at, longest) == (110, 14, 10)
+
+
+def test_legacy_mark_clock_is_readable_but_cannot_continue(tmp_path):
+    contract = _contract("C1", 0, 5000)
+    windows = (_window("one", 1000, 2000, "C1"), _window("two", 2000, 3000, "C1"))
+    log = ChainLog.create(tmp_path / "legacy.sqlite", _template((
+        _chain(PIN, "BASE", "b" * 64, windows),)))
+    ledger = _ledger(contract, GENESIS, "one")
+    spec = {"strategy": PIN, "scenario": "BASE", "account": "A", "window": "one",
+            "phase": "FORWARD", "start": 1000, "end": 2000, "book_scope": ledger.scope,
+            "policy_key": PIN, "predecessor": None}
+    tip = log.bind(spec, expected_tip=log.tip(), book=ledger, quote=_quote(1000))
+    terminal = log._terminal(
+        log.verify(), {**spec, "halted": False, "reason": "idle", "external_flow": "0"},
+        ledger, (), ((1500, Fraction(GENESIS)),), None)
+    del terminal["mark_clock"]
+    tip = log._append(terminal, tip)
+    assert log.verify()["chains"][PIN, "BASE", "A"]["mark_clock"] == "legacy-v1"
+    later = _ledger(contract, GENESIS, "two")
+    with pytest.raises(ValueError, match="legacy mark clock"):
+        log.bind({**spec, "window": "two", "start": 2000, "end": 3000,
+                  "book_scope": later.scope, "predecessor": tip},
+                 expected_tip=tip, book=later, quote=_quote(2000))
+    assert log.tip() == tip

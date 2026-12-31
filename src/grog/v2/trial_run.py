@@ -778,6 +778,8 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
     else:
         contract_boundary(contract, nxt)
         rewarm = True
+    window = registry.plan.partition(manifest.phase, manifest.fold).window
+    history = None
     status = prior_gate.status()
     _require(status.state in ("EMPTY", "FILLED", "CANCELLED", "EXPIRED", "REJECTED"),
              "outstanding reservation")
@@ -832,11 +834,13 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
                 closed < contract.sessions[idx].end, now,
             )
         peak = control_peak
+    _chain_marks(prior_gate, prior.book, cash, window.start, window.end,
+                 body=body, history=history)
     return CarriedRisk(
         cash_units, peak, daily, weekly, halted, contract.account, contract.account_currency,
         prior.max_age, prior.gap_ticks, prior.round_trip_fee, prior.buffer, prior.max_spread,
         prior.risk_periods, prior.key, attempt, expected_tip, receipt.artifact, rewarm,
-        registry.plan.partition(manifest.phase, manifest.fold).window.end, book.scope,
+        window.end, book.scope,
     )
 
 
@@ -1014,6 +1018,7 @@ def run_registered_forward(chain, factories):
         _require(read_receipt(registry, args["attempt"], expected_tip=receipt.tip,
                               artifacts=args["artifacts"]) == receipt, "forward receipt")
         body = _read_artifact(args["artifacts"], receipt.artifact, registry.plan)
+        history = None
         if receipt.reason == "no signal":
             closing, facts = Fraction(book.initial), ()
         else:
@@ -1021,10 +1026,11 @@ def run_registered_forward(chain, factories):
             closing = Fraction(body["cash"])
             _require(history.cash == closing, "forward cash")
             facts = history.facts
+        marks = _chain_marks(gate, book, closing, spec["start"], spec["end"],
+                             body=body, history=history)
         tip = chain.finish(
             {**spec, "halted": False, "reason": body["reason"], "external_flow": "0"},
-            expected_tip=tip, book=book, facts=facts, marks=((spec["end"] - 1, closing),),
-            authenticated=gate.carried())
+            expected_tip=tip, book=book, facts=facts, marks=marks, authenticated=gate.carried())
         predecessor = tip
     _require(len(made) == len(receipts), "controller trace")
     return tuple(receipts), tuple(made), tip
@@ -1116,26 +1122,28 @@ def rotation_snapshot(policy, history, quote, now, *, side, gate=None, proof=Non
         quote.bid_ticks, quote.ask_ticks)
 
 
-def _chain_marks(gate, book, cash, end):
-    unit = Fraction(book.quantum)
-    found = []
-    with gate._transaction() as db:
-        rows = db.execute(
-            """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
-        )
-        for at, reason in rows:
-            row = json.loads(reason)
-            found.append((at, Fraction(row[8]) * unit))
-    if not found:
-        return ((end - 1, cash),)
-    _require(found[-1][1] == cash, "mark cash")
-    return tuple(found)
+def _chain_marks(gate, book, cash, start, end, *, body, history):
+    """Verify retained timed evidence and add known flat window boundaries."""
+    from grog.v2.marked_statement import read_verified_marks, verify_bound_marks
+
+    opening = Fraction(book.initial)
+    if history is None:
+        _require(body["reason"] == "no signal" and cash == opening
+                 and verify_bound_marks(gate)["count"] == 0, "idle marks")
+        found = ()
+    else:
+        _require(bool(history.cycles), "mark archive")
+        token = history.cycles[0].closed.proof.token
+        found = read_verified_marks(gate, body, token=token, start=start, end=end)
+        _require((found[-1][1] if found else opening) == cash, "mark cash")
+    return ((start, opening), *found, (end - 1, cash))
 
 
 def _finish_link(chain, spec, trial, book, chain_tip):
     raw = (trial["artifacts"] / trial["artifact"]).read_bytes()
     _require(sha256(raw).hexdigest() == trial["artifact"], "linked artifact")
     body = json.loads(raw)
+    history = None
     if body["reason"] == "no signal":
         cash = Fraction(book.initial)
         halted = False
@@ -1148,7 +1156,8 @@ def _finish_link(chain, spec, trial, book, chain_tip):
         facts = history.facts
     else:
         raise ValueError("unresolved link")
-    marks = _chain_marks(trial["gate"], book, cash, spec["end"])
+    marks = _chain_marks(trial["gate"], book, cash, spec["start"], spec["end"],
+                         body=body, history=history)
     return chain.finish(
         {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
         expected_tip=chain_tip, book=book, facts=facts, marks=marks)

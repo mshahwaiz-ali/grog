@@ -56,6 +56,17 @@ def _marks(gate):
             """SELECT reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq""")]
 
 
+def _path_marks(gate, window, closing):
+    unit = Fraction(gate.policy.book.quantum)
+    with gate._transaction() as db:
+        rows = tuple((at, Fraction(json.loads(raw)[8]) * unit)
+                     for at, raw in db.execute(
+                         """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%'
+                         ORDER BY seq"""))
+    return ((window["start"], Fraction(gate.policy.book.initial)),
+            *rows, (window["end"] - 1, closing))
+
+
 def test_controller_carries_the_session_and_the_roll(tmp_path, monkeypatch):
     first_at = 3 * H
     day = SPAN * H
@@ -162,12 +173,13 @@ def test_controller_carries_the_session_and_the_roll(tmp_path, monkeypatch):
     assert int(curve["slots"][3]["authenticated_risk"]["daily_base"]) == day1_units
     assert curve["slots"][3]["authenticated_risk"]["rewarm"] is True
     state = log.verify()["chains"][made[0]["strategy"].key, "BASE", "A"]
-    marks = (EquityMark(first_at, 1, GENESIS),) + tuple(
-        EquityMark(window["end"] - 1, i, cash)
-        for i, (window, cash) in enumerate(zip(windows, closes, strict=True), 2))
+    points = tuple(point for args, window, cash in zip(made, windows, closes, strict=True)
+                   for point in _path_marks(args["gate"], window, cash))
+    marks = tuple(EquityMark(at, i, equity) for i, (at, equity) in enumerate(points, 1))
     path = drawdown(marks)
-    assert state["underwater_ms"] == path.duration_ms == marks[-1].at - first_at
-    assert state["peak_at"] == first_at
+    assert curve["mark_clock"] == "longest-v2"
+    assert state["underwater_ms"] == path.duration_ms
+    assert state["peak_at"] == max(mark.at for mark in marks if mark.equity == GENESIS)
     nets = tuple(Fraction(body["economics"]["net"]) for body in bodies)
     sessions = tuple(SessionNet(window["start"], net, 1)
                      for window, net in zip(windows, nets, strict=True))
@@ -254,3 +266,54 @@ def test_forward_idle_window_keeps_cash(tmp_path):
     assert receipts[0].outcome is Outcome.COMPLETE and receipts[0].reason == "no signal"
     assert args["gate"].status().attempts == 0
     assert log.performance_curve(args["strategy"].key, "BASE")["cash"] == "100000"
+
+
+def test_forward_retains_intrawindow_peak_and_recovery_duration(tmp_path):
+    # A 121-tick bid does not cover entry fees; use an actual higher quote
+    # while the position is open, then the original trailing-stop exit.
+    args, record, window = _forward_fixture(tmp_path, trailing=True, trailing_peak=200)
+    log = _forward_log(tmp_path, args, record, (window,))
+    receipts, _, _ = run_registered_forward(log, [lambda _: args])
+    receipt, = receipts
+    assert receipt.outcome is Outcome.COMPLETE
+    body = _body(args, receipt)
+    cash = Fraction(body["cash"])
+    peak = Fraction(body["marks"]["peak"])
+    assert peak > max(GENESIS, cash)
+    curve = log.performance_curve(args["strategy"].key, "BASE")
+    assert Fraction(curve["peak"]) == peak
+    points = _path_marks(args["gate"], window, cash)
+    marks = tuple(EquityMark(at, i, equity) for i, (at, equity) in enumerate(points, 1))
+    assert curve["slots"][0]["underwater_ms"] == drawdown(marks).duration_ms
+
+
+@pytest.mark.parametrize("tamper", ["timestamp", "reasons"])
+def test_carry_rejects_altered_mark_evidence(tmp_path, tamper):
+    args, _, window = _forward_fixture(tmp_path, closeout=True)
+    receipt = run_trial(**args)
+    assert receipt.outcome is Outcome.COMPLETE
+    body = _body(args, receipt)
+    gate = args["gate"]
+    destination = replace(gate.policy.book, initial=_money(Fraction(body["cash"])), run="next")
+
+    def opening():
+        return authenticate_opening(
+            args["registry"], args["attempt"], expected_tip=receipt.tip,
+            artifacts=args["artifacts"], book=destination, prior_gate=gate, now=window["start"])
+
+    assert opening().cash == exact_units(destination.initial, destination.quantum)
+    with gate._transaction() as db:
+        seq, at = db.execute(
+            """SELECT seq,at FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq LIMIT 1"""
+        ).fetchone()
+        bound_seq, raw = db.execute(
+            """SELECT seq,reason FROM audit WHERE reason LIKE '["mark-v2",%' ORDER BY seq LIMIT 1"""
+        ).fetchone()
+        if tamper == "timestamp":
+            db.execute("UPDATE audit SET at=? WHERE seq IN (?,?)", (at - 1, seq, bound_seq))
+        else:
+            row = json.loads(raw)
+            row[-1] = ["daily"]
+            db.execute("UPDATE audit SET reason=? WHERE seq=?", (json.dumps(row), bound_seq))
+    with pytest.raises(ValueError, match="marked path mismatch|mark reasons"):
+        opening()
