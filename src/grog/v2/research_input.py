@@ -1,13 +1,14 @@
 """Verified development-only B1 input to G01 H1 features; no fill or scoring authority."""
 
 from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from grog.v2.boundary import Manifest as B1Manifest
-from grog.v2.domain import _digest, _wire_decimal
-from grog.v2.ingest import MAX_LINE, _decode, ingest, verify_bars
+from grog.v2.domain import QuoteEvent, _digest, _wire_decimal
+from grog.v2.ingest import MAX_LINE, _decode, ingest, open_verified_replay, verify_bars
 from grog.v2.research import Evidence, Registry, Window, open_development
 from grog.v2.strategy import HOUR, MAX_BARS, Bar, DecisionFeatures, DecisionFrame, SessionWindow
 
@@ -104,6 +105,31 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
     trusted local controller serializes registry operations. No user-supplied SQL
     store is accepted: rebuild from the pinned development file on private disk.
     """
+    with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
+                     max_bytes=max_bytes, source=source, sessions=sessions,
+                     replay=False) as (epoch, _):
+        return epoch
+
+
+@contextmanager
+def open_epoch_replay(
+    registry: Registry, attempt: str, *, expected_tip: str, root: Path,
+    max_bytes: int, source: B1Manifest, sessions: tuple[SessionWindow, ...],
+) -> Iterator[tuple[Epoch, Iterator[QuoteEvent]]]:
+    """Verified epoch plus its accepted bid/ask observations, in B1 arrival order.
+
+    Intended for the future S1 comparator and execution simulator. This grants
+    no fill or scoring authority; consume the single-pass stream within context.
+    The full input and bar coverage must pass before any observation is exposed.
+    """
+    with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
+                     max_bytes=max_bytes, source=source, sessions=sessions,
+                     replay=True) as (epoch, quotes):
+        yield epoch, quotes
+
+
+@contextmanager
+def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions, replay):
     policy = scope_pin(source)
     calendar = calendar_pin(source, sessions)
     plan = registry.plan
@@ -124,8 +150,9 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
     if not max(c.valid_from, c.known_at) <= window.start < window.end <= c.valid_until:
         raise ValueError("partition crosses contract validity or known-at boundary")
     selected, expected = _schedule(window, sessions)
-    with open_development(registry, attempt, expected_tip=expected_tip, root=root,
-                          max_bytes=max_bytes) as data, TemporaryDirectory() as temp:
+    with (open_development(registry, attempt, expected_tip=expected_tip, root=root,
+                           max_bytes=max_bytes) as data,
+          TemporaryDirectory() as temp, ExitStack() as stack):
         # Check EVERY delivered observation, including duplicates and quarantines.
         # A canonical file with a valid hash is not necessarily in the allowed window.
         for line in iter(lambda: data.readline(MAX_LINE + 1), b""):
@@ -137,20 +164,26 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
         data.seek(0)
         path = Path(temp) / "epoch.grog2"
         initial = ingest(path, source, data)
-        state, rows = verify_bars(path, (source,), max_bars=MAX_BARS)
+        quotes = None
+        if replay:
+            state, rows, quotes = stack.enter_context(open_verified_replay(
+                path, (source,), max_bars=MAX_BARS, max_bytes=max_bytes))
+        else:
+            state, rows = verify_bars(path, (source,), max_bars=MAX_BARS)
         if state != initial or state["blocked"]:
             raise ValueError("blocked or changed B1 epoch")
-    # Row materialization above is from the verified transaction, not a later SELECT.
-    scope = _digest(["g01-b1-epoch-v1", policy, calendar, asdict(window)])
-    bars = tuple(Bar(scope, *row) for row in rows)
-    for bar in bars:
-        window.check_observation(bar.start, bar.available)
-    if tuple(b.start for b in bars) != expected[:len(bars)]:
-        raise ValueError("missing or unexpected scheduled full bar")
-    remaining = expected[len(bars):]
-    if remaining and (len(remaining) != 1 or state["bar"] is None
-                      or state["bar"][0] != remaining[0]):
-        raise ValueError("missing unobserved scheduled tail")
-    return Epoch(attempt, expected_tip, partition.digest, source.fingerprint, state["chain"],
-                 scope, window, selected, expected[0], len(expected),
-                 remaining[0] if remaining else None, state["time"], state["receipt"], bars)
+        # Row materialization above is from the verified transaction, not a later SELECT.
+        scope = _digest(["g01-b1-epoch-v1", policy, calendar, asdict(window)])
+        bars = tuple(Bar(scope, *row) for row in rows)
+        for bar in bars:
+            window.check_observation(bar.start, bar.available)
+        if tuple(b.start for b in bars) != expected[:len(bars)]:
+            raise ValueError("missing or unexpected scheduled full bar")
+        remaining = expected[len(bars):]
+        if remaining and (len(remaining) != 1 or state["bar"] is None
+                          or state["bar"][0] != remaining[0]):
+            raise ValueError("missing unobserved scheduled tail")
+        epoch = Epoch(attempt, expected_tip, partition.digest, source.fingerprint, state["chain"],
+                     scope, window, selected, expected[0], len(expected),
+                     remaining[0] if remaining else None, state["time"], state["receipt"], bars)
+        yield epoch, quotes

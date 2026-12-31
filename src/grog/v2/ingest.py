@@ -2,13 +2,13 @@
 
 import json
 import sqlite3
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from itertools import zip_longest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import BinaryIO
 
 from grog.domain.ids import canonical_json
@@ -233,8 +233,37 @@ def verify_bars(path: Path, manifests: Iterable[Manifest], *, max_bars: int) -> 
     return _verify(path, manifests, max_bars=max_bars)
 
 
-def _verify(path, manifests, *, max_bars):
+@contextmanager
+def open_verified_replay(
+    path: Path, manifests: Iterable[Manifest], *, max_bars: int, max_bytes: int
+) -> Iterator[tuple[dict, tuple, Iterator[QuoteEvent]]]:
+    """Yield the verified checkpoint, bars and a single-pass accepted quote stream.
+
+    Private disk spool is bounded and unavailable until the entire read snapshot
+    passes reconstruction. Duplicates never become new market observations. No
+    subsequent SELECT from the original store or partially verified prefix.
+    Consume the stream inside this context; it is closed on exit.
+    """
+    if type(max_bars) is not int or max_bars < 1:
+        raise ValueError("positive projection bound required")
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("positive replay byte bound required")
+    with TemporaryFile(mode="w+b") as spool:
+        state, rows = _verify(path, manifests, max_bars=max_bars,
+                              replay_spool=spool, max_bytes=max_bytes)
+        if state["blocked"]:
+            raise ValueError("blocked B1 replay")
+        spool.seek(0)
+        quotes = (_decode(line)[0] for line in iter(lambda: spool.readline(MAX_LINE + 1), b""))
+        try:
+            yield state, rows, quotes
+        finally:
+            quotes.close()
+
+
+def _verify(path, manifests, *, max_bars, replay_spool=None, max_bytes=None):
     bars = []
+    replay_bytes = 0
     with (
         closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db,
         db,
@@ -277,6 +306,14 @@ def _verify(path, manifests, *, max_bars):
                 for actual, expected in zip_longest(db.execute(query), replay.execute(query)):
                     if actual != expected:
                         raise ValueError(f"{table} divergence")
+                    if (table == "deliveries" and replay_spool is not None
+                            and actual[5] == "accepted"):
+                        _, _, payload, record, raw, _, _ = actual
+                        line = canonical_json([record, raw.hex(), payload]).encode() + b"\n"
+                        replay_bytes += len(line)
+                        if replay_bytes > max_bytes:
+                            raise ValueError("verified replay exceeds byte bound")
+                        replay_spool.write(line)
                     if table == "bars" and max_bars is not None:
                         if len(bars) >= max_bars:
                             raise ValueError("verified bar projection exceeds bound")
