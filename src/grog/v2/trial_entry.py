@@ -18,7 +18,7 @@ from grog.v2.strategy import Action, Strategy, decide
 def simulator_pin(friction, short_allowed, *, checked=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
-    model = "checked-h1-v1" if checked else "first-h1-v1"
+    model = "checked-h1-v2" if checked else "first-h1-v1"
     return _digest([model, asdict(friction), short_allowed])
 
 
@@ -70,7 +70,8 @@ def _duplicate(life, source, q):
 class _Schedule:
     """Advance only through observed receipt time. No synthetic tail at EOF."""
 
-    def __init__(self, age, trigger, expiry, statement):
+    def __init__(self, age, trigger, expiry, statement, flatten):
+        self.flatten = flatten if statement else None
         self.statement = statement
         self.age = age
         self.expiry = expiry
@@ -78,28 +79,45 @@ class _Schedule:
 
     def before(self, life, q, *, duplicate=False):
         now = q.stamp.received_time_ms
-        due = {t for t in (self.expiry, self.timeout) if t is not None and t <= now}
-        witness = self.statement
-        ack = None
-        if witness and witness.proof.phase == "SUBMITTED":
-            ack = witness.sent + witness.friction.latency_ms
-            if ack <= now:
-                due.add(ack)
-        for at in sorted(due):
+        while True:
+            witness = self.statement
+            ack = cancel = None
+            if witness is not None:
+                if witness.proof.phase == "SUBMITTED":
+                    ack = witness.sent + witness.friction.latency_ms
+                cancel = witness.cancel_at
+            timers = (self.expiry, self.timeout, self.flatten, ack, cancel)
+            at = min((t for t in timers if t is not None), default=None)
+            if at is None or at > now:
+                break
             state = life.view()
             if at == ack:
                 _require(not state.unknown and state.phase == "SUBMITTED", "unexpected ACK state")
-                self.statement, report = self.statement.acknowledge(at)
+                witness, report = witness.acknowledge(at)
                 state = life.apply(report)
             if (at == self.expiry or at == self.timeout) and (
                     state.unknown or state.pending or state.position):
-                life.supervise_clock(at)
+                state = life.supervise_clock(at)
             if at == self.expiry:
-                if self.statement and self.statement.proof.phase in ("WORKING", "PARTIAL"):
-                    self.statement = self.statement.expire(at)
+                if witness and witness.proof.phase in ("WORKING", "PARTIAL", "CANCEL_PENDING"):
+                    witness = witness.expire(at)
                 self.expiry = None
             if at == self.timeout:
+                if witness:
+                    witness = witness.reduce(at)
                 self.timeout = None
+            if at == cancel and witness.cancel_at is not None:
+                witness, report = witness.cancel(at)
+                state = life.apply(report)
+            if at == self.flatten:
+                if witness.proof.position and witness.reduce_at is None and not witness.triggered:
+                    state = life.request_exit(witness.proof, at, "scheduled-closeout")
+                    witness = witness.reduce(at)
+                self.flatten = None
+            if witness and witness.proof.watermark:
+                _require(not state.unknown and not state.breach, "unresolved timer")
+                life.reconcile(witness.proof)
+            self.statement = witness
         if not duplicate:
             self.timeout = q.stamp.event_time_ms + self.age + 1
 
@@ -235,6 +253,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 gate.policy, friction, order, rotated.token, step.observation,
                 previous=schedule.statement)
         schedule.expiry = order.expiry
+        schedule.flatten = step.flatten_at if checked else None
         return life, rotated.history
 
     def active():
@@ -280,7 +299,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             age = min(friction.max_age_ms, gate.policy.max_age)
             statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
                          if checked else None)
-            schedule = _Schedule(age, q, order.expiry, statement)
+            schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at)
             remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
                                    source)
             try:

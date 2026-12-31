@@ -31,6 +31,8 @@ class FixtureStatement:
     realized: Fraction = Fraction(0)
     fees: Fraction = Fraction(0)
     triggered: bool = False
+    reduce_at: int | None = None
+    cancel_at: int | None = None
 
     @classmethod
     def submitted(cls, policy, friction, order, token, trigger, *, previous=None):
@@ -76,11 +78,28 @@ class FixtureStatement:
         _require(self.proof.phase == "SUBMITTED" and due <= through, "ACK not due")
         return self._report(Action.ACK, due, phase="WORKING")
 
+    def reduce(self, at):
+        """Expected cancellation and close requests. Neither is a fill."""
+        state = self
+        if self.proof.phase in ("WORKING", "PARTIAL"):
+            state, _ = state._report(Action.CANCEL_REQUEST, at, phase="CANCEL_PENDING")
+            state = replace(state, cancel_at=at + self.friction.latency_ms)
+        if self.proof.position and self.reduce_at is None and not self.triggered:
+            state, _ = state._report(Action.REDUCE, at)
+            state = replace(state, reduce_at=at)
+        return state
+
+    def cancel(self, at):
+        _require(self.proof.phase == "CANCEL_PENDING" and at == self.cancel_at
+                 and at < self.order.expiry, "cancellation not due")
+        state, report = self._report(Action.CANCELLED, at, phase="CANCELLED")
+        return replace(state, cancel_at=None), report
+
     def expire(self, at):
         _uint("expiry", at)
-        _require(at >= self.order.expiry and self.proof.phase in ("WORKING", "PARTIAL"),
-                 "expiry not due")
-        return self._report(Action.EXPIRED, at, phase="EXPIRED")[0]
+        _require(at >= self.order.expiry and self.proof.phase in (
+            "WORKING", "PARTIAL", "CANCEL_PENDING"), "expiry not due")
+        return replace(self._report(Action.EXPIRED, at, phase="EXPIRED")[0], cancel_at=None)
 
     def observe(self, q):
         """Price an accepted observation independently of the lifecycle matcher."""
@@ -101,7 +120,9 @@ class FixtureStatement:
         direction = 1 if o.side == "BUY" else -1
         bid, ask = f.spread(q.bid_ticks, q.ask_ticks)
         stopping = self.triggered or (bid <= o.stop if direction == 1 else ask >= o.stop)
-        if stopping and p.position:
+        reducing = (self.reduce_at is not None and p.phase in ("FILLED", "CANCELLED", "EXPIRED")
+                    and s.event_time_ms > self.reduce_at + f.latency_ms)
+        if (stopping or reducing) and p.position:
             side, remaining = -direction, abs(p.position)
         elif (not stopping and (not p.filled or p.position)
               and p.phase in ("WORKING", "PARTIAL")
@@ -116,11 +137,12 @@ class FixtureStatement:
                 return replace(current._report(Action.TRIGGER, now)[0], triggered=True)
             return current
         price = f.price(q.bid_ticks, q.ask_ticks, side)
-        if not stopping and (price - o.adverse_entry) * side > 0:
+        if not (stopping or reducing) and (price - o.adverse_entry) * side > 0:
             return current
-        return current._fill(q, min(remaining, depth) * side, price, stopping)
+        action = Action.STOP if stopping else Action.EXIT if reducing else Action.ENTRY
+        return current._fill(q, min(remaining, depth) * side, price, action)
 
-    def _fill(self, q, qty, price, closing):
+    def _fill(self, q, qty, price, action):
         p, book = self.proof, self.policy.book
         book.price(price)
         unit = Fraction(book.quantum)
@@ -130,7 +152,7 @@ class FixtureStatement:
                    - floor(self.prior_fees / unit + Fraction(1, 2))) * unit
         held = p.position + qty
         filled, basis, realized, phase = p.filled, self.basis, self.realized, p.phase
-        if closing:
+        if action is not Action.ENTRY:
             realized += (basis - price) * qty * book.tick_value
         else:
             filled += abs(qty)
@@ -140,9 +162,10 @@ class FixtureStatement:
             amount = Decimal(fee.numerator) / Decimal(fee.denominator)
         fact = Fact(book.scope, "sim-" + _digest(q.canonical_record()), self.clock,
                     Kind.FILL, qty, price, amount)
-        state, _ = self._report(Action.STOP if closing else Action.ENTRY, self.clock,
+        state, _ = self._report(action, self.clock,
                                 fact=fact, phase=phase, filled=filled, position=held,
                                 stop=self.order.stop if held else None, protected=abs(held),
                                 cash=self.opening + realized - charged)
         return replace(state, fees=fees, basis=basis, realized=realized,
-                       triggered=closing and bool(held))
+                       triggered=action is Action.STOP and bool(held),
+                       reduce_at=self.reduce_at if held else None)

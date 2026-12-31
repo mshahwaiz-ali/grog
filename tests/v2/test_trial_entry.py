@@ -7,7 +7,8 @@ from test_risk import P, S
 
 from grog.v2 import research as r
 from grog.v2.accounting import Book
-from grog.v2.cycle_history import genesis
+from grog.v2.cycle_history import archive_cycle, genesis
+from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.ledger import create_empty
 from grog.v2.lifecycle import Action, Report
@@ -19,15 +20,22 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
-          checked=False, early=False):
+          checked=False, early=False, closeout=False, partial=False, tie=False):
     end = (102 if repeated else 101) * H
-    sessions = (SessionWindow(0, end, end - 100),)
+    cutoff = 100 * H + (17 if tie else 10) if closeout else end - 100
+    sessions = (SessionWindow(0, end, cutoff),)
     events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
     events.extend(replace(tick(100 + i, 100 * H + 1 + i, 110 if breakout else 100),
                           bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
     if early:
         events[101] = replace(tick(102, 100 * H + 1, 110), bid_size_steps=2, ask_size_steps=2)
+    if partial:
+        events[-1] = replace(events[-1], ask_size_steps=1)
+    if closeout:
+        for offset in ((17, 18, 19) if tie else (10, 12, 13)):
+            events.append(replace(tick(len(events) + 1, 100 * H + offset, 112),
+                                  bid_size_steps=2, ask_size_steps=2))
     if silence:
         events.append(replace(tick(104, 100 * H + 30, 110), bid_size_steps=2, ask_size_steps=2))
     if repeated:
@@ -198,3 +206,38 @@ def test_checked_mode_pinned_and_no_bypass(tmp_path):
         with pytest.raises(ValueError, match="unchecked"):
             next(steps)
         assert not steps.exhausted and life.gate.status().halted
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_checked_scheduled_flatten_and_expiry(tmp_path, partial):
+    _, args = setup(tmp_path, checked=True, closeout=True, partial=partial)
+    with open_first(**args) as (life, steps):
+        positions = [steps.match().position for _ in steps]
+        n = 1 if partial else 2
+        assert positions == [0, n, n, n, 0]
+        assert steps.exhausted
+        cycle = life.closed_cycle(steps.statement.proof)
+        assert cycle.proof.phase == ("EXPIRED" if partial else "FILLED")
+        assert cycle.proof.cash * 100 == 10000000 - 390 * n
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_checked_silence_requests_then_reduces(tmp_path, partial):
+    _, args = setup(tmp_path, checked=True, silence=True, partial=partial)
+    with open_first(**args) as (life, steps):
+        assert [steps.match().position for _ in steps] == [0, 1 if partial else 2, 0]
+        cycle = life.closed_cycle(steps.statement.proof)
+        assert cycle.halted and cycle.proof.phase == ("CANCELLED" if partial else "FILLED")
+
+
+def test_checked_expiry_wins_equal_cancel_then_archive(tmp_path):
+    _, args = setup(tmp_path, checked=True, closeout=True, partial=True, tie=True)
+    with open_first(**args) as (life, steps):
+        assert [steps.match().position for _ in steps] == [0, 1, 1, 0, 0]
+        h = archive_cycle(life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+        actions = [Report.decode(body).action for _, body in h.cycles[0].reports]
+        assert actions == [Action.ACK, Action.ENTRY, Action.CANCEL_REQUEST,
+                           Action.REDUCE, Action.EXPIRED, Action.EXIT]
+        statement = reconcile_archive(life.gate, expected_tip=h.tip)
+        assert statement.halted and statement.cash * 100 == 9999610
+        assert statement.trips[0].net * 100 == -390
