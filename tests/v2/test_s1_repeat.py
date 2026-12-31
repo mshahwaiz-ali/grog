@@ -583,6 +583,53 @@ def test_fresh_heartbeats_reach_original_m5_expiry(tmp_path):
     assert body["cash"] == str(reconciled.cash) and not reconciled.trips
 
 
+def test_registered_s1_keeps_stressed_floor_and_restart(tmp_path):
+    raw = _quotes(15301)
+    end = (raw[-1].stamp.event_time_ms // H + 1) * H
+    sessions = (SessionWindow(T10, end, end - 1),)
+    adapter = _FrozenS1(source_for(sessions), "a" * 64, Window(T10, end), sessions, DELAY)
+    ready = None
+    for quote in raw:
+        step = adapter.step(quote)
+        if step.ready:
+            ready = step.ready[0]
+            break
+    bracket = freeze_order(ready, FRICTION, short_allowed=True)
+    at = ready.observation.stamp.received_time_ms
+    bid, ask = ready.observation.bid_ticks, ready.observation.ask_ticks
+    # The favorable move must exceed about five percent of equity. A move equal
+    # to the original stop distance raises the peak and the stress together.
+    spike = bracket.target + 400000
+    events = _renumber(raw + [
+        _sized(at + 2, "entry-fill", bid, ask, 2),
+        _sized(at + 3, "stress-spike", spike, spike + 1, 2),
+    ])
+    folder = tmp_path / "stress"
+    folder.mkdir()
+    _, options, prepared = _run(folder, events, ready.observation, repeat=False)
+    receipt = commit_trial(options["registry"], prepared, artifacts=options["artifacts"])
+    body = json.loads((options["artifacts"] / receipt.artifact).read_bytes())
+    # The lifecycle latches the floor, but the independent fixture does not
+    # predict that reduction. The disagreement must stay a rejected trial.
+    assert receipt.outcome is Outcome.FAILED and receipt.reason == "replay validation failed"
+    assert body["verdict"] == "REJECT" and body["qualified"] is False and body["unresolved"]
+    gate = options["gate"]
+    with gate._transaction() as db:
+        reasons = [row[0] for row in db.execute("SELECT reason FROM audit")]
+        token = db.execute("SELECT token FROM outbox").fetchone()[0]
+        now = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+    assert any("stressed-floor" in reason for reason in reasons)
+    assert gate.status().halted
+    assert Lifecycle(gate, token).gate.recover(now + 1).halted
+    assert Lifecycle(gate, token).view().unknown
+    path = tmp_path / "cells.jsonl"
+    exported = export_inventory(options["registry"], receipt.tip, path,
+                                artifacts=options["artifacts"])
+    assert exported.failed == 1 and exported.complete == 0
+    saved = json.loads(path.read_text().splitlines()[1])["attempts"][0]["result"]
+    assert saved["verdict"] == "REJECT" and saved["verified"]
+
+
 def test_registered_s1_keeps_expiry_late_report_and_timeout(tmp_path):
     from grog.v2.lifecycle import Action, Report
 

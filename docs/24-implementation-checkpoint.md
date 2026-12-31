@@ -2,7 +2,20 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — three filled S1 cycles
+## Current continuation — stressed S1 disagreement
+
+Parent 010ddaaea524d185548c2f5787d2557daa698dee. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** Read the stressed-floor entry at the end
+of [31](31-b3a.md). A 4,000-dollar favorable spike latches stressed-floor
+in the lifecycle audit. The independent fixture does not predict the
+resulting reduction, so the registered result is REJECT and unresolved.
+Restart remains halted and unknown. Do not turn that disagreement into a
+reconciled halt. Three full cycles and M5 expiry remain as previously
+verified. Multi-segment inputs, walk-forward orchestration, measured replay
+and combined regression remain open. Continue those items. Preserve five
+stashes.
+
+## Prior continuation — three filled S1 cycles
 
 Parent d627d4e0423ac9d78e16cd538c88662301b50165. **8/15 accepted (53.3%).
 B3a partial. G01 draft.** Read the three-cycle entry at the end of
