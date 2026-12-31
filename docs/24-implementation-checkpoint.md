@@ -83,3 +83,5 @@ Management adapter from 59eafb6 verified in [31](31-b3a.md). Next bind execution
 Execution profile and partition checks from 86eb1a9 passed 228 focused tests. See [31](31-b3a.md). Independent reconciliation and controller orchestration remain open.
 
 Independent synthetic archive statement from 4d285e0 passed three focused tests in [31](31-b3a.md). Next bind registered attempts to replay and reporting.
+
+Registered decision stream from d594e11 passed 63 focused tests. See [31](31-b3a.md). No G01 freeze or acceptance change.
