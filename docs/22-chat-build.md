@@ -1,6 +1,6 @@
 # 22 · Build GROG one chat at a time
 
-**Current handoff** — D0 reconciled, B0 accepted on owner-reported evidence, T0 experiments completed. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). GROG-owned core selected; Nautilus isolated comparator only. Preserve B1.1 without accepting it. Publish reviewed docs only with owner approval before B1a. V0 unverified; no measured edge, authorized demo route or live release. Preserve unpublished work when checking main. Never reset a dirty tree to start a chat.
+**Current handoff** — D0 reconciled, B0 accepted on owner-reported evidence, T0 experiments completed. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). GROG-owned core selected; Nautilus isolated comparator only. B1 passed the synthetic engineering gate. See [B2a](27-b2a.md). Publication completed at e8ab3e3. Check [B1 evidence](26-b1.md) before proceeding. V0 unverified; no measured edge, authorized demo route or live release. Preserve unpublished work when checking main. Never reset a dirty tree to start a chat.
 
 ## Historical B0 prompt (already completed; repeat only if baseline changes or evidence is invalidated)
 
@@ -20,7 +20,7 @@ These prompts authorize offline work only within the owner's explicit scope. The
 |---|---|---|
 | B0 | Reproducible baseline and path map | Verify interpreter and lock, disposable HOME/data, no broker credentials, memory, test counts and optional UI skips. Investigate failures before migration. |
 | V0 alongside B0–B2 | Evidence register from [20](20-market-decision.md) and [16](16-execution-and-venues.md) | Show exact missing documents and contract economics. Draft enquiries only. Record a rejection if unsupported. |
-| T0 | [Engine selection](25-t0-evaluation.md) | Experiments completed, mixed native results; preserve positive/negative evidence and publish reviewed decision. No V1 lock changes. |
+| T0 | [Engine selection](25-t0-evaluation.md) | Experiments completed, mixed native results; approved decision published at e8ab3e3. No V1 lock changes. |
 | B1a | Reuse/characterize preserved candidate; versioned instrument, trading clock, event identity and immutable input manifest | Strict decoding, exact tick/step/FX boundaries, metadata/economic spec separation, expired versions, ambiguous clocks and stale/conflicting duplicates; no broker access; compatibility and combined regression before acceptance. |
 | B1b | Stream synthetic quotes through quality checks and closed H1 bars | Shuffle arrivals, break a sequence, restart and append future data. Compare prefix hashes, explain quarantines and measure peak memory. |
 | B2a | One synthetic round trip from cash through settlement | Independently reconcile long, short, partials, FX, daily variation margin, aggregate fee rounding, append-only fee correction and no double counting. Check [21](21-first-study.md) and [25](25-t0-evaluation.md). |

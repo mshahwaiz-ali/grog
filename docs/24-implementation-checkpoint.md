@@ -1,6 +1,6 @@
 # Implementation checkpoint — GROG V2
 
-Date: 2026-12-31. Current gate: T0 experiments completed; architecture decision and documentation closure before B1. B1.1 remains a preserved offline prototype (partial N01 / F01 / K01), not an accepted milestone. [25](25-t0-evaluation.md) records the results and limitations.
+Date: 2026-12-31. Historical gate: approved T0 documentation published at `e8ab3e397566212c1edf42667ca1a0d9d054b659`, parent `677ce042e96499983deb9356dbd173b3c43b3ff4`. GitHub main verified after push. Offline [B1 candidate and verification](26-b1.md) pending review. No B2 or external authority. B1.1 remains a preserved offline prototype (partial N01 / F01 / K01), not an accepted milestone. [25](25-t0-evaluation.md) records the results and limitations.
 
 ## Baseline and owner evidence
 
@@ -38,12 +38,24 @@ Isolated harness using Python 3.13.5 and pytest 9.0.2, with exact existing packa
   - `src/grog/v2/domain.py`: b20e2c843b6a3fa704a74790ccf275f80a24fe3e
   - `tests/v2/test_domain.py`: 26d8f7994fc142c0bce60d021b7e2c280803ac7e
 
-Historical sandbox limitation: full source lint, native locked Python 3.11 behavior and combined regression were not executed in that harness. Subsequently the owner reported exact main `677ce042e96499983deb9356dbd173b3c43b3ff4`, clean tree, Python 3.11.16, clean Ruff and 39/39 native focused tests. The full combined legacy/V2 regression remains outstanding. No strategy results, actual market data, venue authorization or profitability evidence.
+Historical sandbox limitation: full source lint, native locked Python 3.11 behavior and combined regression were not executed in that harness. Subsequently the owner reported exact main `677ce042e96499983deb9356dbd173b3c43b3ff4`, clean tree, Python 3.11.16, clean Ruff and 39/39 native focused tests. At that checkpoint combined regression was outstanding. See the subsequent run below. No strategy results, actual market data, venue authorization or profitability evidence.
 
-## Completed T0 and next gate
+## Historical T0 closure checklist (publication completed)
 
 1. Main and both parent histories independently verified; `docs/astra-t0-review` preserved at `0a08690572add7a1aba2d6983d67dcda72fddfd5`. Exact current tree `e68b8acd1ea7a2dc43606cd3c7eac308e62f299a`. Owner-local sync, clean Ruff and focused 39 tests were reported at this baseline.
 2. T0 isolated trial completed on CPython 3.13.15, NautilusTrader 1.231.0, SQLite 3.53.1; preserve its files, logs, failed cases, corrected harnesses and package lock outside the repository. See [25](25-t0-evaluation.md). Do not rerun completed experiments solely to record evidence.
 3. Obtain owner approval for the docs-only decision and publish atomically against the exact reviewed baseline; verify changed paths, links, source/lock/test/archive blob invariance, commit parent and tree. The follow-up matched local HEAD and remote main, remote Astra and all three prototype blobs. The [inventory](25-t0-evaluation.md#sha-256-inventory) pins 95 retained files from this review forward. Original full-set authenticity remains unverified.
 4. After publication, begin B1a with source characterization and explicit acceptance criteria. Reuse the candidate where proven; review metadata versus executable contract, time/availability, strict serialization and identity. No B1 acceptance until applicable B1 tests and combined regression pass.
 5. Venue qualification remains a separate blocked external gate. No actual demo or funded orders. All current development is offline.
+
+## B1 local handoff — 2026-12-31
+
+B1a and B1b synthetic engineering checks passed on the local candidate over e8ab3e3. Final Ruff clean, 121 focused and 1,004 combined tests passed with zero skips. [26](26-b1.md) records the measurement methods, failure cases, scope and limitations. No B1 commit or push. The subsequent offline acceptance is recorded below. Preserve the local diff. V0 remains blocked.
+
+## B1 review and B2a local work — 2026-12-31
+
+B1 **accepted for offline N03 development** after checking all 14 files against the verified patch, original combined result, unchanged lock, source hashes and N01/N02 fixture evidence. This engineering decision grants no external authority. B1 remains unpublished and unstaged. Keep the B1 and B2a working changes. Obtain explicit approval before any publication.
+
+[27](27-b2a.md) records the local synthetic N03 candidate and limits. Published baseline remains e8ab3e3. No B2b risk gate, OMS, venue connection or external orders.
+
+B2a fixture checks passed. Ruff clean, 157 focused and 1,040 combined tests passed. See [27](27-b2a.md) for the test-file whitespace change during regression and final verification. Next card N04/B2b is offline only. Preserve both unpublished phases and keep external execution disabled.

@@ -36,7 +36,7 @@ Retain the existing repository and isolate the V2 path. [20](20-market-decision.
 
 ### V2-16 — T0 reconciliation and single execution authority
 
-T0 was mandatory before accepting B1 or adopting new framework/dependency choices. Preserve the additive B1.1 candidate (d25f3f1) without acceptance. T0 experiments are complete; [25](25-t0-evaluation.md) records positive and negative evidence. GROG owns risk, OMS, ledger and routing, with an independent test-only oracle. Keep the V1 lock unchanged. CPython 3.13 is the V2 target, not a completed migration. SQLite rollback FULL is the tested baseline; evaluate EXTRA and actual disk durability in B2, WAL remains conditional. G01 stays a draft preregistration protocol. Owner approval and docs publication are required before B1 resumes.
+T0 was mandatory before accepting B1 or adopting new framework/dependency choices. Preserve the additive B1.1 candidate (d25f3f1) without acceptance. T0 experiments are complete; [25](25-t0-evaluation.md) records positive and negative evidence. GROG owns risk, OMS, ledger and routing, with an independent test-only oracle. Keep the V1 lock unchanged. CPython 3.13 is the V2 target, not a completed migration. SQLite rollback FULL is the tested baseline; evaluate EXTRA and actual disk durability in B2, WAL remains conditional. G01 stays a draft preregistration protocol. The owner-approved decision was published at e8ab3e3.
 
 ### V2-17 — no AI API requirement
 

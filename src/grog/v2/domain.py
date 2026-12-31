@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from enum import StrEnum
 
 from grog.domain.ids import canonical_json, is_valid_source_id, sha256_hex
@@ -45,6 +45,12 @@ def _decimal(name: str, value: Decimal, *, allow_zero: bool = False) -> Decimal:
     if end > 38 or not -38 <= exponent <= 38:
         raise ValueError(f"invalid {name}: outside supported Decimal bounds")
     return Decimal((sign, digits[:end], exponent))
+
+
+def _wire_decimal(value: Decimal) -> str:
+    """Preserve default schema-1 spelling regardless of the caller’s exponent setting."""
+    with localcontext(capitals=1):
+        return str(value)
 
 
 def exact_units(value: Decimal, step: Decimal, *, allow_zero: bool = False) -> int:
@@ -120,8 +126,10 @@ class InstrumentGrid:
             "identity": self.identity.record(),
             "version": self.version,
             "price_currency": self.price_currency,
-            "price_tick": str(self.price_tick),
-            "quantity_step": None if self.quantity_step is None else str(self.quantity_step),
+            "price_tick": _wire_decimal(self.price_tick),
+            "quantity_step": (
+                None if self.quantity_step is None else _wire_decimal(self.quantity_step)
+            ),
             "expiry_ms": self.expiry_ms,
         }
 

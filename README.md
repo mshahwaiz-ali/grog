@@ -1,13 +1,13 @@
 # GROG V2 — Autonomous quantitative gold trading
 
-Status: **B0 accepted; T0 experiments completed; GROG-owned core selected. B1 remains unaccepted and no V2 trading runtime exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
+Status: **B0 accepted; T0 published at e8ab3e3. Offline B1 verified. [B2a synthetic accounting](docs/27-b2a.md) is local. No V2 trading runtime exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
 GROG's purpose is to research, qualify and operate an autonomous gold trading engine that can enter, manage and exit positions without per-trade human intervention, within explicit risk and venue constraints. Profitability is an empirical question; no strategy is guaranteed to profit or avoid losses.
 
 Start with the [owner decision](docs/20-market-decision.md), [first study](docs/21-first-study.md), [one-chat build cards](docs/22-chat-build.md) and [technology comparison](docs/23-technology.md). The [implementation checkpoint](docs/24-implementation-checkpoint.md) records the current gate and evidence.
 
 ## Current reality
 
-The unchanged V1 code at the reset baseline [060fc328](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873) remains a manual/research workstation. It contains causal market data and analysis, a deterministic signal replay, a local journal, and a read-only MT5 reference-data integration. It does not place or manage broker orders. An additive V2 domain prototype exists at `src/grog/v2/`; preserve it for T0 evaluation, not as an accepted execution framework. Existing launch commands, configuration restrictions and safety tests still describe that legacy implementation, not a V2 release.
+The unchanged V1 code at the reset baseline [060fc328](https://github.com/mshahwaiz-ali/grog/tree/060fc328b7dfe431a768a94e079eb3316b4d9873) remains a manual/research workstation. It contains causal market data and analysis, a deterministic signal replay, a local journal, and a read-only MT5 reference-data integration. It does not place or manage broker orders. The isolated V2 candidate in `src/grog/v2/` covers synthetic quotes, metadata, durable ingestion and closed bid bars. See [B1 evidence](docs/26-b1.md). Existing launch commands, configuration restrictions and safety tests still describe that legacy implementation, not a V2 release.
 
 The new direction supersedes the V1 manual-only, S1-only, scalping and mandatory desktop requirements. Keep valuable code and Git history. Do not disable legacy safeguards to pretend autonomous execution is implemented.
 
@@ -28,7 +28,7 @@ The [repository audit](docs/15-repository-audit.md), [research findings](docs/18
 
 ## Development
 
-GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use disposable state, never production systems. Preserve the locked V1 environment and B1.1 candidate. Owner evidence: 883 legacy tests and 39 focused native V2 tests passed, clean Ruff; the complete combined regression remains outstanding. T0 was completed in a separate trial. Start B1 only after the T0 decision is published with owner approval; no framework or dependency installation is implied. No V2 CLI or execution functionality should be inferred from these specifications.
+GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use disposable state, never production systems. Preserve the locked V1 environment and B1.1 candidate. Owner evidence: 883 legacy tests and 39 focused native V2 tests passed, clean Ruff; current verification is tracked in [26](docs/26-b1.md). T0 was completed in a separate trial without adopting framework dependencies. No V2 CLI or execution functionality should be inferred from these specifications.
 
 See [roadmap](docs/10-roadmap.md) for gates and [AGENTS.md](AGENTS.md) for engineering rules. No real-account access, credentials, funding, orders or production changes are authorized by this design.
 

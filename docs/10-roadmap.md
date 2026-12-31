@@ -1,13 +1,13 @@
 # Implementation roadmap and stage gates
 
-Current phase: B0 accepted on owner-reported evidence; T0 offline experiments completed. Preserve the B1.1 prototype without accepting B1. No further B1 implementation until the decision is approved and published. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). No external execution or qualified strategy exists.
+Current phase: B0 accepted on owner-reported evidence; T0 offline experiments completed. The original candidate remains in Git. B1 passed synthetic engineering review. Approved T0 documentation published at e8ab3e3. See [26](26-b1.md) and [B2a](27-b2a.md). See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). No external execution or qualified strategy exists.
 
 | Stage | Work | Required evidence before progression |
 |---|---|---|
 | D0 | Audit, research, documentation reset | Coherent canonical docs, preserved Git/source history, explicit unknowns |
 | B0 | Verify existing checkout and baseline | Verify exact main/tree, locked environment, existing pytest/Ruff results, characterize failures and resource usage, disposable data |
 | V0 | Venue and data qualification discovery, parallel to offline work | Current SECP/SBP rules, PMEX contract and broker list, written Exchange machine-trading approval or written demo-specific applicability confirmation, broker/API/protection/fees/permission evidence, data sample and rights; no funded account |
-| T0 | [Offline framework comparison](23-technology.md) after B0 | Completed experiments, including failures; record the GROG-owned authority and provenance in [25](25-t0-evaluation.md), obtain owner approval and publish docs before B1 |
+| T0 | [Offline framework comparison](23-technology.md) after B0 | Completed experiments, including failures; record the GROG-owned authority and provenance in [25](25-t0-evaluation.md), owner approval and publication completed at e8ab3e3 |
 | B1 | Domain/events, data storage and clock | Versioned instruments, streaming data, causality/quality, deterministic replay, tests and measured resource bounds |
 | B2 | Account ledger, risk, OMS and simulator | Exact cash, quantity, margin, settlement, aggregate fees and corrections; persistent risk reservations and halt, one-use send approval, protection, order lifecycle, conflict/UNKNOWN reconciliation, crash and storage durability tests; independent calculation comparisons; no external orders |
 | B3 | Strategy research | Frozen controls/S2/S1, experiment registry, qualified historical costs and walk-forward; reject nonrobust candidates |
@@ -20,7 +20,7 @@ Venue/API/data blockers do not prevent isolated B0–B2 development or explorato
 
 At each milestone: inspect current source, define tests and scope; implement minimal changes; record source/commit, test counts/skips, environment, assumptions, unresolved issues and next gate. Keep Git changes scoped; no invented pass counts. Do not migrate production or use unrelated credentials. Local verification commands should be labeled read-only or state-changing and target local checkout only.
 
-Next action — approve and publish the docs-only T0 decision. Confirm exact main/tree, clean local baseline and artifact provenance without rerunning completed experiments. Then B1a characterizes and extends the preserved domain candidate under the selected core; B1b validates durable ingestion, bounded causal processing and recovery. Full combined V1/V2 regression and every B1 acceptance criterion remain required. No fresh clone, MT5 installation or broker funding is required.
+Next action — review [B2a accounting evidence](27-b2a.md) before N04 risk and reservation work. No fresh clone, MT5 installation or broker funding is required.
 
 The initial D0 review records the official PMEX machine-trading gate, named commercial product comparisons, market-data candidates and exact source references. Remaining account/venue-specific questions require written external evidence; offline B0–B2 can proceed without them. No tests, actual broker connection, data acquisition, account opening or trade execution are claimed by D0. Scope of static audit: repository-wide inventory and focused review, not formal line-by-line certification; characterize and review modules before changing them.
 
