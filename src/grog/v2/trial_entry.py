@@ -40,6 +40,30 @@ def _open_order(policy, profile, intent, step, snapshot):
     return replace(order, quantity=qty)
 
 
+def _duplicate(life, source, q):
+    """Only invoked by the verified B1 spool. Never spend duplicate depth."""
+    stamp = q.stamp
+    now = stamp.received_time_ms
+    try:
+        with life.gate._transaction() as db:
+            ctx = life._open(db)
+            v, _ = life._rebuild(db, ctx)
+            seq, at, stream = db.execute(
+                "SELECT seq,at,source FROM quotes ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            clock = db.execute("SELECT clock FROM control").fetchone()[0]
+            _require(stamp.arrival_sequence == seq + 1 and now >= max(at, clock, v.at)
+                     and stream == _digest([stamp.stream.record(), source.adapter_version]),
+                     "duplicate delivery ordering")
+            db.execute("INSERT INTO quotes VALUES(?,?,?,?)",
+                       (seq + 1, _digest(q.canonical_record()), now, stream))
+            life.gate._audit(db, canonical_json(["verified duplicate", seq + 1, q.event_id]), now)
+            life._expire(db, ctx, v, now)
+    except ValueError:
+        life.gate.halt("duplicate delivery rejected", now)
+        raise
+
+
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
                 strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
@@ -53,9 +77,15 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     _require(pins["policy"] == gate.policy.key
              and pins["simulator"] == simulator_pin(friction, short_allowed), "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
+    life = None
+
+    def on_duplicate(q):
+        if life is not None:
+            _duplicate(life, source, q)
+
     with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
                         max_bytes=max_bytes, source=source, sessions=sessions,
-                        strategy=strategy) as steps:
+                        strategy=strategy, on_duplicate=on_duplicate) as steps:
         for step in steps:
             if step.frame is None:
                 continue
@@ -84,6 +114,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                                    stamp.event_time_ms))
                 gate._audit(db, canonical_json(["trial-v1", attempt, intent.identity, token]), now)
             gate.dispatch(token, order, bound, now)
-            yield Lifecycle(gate, token), steps
+            life = Lifecycle(gate, token)
+            yield life, steps
             return
         yield None, steps

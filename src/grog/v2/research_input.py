@@ -115,6 +115,7 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
 def open_epoch_replay(
     registry: Registry, attempt: str, *, expected_tip: str, root: Path,
     max_bytes: int, source: B1Manifest, sessions: tuple[SessionWindow, ...],
+    on_duplicate=None,
 ) -> Iterator[tuple[Epoch, Iterator[QuoteEvent]]]:
     """Verified epoch plus its accepted bid/ask observations, in B1 arrival order.
 
@@ -124,12 +125,13 @@ def open_epoch_replay(
     """
     with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
                      max_bytes=max_bytes, source=source, sessions=sessions,
-                     replay=True) as (epoch, quotes):
+                     replay=True, on_duplicate=on_duplicate) as (epoch, quotes):
         yield epoch, quotes
 
 
 @contextmanager
-def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions, replay):
+def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
+                replay, on_duplicate=None):
     policy = scope_pin(source)
     calendar = calendar_pin(source, sessions)
     plan = registry.plan
@@ -167,7 +169,8 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
         quotes = None
         if replay:
             state, rows, quotes = stack.enter_context(open_verified_replay(
-                path, (source,), max_bars=MAX_BARS, max_bytes=max_bytes))
+                path, (source,), max_bars=MAX_BARS, max_bytes=max_bytes,
+                on_duplicate=on_duplicate))
         else:
             state, rows = verify_bars(path, (source,), max_bars=MAX_BARS)
         if state != initial or state["blocked"]:

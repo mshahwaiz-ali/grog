@@ -235,7 +235,8 @@ def verify_bars(path: Path, manifests: Iterable[Manifest], *, max_bars: int) -> 
 
 @contextmanager
 def open_verified_replay(
-    path: Path, manifests: Iterable[Manifest], *, max_bars: int, max_bytes: int
+    path: Path, manifests: Iterable[Manifest], *, max_bars: int, max_bytes: int,
+    on_duplicate=None,
 ) -> Iterator[tuple[dict, tuple, Iterator[QuoteEvent]]]:
     """Yield the verified checkpoint, bars and a single-pass accepted quote stream.
 
@@ -250,18 +251,28 @@ def open_verified_replay(
         raise ValueError("positive replay byte bound required")
     with TemporaryFile(mode="w+b") as spool:
         state, rows = _verify(path, manifests, max_bars=max_bars,
-                              replay_spool=spool, max_bytes=max_bytes)
+                              replay_spool=spool, max_bytes=max_bytes,
+                              include_duplicates=on_duplicate is not None)
         if state["blocked"]:
             raise ValueError("blocked B1 replay")
         spool.seek(0)
-        quotes = (_decode(line)[0] for line in iter(lambda: spool.readline(MAX_LINE + 1), b""))
+
+        def observations():
+            while line := spool.readline(MAX_LINE + 1):
+                if line.startswith(b"D"):
+                    on_duplicate(_decode(b"[" + line[1:])[0])
+                else:
+                    yield _decode(line)[0]
+
+        quotes = observations()
         try:
             yield state, rows, quotes
         finally:
             quotes.close()
 
 
-def _verify(path, manifests, *, max_bars, replay_spool=None, max_bytes=None):
+def _verify(path, manifests, *, max_bars, replay_spool=None, max_bytes=None,
+            include_duplicates=False):
     bars = []
     replay_bytes = 0
     with (
@@ -307,13 +318,15 @@ def _verify(path, manifests, *, max_bars, replay_spool=None, max_bytes=None):
                     if actual != expected:
                         raise ValueError(f"{table} divergence")
                     if (table == "deliveries" and replay_spool is not None
-                            and actual[5] == "accepted"):
+                            and (actual[5] == "accepted" or
+                                 (include_duplicates and actual[5] == "duplicate"))):
                         _, _, payload, record, raw, _, _ = actual
                         line = canonical_json([record, raw.hex(), payload]).encode() + b"\n"
                         replay_bytes += len(line)
                         if replay_bytes > max_bytes:
                             raise ValueError("verified replay exceeds byte bound")
-                        replay_spool.write(line)
+                        # Replace the opening array byte to keep the spool byte cap exact.
+                        replay_spool.write(line if actual[5] == "accepted" else b"D" + line[1:])
                     if table == "bars" and max_bars is not None:
                         if len(bars) >= max_bars:
                             raise ValueError("verified bar projection exceeds bound")

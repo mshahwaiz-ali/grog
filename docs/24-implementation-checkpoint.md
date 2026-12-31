@@ -91,3 +91,5 @@ First registered H1 dispatch from 9212d76 passed six synthetic checks in [31](31
 Profiled recovery from 24eee83 requires separately retained store and report tips. Ruff clean, 546 V2 tests passed in 14.99s. See [31](31-b3a.md). No combined regression or acceptance claim.
 
 Delayed profiled quotes from 3c8ef0a passed 74 focused tests. [31](31-b3a.md) records the exposure-change rejection boundary.
+
+Verified duplicate receipts from 6f198ba now preserve the H1 execution timeline. [31](31-b3a.md) includes byte-cap, delivery and focused evidence.

@@ -49,12 +49,14 @@ def _steps(epoch, observations, comparator):
 
 @contextmanager
 def open_decisions(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
-                   strategy: Strategy | None = None,
+                   strategy: Strategy | None = None, on_duplicate=None,
                    first_postclose_delay_ms: int | None = None) -> Iterator[Iterator[DecisionStep]]:
     """Exactly one registered H1 strategy or frozen S1. Exhaustion never finishes a trial."""
     options = dict(expected_tip=expected_tip, root=root, max_bytes=max_bytes,
                    source=source, sessions=sessions)
     if strategy is None:
+        if on_duplicate is not None:
+            raise ValueError("S1 comparator accepts observations only")
         replay = open_s1_replay(registry, attempt,
                                 first_postclose_delay_ms=first_postclose_delay_ms,
                                 **options)
@@ -65,7 +67,7 @@ def open_decisions(registry, attempt, *, expected_tip, root, max_bytes, source, 
                    and dict(a.manifest.pins)["strategy"] == strategy.key
                    for a in registry.view(expected_tip).attempts):
             raise ValueError("active registered H1 strategy required")
-        replay = open_epoch_replay(registry, attempt, **options)
+        replay = open_epoch_replay(registry, attempt, on_duplicate=on_duplicate, **options)
     with replay as (epoch, observations):
         stream = _steps(epoch, observations, strategy is None)
         try:

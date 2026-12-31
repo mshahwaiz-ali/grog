@@ -173,3 +173,19 @@ def test_late_projection_mismatch_does_not_expose_spooled_rows(tmp_path):
         path, (pin,), max_bars=3, max_bytes=size
     ):
         pytest.fail("spooled observations escaped failed bar verification")
+
+
+def test_verified_duplicate_callback_is_ordered_and_byte_bounded(tmp_path):
+    q = tick(1, 0)
+    duplicate = replace(q, stamp=replace(q.stamp, arrival_sequence=2, received_time_ms=2))
+    last = tick(3, H, source=2)
+    path, source, _, size = store(tmp_path, [q, duplicate, last])
+    seen = []
+    with pytest.raises(ValueError, match="byte bound"), open_verified_replay(
+        path, [source], max_bytes=size - 1, max_bars=1, on_duplicate=seen.append,
+    ):
+        pytest.fail()
+    with open_verified_replay(path, [source], max_bytes=size, max_bars=1,
+                              on_duplicate=seen.append) as (_, _, events):
+        assert next(events) == q and not seen
+        assert next(events) == last and seen == [duplicate]
