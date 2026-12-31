@@ -4,11 +4,12 @@ from collections import defaultdict
 from fractions import Fraction
 from re import fullmatch
 
+from grog.v2.domain import _digest
 from grog.v2.evaluation import RoundTrip, SessionNet, bootstrap, summarize
 from grog.v2.research import Outcome, Phase
 from grog.v2.research_input import _schedule, calendar_pin, scope_pin
 from grog.v2.risk import _require
-from grog.v2.trial_run import _verify_artifact
+from grog.v2.trial_run import _verify_artifact, _verify_claim
 from grog.v2.trial_study import _matrix
 
 
@@ -86,6 +87,12 @@ def _estimates(folds):
     return estimates
 
 
+def _execution_digest(body, fixtures):
+    """Compare replay content independently of local file identities and FINISH hashes."""
+    data = {key: value for key, value in body.items() if key not in ("claim", "registry")}
+    return _digest(["synthetic-execution-v1", fixtures, data])
+
+
 def study_report(registry, tip, *, artifacts, source, calendar):
     """Recheck the registry and group forward exit sessions by profile and strategy."""
     plan = registry.plan
@@ -93,15 +100,20 @@ def study_report(registry, tip, *, artifacts, source, calendar):
              "study calendar mismatch")
     _require(not _matrix(registry, tip, artifacts), "unfinished study")
     cells = []
+    executions = {}
     forward = defaultdict(dict)
     for record in registry.view(tip).attempts:
         m = record.manifest
         strategy = dict(m.pins)["strategy"]
         body = _verify_artifact(artifacts, m.key, record, plan)
+        claim = _verify_claim(registry, m.key, body)
+        key = (m.fold, m.phase, m.profile, strategy)
+        executions[key] = _execution_digest(body, claim["fixtures"])
         part = plan.partition(m.phase, m.fold)
         row = dict(fold=m.fold, phase=m.phase, strategy=strategy, profile=m.profile,
                    primary=strategy == plan.primary, stress=body["stress"], attempt=m.key,
-                   artifact=record.artifact, verdict=body["verdict"], reason=record.reason,
+                   artifact=record.artifact, execution_digest=executions[key],
+                   verdict=body["verdict"], reason=record.reason,
                    outcome=record.outcome, start=part.window.start, end=part.window.end)
         cells.append(row)
         group = forward[m.profile, strategy]
@@ -131,7 +143,12 @@ def study_report(registry, tip, *, artifacts, source, calendar):
                            intervals=estimates, seed=4201, fold_estimates=individual,
                            continuity_verified=False,
                            missing_folds=sorted(set(range(len(plan.folds))) - groups.keys())))
+    order = [(fold, phase, profile, strategy) for fold in range(len(plan.folds))
+             for phase in (Phase.TRAIN, Phase.FORWARD)
+             for profile in plan.profiles for strategy in plan.trials]
+    comparison = _digest(["synthetic-replays-v1", plan.key, [executions[k] for k in order]])
     return dict(schema="synthetic-study-v1", plan=plan.key, tip=tip, qualified=False,
+                execution_digest=comparison,
                 evidence="SYNTHETIC", verdict="REJECT" if any(
                     row["outcome"] is Outcome.FAILED for row in cells) else "INSUFFICIENT",
                 cells=cells, forward=series)

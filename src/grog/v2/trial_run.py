@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import sqlite3
+import stat
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -91,11 +92,30 @@ def _claim(registry, attempt, tip, gate, opening, accounts, artifacts, header):
         raise ValueError("trial already claimed") from exc
 
 
+def _read_local(path, limit, reason):
+    """Read bounded single-link evidence from a pinned local directory descriptor."""
+    try:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         dir_fd=directory)
+        finally:
+            os.close(directory)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                     and 0 < info.st_size < limit, reason)
+            data = handle.read(limit)
+            _require(len(data) == info.st_size, reason)
+            return data
+    except OSError as exc:
+        raise ValueError(reason) from exc
+
+
 def _verify_claim(registry, key, body):
     path = _claim_path(registry, key)
-    data = path.read_bytes() if path.is_file() and not path.is_symlink() else b""
-    _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 4096
-             and sha256(data).hexdigest() == body["claim"], "trial claim mismatch")
+    data = _read_local(path, 4096, "trial claim mismatch")
+    _require(sha256(data).hexdigest() == body["claim"], "trial claim mismatch")
     claim = json.loads(data)
     _require(type(claim) is dict and claim.get("schema") in ("trial-claim-v1", "trial-claim-v2")
              and claim.get("attempt") == key and claim.get("plan") == registry.plan.key
@@ -110,9 +130,8 @@ def _verify_claim(registry, key, body):
         _require(all(body.get(k) == v for k, v in header.items() if k != "trips"),
                  "claimed header mismatch")
         marker = path.with_suffix(".prepared")
-        _require(marker.is_file() and not marker.is_symlink()
-                 and json.loads(marker.read_bytes()) == _digest_body(body),
-                 "prepared evidence mismatch")
+        selected = _read_local(marker, 128, "prepared evidence mismatch")
+        _require(json.loads(selected) == _digest_body(body), "prepared evidence mismatch")
     return claim
 
 
@@ -190,19 +209,21 @@ def _registered(registry, tip, key):
 _RESULT_SCHEMAS = frozenset({"checked-h1-result-v1", "checked-s1-result-v1"})
 
 
-def _verify_artifact(artifacts, attempt, receipt, plan):
-    _require(len(receipt.artifact) == 64 and set(receipt.artifact) <= set("0123456789abcdef"),
-             "artifact digest")
-    _require(receipt.artifact != plan.holdout.digest and all(
-        receipt.artifact not in (fold.train.digest, fold.forward.digest) for fold in plan.folds
+def _read_artifact(artifacts, digest, plan):
+    _require(type(digest) is str and len(digest) == 64
+             and set(digest) <= set("0123456789abcdef"), "artifact digest")
+    _require(digest != plan.holdout.digest and all(
+        digest not in (fold.train.digest, fold.forward.digest) for fold in plan.folds
     ), "partition cannot be a trial artifact")
-    path = artifacts / receipt.artifact
-    _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 2**20,
-             "invalid trial artifact")
-    data = path.read_bytes()
-    _require(sha256(data).hexdigest() == receipt.artifact, "trial artifact mismatch")
+    data = _read_local(artifacts / digest, 2**20, "invalid trial artifact")
+    _require(sha256(data).hexdigest() == digest, "trial artifact mismatch")
     body = json.loads(data)
-    _require(_digest_body(body) == receipt.artifact, "noncanonical artifact")
+    _require(type(body) is dict and _digest_body(body) == digest, "noncanonical artifact")
+    return body
+
+
+def _verify_artifact(artifacts, attempt, receipt, plan):
+    body = _read_artifact(artifacts, receipt.artifact, plan)
     _require(type(body) is dict and body.get("schema") in _RESULT_SCHEMAS
              and body.get("attempt") == attempt and body.get("qualified") is False
              and body.get("outcome") == receipt.outcome and body.get("reason") == receipt.reason,
@@ -682,8 +703,7 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
         record = _registered(registry, expected_tip, attempt)
         _require(record.outcome is None, "terminal attempt")
         path = _claim_path(registry, attempt)
-        _require(path.is_file() and not path.is_symlink(), "missing claim")
-        raw = path.read_bytes()
+        raw = _read_local(path, 4096, "missing claim")
         claim = json.loads(raw)
         _require(claim["schema"] == "trial-claim-v2" and claim["attempt"] == attempt
                  and claim["before"] == expected_tip and claim["plan"] == registry.plan.key
@@ -694,13 +714,8 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
         marker = path.with_suffix(".prepared")
         _require(not marker.is_symlink(), "invalid preparation")
         if marker.exists():
-            digest = json.loads(marker.read_bytes())
-            _require(type(digest) is str and len(digest) == 64
-                     and set(digest) <= set("0123456789abcdef"), "invalid digest")
-            artifact = artifacts / digest
-            _require(not artifact.is_symlink() and artifact.is_file()
-                     and artifact.stat().st_size < 2**20, "invalid preparation")
-            body = json.loads(artifact.read_bytes())
+            digest = json.loads(_read_local(marker, 128, "invalid preparation"))
+            body = _read_artifact(artifacts, digest, registry.plan)
         else:
             reason = "interrupted trial"
             _halt(gate, reason)

@@ -494,7 +494,8 @@ def copy_verified(root: Path, digest: str, max_bytes: int, destination: Path) ->
         fd = os.open(digest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         with os.fdopen(fd, "rb") as source:
             info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= max_bytes:
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or not 0 < info.st_size <= max_bytes):
                 raise ValueError("invalid development partition file")
             size = 0
             actual = sha256()
@@ -529,27 +530,8 @@ def open_development(registry: Registry, attempt: str, *, expected_tip: str,
         raise ValueError("active registered attempt required")
     manifest = matches[0].manifest
     manifest.check(registry.plan)
-    digest = manifest.input_digest
-    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fd = os.open(digest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(fd, "rb") as source, TemporaryDirectory() as temp:
-            info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= max_bytes:
-                raise ValueError("invalid development partition file")
-            size = 0
-            actual = sha256()
-            copy = Path(temp) / "verified"
-            with copy.open("xb") as verified:
-                while chunk := source.read(1024 * 1024):
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise ValueError("development partition too large")
-                    actual.update(chunk)
-                    verified.write(chunk)
-            if size != info.st_size or actual.hexdigest() != digest:
-                raise ValueError("development partition digest mismatch")
-            with copy.open("rb") as verified:
-                yield verified
-    finally:
-        os.close(directory)
+    with TemporaryDirectory() as temp:
+        copy = Path(temp) / "verified"
+        copy_verified(root, manifest.input_digest, max_bytes, copy)
+        with copy.open("rb") as verified:
+            yield verified

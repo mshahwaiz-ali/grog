@@ -332,3 +332,60 @@ def test_interruption_after_fill_does_not_replay(tmp_path, monkeypatch):
     assert gate.status().attempts == 1
     body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
     assert body["unresolved"] and "cash" not in body and "position" not in body
+
+
+@pytest.mark.parametrize("target", ["sealed", "train", "forward"])
+def test_restart_rejects_reserved_marker_before_open(tmp_path, monkeypatch, target):
+    import os
+    from pathlib import Path
+
+    from grog.v2.trial_run import recover_trial
+
+    args = args_for(tmp_path, breakout=False)
+    prepared = prepare_trial(**args)
+    plan = args["registry"].plan
+    part = {"sealed": plan.holdout, "train": plan.folds[0].train,
+            "forward": plan.folds[0].forward}[target]
+    marker, = tmp_path.glob(".*.prepared")
+    marker.write_text(json.dumps(part.digest))
+    sentinel = args["artifacts"] / part.digest
+    sentinel.write_bytes(b"synthetic sentinel")
+    original_read, original_open = Path.read_bytes, os.open
+
+    def guard_read(self):
+        assert self != sentinel
+        return original_read(self)
+
+    def guard_open(path, *a, **kwargs):
+        assert Path(path).name != part.digest
+        return original_open(path, *a, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", guard_read)
+    monkeypatch.setattr(os, "open", guard_open)
+    with pytest.raises(ValueError, match="partition cannot"):
+        recover_trial(args["registry"], args["attempt"], gate=args["gate"],
+                      expected_tip=prepared.before, artifacts=args["artifacts"])
+    assert args["registry"].view(prepared.before).attempts[0].outcome is None
+
+
+@pytest.mark.parametrize("mode", ["hardlink", "directory_alias", "marker_fifo", "claim_oversize"])
+def test_local_evidence_boundary(tmp_path, mode):
+    import os
+
+    args = args_for(tmp_path, breakout=False)
+    result = run_trial(**args)
+    folder = args["artifacts"]
+    if mode == "hardlink":
+        os.link(folder / result.artifact, tmp_path / "alias")
+    elif mode == "directory_alias":
+        folder = tmp_path / "linked"
+        folder.symlink_to(args["artifacts"], target_is_directory=True)
+    elif mode == "marker_fifo":
+        marker, = tmp_path.glob(".*.prepared")
+        marker.unlink()
+        os.mkfifo(marker)
+    else:
+        claim, = tmp_path.glob(".*.claim")
+        claim.write_bytes(b"x" * 4096)
+    with pytest.raises(ValueError, match="artifact|prepared evidence|claim mismatch"):
+        read_receipt(args["registry"], args["attempt"], expected_tip=result.tip, artifacts=folder)

@@ -75,3 +75,28 @@ def test_exact_report_money():
     for value in ("2/6", "1/0", "1e100", 0.1, True):
         with pytest.raises(ValueError):
             _money(value)
+
+
+def test_execution_digest_across_isolated_registries(tmp_path):
+    from grog.v2.trial_report import _execution_digest
+
+    calendar = tuple(SessionWindow(start, start + 101 * H, start + 100 * H + 10)
+                     for start in (0, 102 * H))
+    source = source_for(b"", calendar, fees="aggregate-half-up-v1", tax="zero-v1",
+                        settlement="variation-v1", margin="fixed-v1")
+    reports = []
+    for name in ("original", "repeat"):
+        registry, before, execute, options = roster(tmp_path / name)
+        tip, _ = run_study(registry, before, execute, **options)
+        reports.append(study_report(registry, tip, artifacts=options["artifacts"],
+                                    source=source, calendar=calendar))
+    first, second = reports
+    assert first["tip"] != second["tip"]
+    assert first["execution_digest"] == second["execution_digest"]
+    assert [r["execution_digest"] for r in first["cells"]] == [
+        r["execution_digest"] for r in second["cells"]]
+    body = {"registry": "a", "claim": "b", "marks": {"tip": "c"}}
+    expected = _execution_digest(body, "fixture")
+    assert _execution_digest(body | {"claim": "x", "registry": "y"}, "fixture") == expected
+    assert _execution_digest(body | {"marks": {"tip": "d"}}, "fixture") != expected
+    assert _execution_digest(body, "changed fixture") != expected

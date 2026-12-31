@@ -262,7 +262,7 @@ def test_partition_open_after_logged_attempt_only(registry, tmp_path):
             pytest.fail("terminal data access")
 
 
-@pytest.mark.parametrize("mode", ["corrupt", "oversize", "symlink", "fifo"])
+@pytest.mark.parametrize("mode", ["corrupt", "oversize", "symlink", "hardlink", "fifo"])
 def test_data_boundary_rejects_before_yield(registry, tmp_path, mode):
     import os
 
@@ -275,6 +275,10 @@ def test_data_boundary_rejects_before_yield(registry, tmp_path, mode):
     elif mode == "oversize":
         data.write_bytes(TRAIN)
         limit = len(TRAIN) - 1
+    elif mode == "hardlink":
+        target = tmp_path / "other-partition"
+        target.write_bytes(TRAIN)
+        os.link(target, data)
     elif mode == "symlink":
         target = tmp_path / "sealed"
         target.write_bytes(TRAIN)
