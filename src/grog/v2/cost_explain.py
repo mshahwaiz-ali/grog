@@ -8,10 +8,10 @@ from grog.v2.evaluation import (
     RoundTrip,
     SessionNet,
     Stress,
-    bootstrap,
     drawdown,
     summarize,
 )
+from grog.v2.paired_inference import paired_session_bootstrap
 from grog.v2.risk import _require
 
 
@@ -123,18 +123,14 @@ def leave_one_out(quarters):
 
 
 def paired_bootstrap(left, right, block=5):
-    """Identical session dates, including idle sessions, for both strategies."""
+    """Single-fold diagnostic compatibility wrapper; no independent calendar proof."""
     _require(type(left) is tuple and type(right) is tuple and len(left) == len(right) and left,
              "paired sessions")
-    paired = []
     for first, second in zip(left, right, strict=True):
         _require(type(first) is SessionNet and type(second) is SessionNet, "paired sessions")
         _require(first.session_start == second.session_start, "paired coverage")
-        trips = max(first.trips, second.trips)
-        net = first.net - second.net
-        _require(trips or net == 0, "paired idle mismatch")
-        paired.append(SessionNet(first.session_start, net, trips))
-    return bootstrap((tuple(paired),), block, draws=10_000, seed=4201)
+    dates = (tuple(row.session_start for row in left),)
+    return paired_session_bootstrap(dates, (left,), (right,), block).interval
 
 
 def session_rows(sessions):
