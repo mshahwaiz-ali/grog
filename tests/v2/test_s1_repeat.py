@@ -181,7 +181,7 @@ def test_repeated_s1_rejects_bad_cycles_and_keeps_three(tmp_path):
                     assert not changed.gate.status().halted
                     with pytest.raises(ValueError):
                         changed.gate.recover(now + 1)
-                    assert not changed.gate.status().halted
+                    assert changed.gate.status().halted
                     extra = _clone(tmp_path, gate, life.token, "extra.grogrisk")
                     with sqlite3.connect(extra.gate.path) as db:
                         db.execute("INSERT INTO intents VALUES('extra','{}','{}',1)")

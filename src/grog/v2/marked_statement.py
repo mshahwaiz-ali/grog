@@ -15,6 +15,9 @@ class MarkedStatement:
         self.unit = Fraction(statement.policy.book.quantum)
         self.initial = statement.opening / self.unit
         self.peak = self.initial
+        if statement.peak is not None:
+            _require(Fraction(statement.peak) >= self.initial, "marked peak below opening")
+            self.peak = Fraction(statement.peak)
         self.peak_at = self.last = statement.sent
         self.last_equity = self.initial
         self.amount = self.fraction = Fraction(0)

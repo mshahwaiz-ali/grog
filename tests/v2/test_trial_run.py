@@ -152,8 +152,8 @@ def test_second_epoch_opens_on_terminal_cash_and_fills(tmp_path):
 
     from test_trial_entry import H
 
+    from grog.v2.domain import exact_units
     from grog.v2.research import Phase
-    from grog.v2.trial_run import opening_from_terminal
 
     first_dir = tmp_path / "first"
     first_dir.mkdir()
@@ -164,20 +164,44 @@ def test_second_epoch_opens_on_terminal_cash_and_fills(tmp_path):
     cash = Fraction(first_body["cash"])
     second_dir = tmp_path / "second"
     second_dir.mkdir()
+    prior = dict(registry=args["registry"], attempt=args["attempt"], receipt=first,
+                 artifacts=args["artifacts"], gate=args["gate"], now=1)
     _, later = setup(second_dir, checked=True, closeout=True, origin=102 * H, phase=Phase.FORWARD,
-                     initial=Decimal(cash.numerator) / Decimal(cash.denominator))
+                     initial=Decimal(cash.numerator) / Decimal(cash.denominator),
+                     carried_from=prior)
     later["artifacts"] = second_dir / "artifacts"
     later["artifacts"].mkdir()
+    carried = later["gate"].carried()
+    cash_units = exact_units(later["gate"].policy.book.initial, later["gate"].policy.book.quantum)
+    assert carried is not None and carried.cash == cash_units and carried.peak > cash_units
+    assert carried.rewarm is False and not carried.halted
+    with later["gate"]._transaction() as db:
+        assert db.execute("SELECT peak, halted FROM control").fetchone() == (carried.peak, 0)
     del later["checked"]
-    carried = opening_from_terminal(first_body, later["gate"].policy.book)
-    assert carried["flat"] and carried["rewarm"] and carried["baselines"] == "carried-cash"
-    assert carried["cash"] == first_body["economics"]["closing"]
     second = run_trial(**later)
     second_body = json.loads((later["artifacts"] / second.artifact).read_bytes())
     assert second.outcome is Outcome.COMPLETE and len(second_body["trips"]) == 1
     assert second_body["economics"]["opening"] == first_body["cash"]
-    assert Fraction(carried["prior_peak"]) >= Fraction(second_body["economics"]["opening"])
+    quantum = Fraction(later["gate"].policy.book.quantum)
+    assert Fraction(second_body["marks"]["peak"]) / quantum >= carried.peak
     assert second_body["phase"] == "FORWARD" and second_body["qualified"] is False
+    third_dir = tmp_path / "third"
+    third_dir.mkdir()
+    third_cash = Fraction(second_body["cash"])
+    third_prior = dict(registry=later["registry"], attempt=later["attempt"], receipt=second,
+                       artifacts=later["artifacts"], gate=later["gate"], now=1)
+    _, third = setup(third_dir, checked=True, closeout=True, origin=204 * H, phase=Phase.FORWARD,
+                     initial=Decimal(third_cash.numerator) / Decimal(third_cash.denominator),
+                     carried_from=third_prior)
+    third["artifacts"] = third_dir / "artifacts"
+    third["artifacts"].mkdir()
+    assert third["gate"].carried().peak >= carried.peak
+    del third["checked"]
+    done = run_trial(**third)
+    done_body = json.loads((third["artifacts"] / done.artifact).read_bytes())
+    assert done.outcome is Outcome.COMPLETE
+    assert done_body["economics"]["opening"] == second_body["cash"]
+    assert done_body["qualified"] is False
 
 
 def test_no_signal_has_no_invented_returns(tmp_path):

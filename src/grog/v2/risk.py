@@ -1,6 +1,7 @@
 """Offline single-entry gate. The only simulated send effect is a local attempt row."""
 
 import json
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -230,13 +231,104 @@ class Exposure:
 
 
 @dataclass(frozen=True, slots=True)
+class CarriedRisk:
+    """Authenticated epoch opening. This is not account genesis and not a cash flow."""
+
+    cash: int
+    peak: int
+    daily_base: int
+    weekly_base: int
+    halted: bool
+    account: str
+    currency: str
+    max_age: int
+    gap_ticks: int
+    round_trip_fee: int
+    buffer: int
+    max_spread: int
+    risk_periods: tuple[tuple[int, int], ...]
+    prior_policy: str
+    prior_attempt: str
+    prior_tip: str
+    prior_artifact: str
+    rewarm: bool
+
+    def __post_init__(self):
+        _uint("cash", self.cash, 1)
+        _uint("peak", self.peak, 1)
+        _uint("daily", self.daily_base, 1)
+        _uint("weekly", self.weekly_base, 1)
+        _require(self.peak >= self.cash, "peak below equity")
+        _require(type(self.halted) is bool and type(self.rewarm) is bool, "carried flags")
+        if self.cash * 100 < 95 * self.peak:
+            _require(self.halted, "unlatched drawdown")
+        for name in ("max_age", "gap_ticks", "round_trip_fee", "max_spread"):
+            _uint(name, getattr(self, name), 1)
+        _uint("buffer", self.buffer, 0)
+        _require(type(self.risk_periods) is tuple, "risk periods")
+        for pair in self.risk_periods:
+            _require(type(pair) is tuple and len(pair) == 2, "risk period")
+            _uint("risk day", pair[0])
+            _uint("risk week", pair[1])
+        for name in (
+            "account", "currency", "prior_policy", "prior_attempt", "prior_tip", "prior_artifact",
+        ):
+            _text(name, getattr(self, name))
+
+    def to_json(self) -> str:
+        body = asdict(self)
+        body["schema"] = "carried-risk-v1"
+        body["risk_periods"] = [list(pair) for pair in self.risk_periods]
+        return canonical_json(body)
+
+    @classmethod
+    def from_json(cls, raw: str):
+        try:
+            data = json.loads(raw)
+            _require(type(data) is dict and data.get("schema") == "carried-risk-v1", "carried risk")
+            periods = data.pop("risk_periods")
+            data.pop("schema")
+            _require(type(periods) is list and all(
+                type(pair) is list and len(pair) == 2 for pair in periods
+            ), "risk periods")
+            data["risk_periods"] = tuple(tuple(pair) for pair in periods)
+            return cls(**data)
+        except (TypeError, KeyError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("carried risk") from exc
+
+
+@dataclass(frozen=True, slots=True)
 class Gate:
     path: Path
     policy: Policy
 
     @classmethod
-    def create(cls, path: Path, policy: Policy):
+    def create(cls, path: Path, policy: Policy, *, carried: CarriedRisk | None = None):
         _require(path.suffix == ".grogrisk" and type(policy) is Policy, "dedicated risk store")
+        halted, peak, daily, weekly, link = 0, 0, None, None, None
+        if carried is not None:
+            _require(type(carried) is CarriedRisk, "carried risk")
+            contract = policy.book.contract
+            _require(carried.account == contract.account, "carried account")
+            _require(
+                carried.currency == contract.account_currency == contract.settlement_currency,
+                "carried currency",
+            )
+            _require(
+                exact_units(policy.book.initial, policy.book.quantum) == carried.cash,
+                "cash continuity",
+            )
+            _require(
+                (policy.max_age, policy.gap_ticks, policy.round_trip_fee, policy.buffer,
+                 policy.max_spread) == (
+                    carried.max_age, carried.gap_ticks, carried.round_trip_fee, carried.buffer,
+                    carried.max_spread,
+                ),
+                "carried policy",
+            )
+            _require(policy.risk_periods == carried.risk_periods, "carried calendar")
+            halted, peak = int(carried.halted), carried.peak
+            daily, weekly, link = carried.daily_base, carried.weekly_base, carried.to_json()
         with path.open("xb"):
             pass
         gate = cls(path, policy)
@@ -244,9 +336,14 @@ class Gate:
             db.execute("PRAGMA application_id=1196577585")
             db.execute("PRAGMA user_version=1")
             db.execute(
-                "CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1),policy,halted,clock,peak)"
+                "CREATE TABLE control(id INTEGER PRIMARY KEY CHECK(id=1),policy,halted,clock,peak,"
+                "daily_base,weekly_base,carried)"
             )
-            db.execute("INSERT INTO control VALUES(1,?,0,0,0)", (policy.key,))
+            db.execute(
+                "INSERT INTO control(id,policy,halted,clock,peak,daily_base,weekly_base,carried)"
+                " VALUES(1,?,?,0,?,?,?,?)",
+                (policy.key, halted, peak, daily, weekly, link),
+            )
             db.execute("CREATE TABLE intents(token TEXT PRIMARY KEY,request,snapshot,created)")
             db.execute(
                 "CREATE TABLE outbox(id INTEGER PRIMARY KEY CHECK(id=1),token,reserved,"
@@ -257,9 +354,30 @@ class Gate:
             db.execute("CREATE TABLE audit(seq INTEGER PRIMARY KEY,reason,at)")
         return gate
 
+    def _quarantine_path(self):
+        return self.path.with_name(self.path.name + ".quarantine")
+
+    def _quarantine(self, now: int):
+        """Fail closed when the halt itself cannot be stored. Never claim that write succeeded."""
+        marker = self._quarantine_path()
+        payload = canonical_json(["session-quarantine-v1", self.path.name, now]).encode("ascii")
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return
+        except OSError as exc:
+            raise ValueError("session quarantine required") from exc
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     @contextmanager
     def _transaction(self, create=False):
         _require(self.path.suffix == ".grogrisk" and not self.path.is_symlink(), "risk path")
+        marker = self._quarantine_path()
+        _require(not marker.exists() and not marker.is_symlink(), "session quarantine")
         uri = self.path.resolve().as_uri() + "?mode=rw"
         with closing(sqlite3.connect(uri, uri=True, isolation_level=None, timeout=2)) as db, db:
             _require(db.execute("PRAGMA journal_mode").fetchone() == ("delete",), "journal")
@@ -290,15 +408,31 @@ class Gate:
                 return Status("UNKNOWN", risk, attempts, True)
             return Status(state, risk, attempts, bool(halted))
 
+    def carried(self) -> CarriedRisk | None:
+        with self._transaction() as db:
+            raw = db.execute("SELECT carried FROM control WHERE id=1").fetchone()[0]
+        if raw is None:
+            return None
+        return CarriedRisk.from_json(raw)
+
     @staticmethod
     def _audit(db, reason, now):
         db.execute("INSERT INTO audit(reason,at) VALUES(?,?)", (reason, now))
 
+    def _contain(self, now: int):
+        try:
+            with self._transaction() as db:
+                db.execute("UPDATE control SET halted=1,clock=max(clock,?)", (now,))
+                self._audit(db, "restart containment", now)
+        except (sqlite3.OperationalError, OSError):
+            self._quarantine(now)
+            raise
+
     def recover(self, now: int) -> Status:
-        """Explicit startup barrier. Never infer failure from an absent attempt."""
+        """Commit the halt before reconstruction. A later failure cannot roll that halt back."""
         _uint("clock", now)
+        self._contain(now)
         with self._transaction() as db:
-            db.execute("UPDATE control SET halted=1,clock=max(clock,?)", (now,))
             row = db.execute("SELECT request,snapshot,created,token FROM intents").fetchone()
             if row:
                 request, snapshot, created, token = row
@@ -389,6 +523,13 @@ class Gate:
                     ).fetchone(),
                     "missing active cycle",
                 )
+                daily, weekly = db.execute(
+                    "SELECT daily_base, weekly_base FROM control WHERE id=1"
+                ).fetchone()
+                if daily is not None:
+                    _require(
+                        s.daily_base == daily and s.weekly_base == weekly, "baseline reset"
+                    )
             return self._reserve(db, o, s, now)
 
     def _reserve(self, db, o, s, now, *, rotating=False):
@@ -565,6 +706,7 @@ def reconcile(
     now: int,
     *,
     opening: bool = False,
+    carried: CarriedRisk | None = None,
 ) -> Snapshot:
     """Check trusted synthetic controls against a decoded B1 quote and pinned B2a journal."""
     _text("expected tip", expected_tip)
@@ -584,7 +726,28 @@ def reconcile(
     history = read(path, p.book, expected_tip=expected_tip)
     _require(not history.blocked, "unreconciled ledger")
     unit = Fraction(p.book.quantum)
-    if opening is True:
+    if carried is not None:
+        _require(opening is False and type(carried) is CarriedRisk, "carried opening")
+        _require(not history.rows and expected_tip == p.book.scope, "invalid opening ledger")
+        initial = exact_units(p.book.initial, p.book.quantum)
+        _require(initial == carried.cash == s.equity, "cash continuity")
+        _require(
+            s.peak == carried.peak and s.daily_base == carried.daily_base
+            and s.weekly_base == carried.weekly_base,
+            "baseline continuity",
+        )
+        _require(
+            s.available_margin == initial and not s.margin_used and not s.other_risk,
+            "account mismatch",
+        )
+        _require(
+            carried.account == p.book.contract.account
+            and carried.currency == p.book.contract.account_currency,
+            "carried account",
+        )
+        if carried.halted or s.equity * 100 < 95 * s.peak:
+            raise ValueError("carried drawdown halt")
+    elif opening is True:
         _require(not history.rows and expected_tip==p.book.scope,"invalid opening ledger")
         initial=exact_units(p.book.initial,p.book.quantum)
         _require(s.equity==s.daily_base==s.weekly_base==s.peak==initial and

@@ -70,28 +70,41 @@ def _chain(tip, seq, token, body):
     return _digest(["cycle-archive-row-v1", tip, seq, token, body])
 
 
+def baseline_pair(policy, daily, weekly, cash_units, halted, prior_index, closed_before_end, now):
+    """Daily and weekly bases reset only on a verified later risk-calendar boundary."""
+    c = policy.book.contract
+    current = c.session_index(now)
+    _require(type(prior_index) is int and 0 <= prior_index <= current, "session continuity")
+    if prior_index == current:
+        return daily, weekly
+    _require(policy.risk_periods and not halted and closed_before_end is True, "session continuity")
+    day, week = policy.risk_periods[prior_index]
+    new_day, new_week = policy.risk_periods[current]
+    _require(type(cash_units) is int and cash_units > 0, "unreconciled reset cash")
+    return (cash_units if day != new_day else daily,
+            cash_units if week != new_week else weekly)
+
+
 def _baselines(policy, previous, now):
     """Only callable on a reconciled, flat archive. No cash flows or rearm."""
     c = policy.book.contract
     cycle = previous.closed
     first = c.session_index(cycle.attempted_at)
-    current = c.session_index(now)
-    _require(0 <= first <= current, "session continuity")
     s = cycle.snapshot
-    if first == current:
+    if c.session_index(now) == first:
+        _require(first >= 0, "session continuity")
         return s.daily_base, s.weekly_base
-    _require(policy.risk_periods and not cycle.halted
-             and max(cycle.report_at, previous.control_clock, (cycle.last_quote or (0, 0))[1])
-             < c.sessions[first].end, "session continuity")
-    day, week = policy.risk_periods[first]
-    new_day, new_week = policy.risk_periods[current]
+    closed = max(cycle.report_at, previous.control_clock, (cycle.last_quote or (0, 0))[1])
+    closed_before_end = closed < c.sessions[first].end
     cash = Fraction(cycle.proof.cash) / Fraction(policy.book.quantum)
     _require(cash.denominator == 1 and cash > 0, "unreconciled reset cash")
-    return (int(cash) if day != new_day else s.daily_base,
-            int(cash) if week != new_week else s.weekly_base)
+    return baseline_pair(
+        policy, s.daily_base, s.weekly_base, int(cash), cycle.halted, first,
+        closed_before_end, now,
+    )
 
 
-def _record(gate, history, token, body, chain):
+def _record(gate, history, token, body, chain, opening_bases):
     """Reconstruct archived reports using the existing OMS and exact B2 projector."""
     _require(type(body) is str and len(body) <= MAX_BODY, "archive record bound")
     try:
@@ -147,8 +160,13 @@ def _record(gate, history, token, body, chain):
         _require((s.daily_base, s.weekly_base) == _baselines(p, prev, at)
                  and s.peak >= prev.control_peak, "risk baseline continuity")
     else:
-        _require(s.equity == s.daily_base == s.weekly_base == s.peak,
-                 "archive opening baselines")
+        daily, weekly = opening_bases
+        if daily is None:
+            _require(s.equity == s.daily_base == s.weekly_base == s.peak,
+                     "archive opening baselines")
+        else:
+            _require(s.daily_base == daily and s.weekly_base == weekly and s.peak >= s.equity,
+                     "archive opening baselines")
     life = Lifecycle(gate, token)
     v, facts = life._replay((o, s, at), rows, False, prior_facts=history.facts)
     _require(v.watermark == len(rows) and not v.unknown and not v.breach and not v.pending
@@ -164,19 +182,24 @@ def _record(gate, history, token, body, chain):
     return ArchivedCycle(closed, created, clock, peak, rows, chain)
 
 
-def _extend(gate, history, seq, token, body, chain):
+def _extend(gate, history, seq, token, body, chain, opening_bases):
     _require(type(body) is str and len(body) <= MAX_BODY, "archive record bound")
     _require(seq == len(history.cycles) + 1 and seq <= MAX_CYCLES
              and chain == _chain(history.tip, seq, token, body), "archive chain")
-    cycle = _record(gate, history, token, body, chain)
+    cycle = _record(gate, history, token, body, chain, opening_bases)
     _require(sum(len(c.reports) for c in history.cycles) + len(cycle.reports) <= MAX_REPORTS,
              "archive total report bound")
     return History(chain, (*history.cycles, cycle), (*history.facts, *cycle.closed.facts),
                    Fraction(cycle.closed.proof.cash))
 
 
+def _opening_bases(db):
+    return db.execute("SELECT daily_base, weekly_base FROM control WHERE id=1").fetchone()
+
+
 def _load(db, gate, expected_tip):
     history = _empty(gate)
+    opening_bases = _opening_bases(db)
     tables = {n for (n,) in db.execute(
         "SELECT name FROM sqlite_master WHERE name IN ('cycle_archive','cycle_head')"
     )}
@@ -189,7 +212,7 @@ def _load(db, gate, expected_tip):
         for seq, token, body, chain in db.execute(
             "SELECT seq,token,body,chain FROM cycle_archive ORDER BY seq"
         ):
-            history = _extend(gate, history, seq, token, body, chain)
+            history = _extend(gate, history, seq, token, body, chain, opening_bases)
         _require(db.execute("SELECT id,policy,tip FROM cycle_head").fetchall()
                  == [(1, gate.policy.key, history.tip)], "archive head mismatch")
     _require(expected_tip == history.tip, "unexpected archive tip")
@@ -230,7 +253,7 @@ def _archive(db, life, proof, history):
     _require(size + len(body) <= MAX_ARCHIVE_BYTES, "archive storage bound")
     seq = len(history.cycles) + 1
     chain = _chain(history.tip, seq, life.token, body)
-    after = _extend(gate, history, seq, life.token, body, chain)
+    after = _extend(gate, history, seq, life.token, body, chain, _opening_bases(db))
     if not history.cycles:
         db.execute("CREATE TABLE IF NOT EXISTS cycle_archive("
                    "seq INTEGER PRIMARY KEY,token TEXT UNIQUE,body TEXT NOT NULL,chain TEXT)")

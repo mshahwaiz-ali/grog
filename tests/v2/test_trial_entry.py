@@ -22,7 +22,8 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
-          trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN):
+          trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
+          carried_from=None):
     end = origin + (102 if repeated or trailing else 101) * H
     cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = (SessionWindow(origin, end, cutoff),)
@@ -67,6 +68,13 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,
                 Decimal(".01"), Decimal(25), 10)
     policy = replace(P, book=book, max_age=H if trailing else P.max_age)
+    carried = None
+    if carried_from is not None:
+        from grog.v2.trial_run import authenticate_opening
+        carried = authenticate_opening(
+            carried_from["registry"], carried_from["attempt"],
+            expected_tip=carried_from["receipt"].tip, artifacts=carried_from["artifacts"],
+            book=book, prior_gate=carried_from["gate"], now=carried_from.get("now", 1))
     friction = replace(F, max_age_ms=H) if trailing else F
     pins = dict(case.manifest.pins)
     pins.update(policy=policy.key, simulator=simulator_pin(friction, False, checked=checked))
@@ -79,15 +87,19 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     create_empty(ledger, book)
     q = events[100]
     units = exact_units(book.initial, book.quantum)
+    equity = units if carried is None else carried.cash
+    daily = units if carried is None else carried.daily_base
+    weekly = units if carried is None else carried.weekly_base
+    peak = units if carried is None else carried.peak
     snapshot = replace(S, scope=book.scope, observed=q.stamp.received_time_ms,
                        quote_observed=q.stamp.event_time_ms, liquidity=2,
-                       bid=q.bid_ticks, ask=q.ask_ticks, equity=units, daily_base=units,
-                       weekly_base=units, peak=units, available_margin=units)
+                       bid=q.bid_ticks, ask=q.ask_ticks, equity=equity, daily_base=daily,
+                       weekly_base=weekly, peak=peak, available_margin=equity)
     return q, dict(registry=registry, attempt=m.key, expected_tip=tip, root=case.root,
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
                    strategy=Strategy(Rule.S2), friction=friction, short_allowed=False,
-                   gate=Gate.create(tmp_path / "trial.grogrisk", policy), ledger=ledger,
-                   snapshot=snapshot, checked=checked)
+                   gate=Gate.create(tmp_path / "trial.grogrisk", policy, carried=carried),
+                   ledger=ledger, snapshot=snapshot, checked=checked)
 
 
 @pytest.mark.parametrize("duplicate", [False, True])

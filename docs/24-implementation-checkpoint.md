@@ -2,16 +2,28 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — carried filled epochs
+## Current continuation — historical peak and recovery containment
+
+Parent a1d8b7fdd48226ddfae06df6d42f2b9be68a9d54. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** A later epoch keeps the prior gate's
+historical peak and halt. Equity 10,000 followed by 9,400 stays halted:
+the hard floor remains 9,500 and is not replaced by 8,930. A new reservation
+above that floor but close to it is vetoed by `drawdown_floor`. Three
+successive filled forward epochs carry the same peak and the exact closing
+cash; no deposit is introduced. Failed recovery leaves the gate halted.
+If the halt cannot be written, the session is quarantined and the database
+stays unhalted. Same-contract continuations do not rewarm only because the
+directory changed. External G01 evidence remains absent. B3a is not accepted.
+Preserve five stashes.
+
+## Prior continuation — carried filled epochs
 
 Parent f02508221ce2c6cf2cb4aaafd5a971f64e3e4864. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** A checked closeout fills one trip. A
 later forward epoch uses a separate ledger whose opening cash equals that
-terminal cash. It also fills one trip. The new daily, weekly and peak
-baselines equal the carried cash. The prior peak remains in the linkage and
-is not below the new opening. Flat and rewarm are required. This is not one
-store with two contracts. External G01 evidence remains absent. B3a is not
-accepted. Preserve five stashes.
+terminal cash. It also fills one trip. The note that the new peak baseline
+equals the carried cash was incomplete: the prior peak was only metadata and
+did not bind the next gate. That gap is corrected above. Preserve five stashes.
 
 ## Prior continuation — ordered multi-segment epochs
 

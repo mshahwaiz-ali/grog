@@ -7,18 +7,20 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from grog.domain.ids import canonical_json
-from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, genesis
+from grog.v2.accounting import Book
+from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, baseline_pair, genesis, read_history
 from grog.v2.cycle_statement import reconcile_archive
-from grog.v2.domain import _digest
+from grog.v2.domain import _digest, exact_units
 from grog.v2.evaluation import summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
-from grog.v2.risk import Snapshot, _require
+from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require
 from grog.v2.strategy import Action, decide
 from grog.v2.trial_entry import open_first
 
@@ -344,22 +346,107 @@ def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, sche
     return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
 
 
-def opening_from_terminal(body, book):
-    """Carry flat terminal cash into the next epoch. The new baselines equal that cash."""
-    from fractions import Fraction
+def opening_from_terminal(*_args, **_kwargs):
+    """A result dictionary is not authority to open an epoch."""
+    raise ValueError("unauthenticated terminal")
 
-    from grog.v2.accounting import Book
 
-    _require(type(body) is dict and body.get("schema") in _RESULT_SCHEMAS, "terminal schema")
-    _require(type(book) is Book and body.get("qualified") is False, "carried opening")
-    _require(body.get("position") == 0 and not body.get("pending") and not body.get("unknown"),
-             "flat transition")
-    cash = Fraction(body["cash"])
-    _require(Fraction(book.initial) == cash
-             and Fraction(body["economics"]["closing"]) == cash
-             and Fraction(body["marks"]["last"]) == cash, "cash continuity")
-    return {"cash": str(cash), "flat": True, "rewarm": True, "baselines": "carried-cash",
-            "prior_peak": body["marks"]["peak"]}
+def _flat_terminal(body):
+    _require(body.get("position") == 0 and not body.get("pending") and not body.get("unknown")
+             and not body.get("unresolved"), "flat transition")
+
+
+def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, prior_gate, now):
+    """Carry a finished epoch only from its registry tip, artifact and prior gate.
+
+    Initial account genesis stays on Gate.create without this record. A later
+    directory, fold or contract does not replace the historical peak, and a
+    hard-drawdown halt is not rearmed. External cash flows are rejected.
+    """
+    from grog.v2.domain import _uint
+    from grog.v2.research_input import contract_boundary
+
+    _uint("clock", now)
+    _require(type(book) is Book and type(prior_gate) is Gate, "carried opening")
+    _require(book.quantum == prior_gate.policy.book.quantum, "quantum")
+    receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
+    body = _verify_artifact(artifacts, attempt, receipt, registry.plan)
+    _require("claim" in body, "missing claim")
+    _verify_claim(registry, attempt, body)
+    _require(body.get("qualified") is False and body.get("evidence") == "SYNTHETIC",
+             "synthetic evidence")
+    record = _registered(registry, expected_tip, attempt)
+    manifest = record.manifest
+    _require(body.get("phase") == manifest.phase.value and body.get("fold") == manifest.fold
+             and body.get("input_digest") == manifest.input_digest
+             and body.get("profile") == manifest.profile
+             and body.get("strategy") == dict(manifest.pins)["strategy"]
+             and body.get("policy") == prior_gate.policy.key, "manifest identity")
+    prior = prior_gate.policy
+    contract = prior.book.contract
+    nxt = book.contract
+    _require(nxt.account == contract.account, "account")
+    _require(nxt.account_currency == contract.account_currency == nxt.settlement_currency
+             == book.contract.settlement_currency, "currency")
+    _require(nxt.known_at <= now, "unknown metadata")
+    same_contract = nxt.grid.identity.contract_id == contract.grid.identity.contract_id
+    rewarm = False
+    if not same_contract:
+        contract_boundary(contract, nxt)
+        rewarm = True
+    status = prior_gate.status()
+    _require(status.state in ("EMPTY", "FILLED", "CANCELLED", "EXPIRED", "REJECTED"),
+             "outstanding reservation")
+    _require(bool(body.get("halted")) == bool(status.halted), "stale halt")
+    if "economics" not in body:
+        _require(receipt.reason == "no signal" and not body.get("trips"), "unreconciled terminal")
+        cash = Fraction(prior.book.initial)
+        _require(Fraction(book.initial) == cash and not body.get("halted"), "unsupported cash flow")
+        with prior_gate._transaction() as db:
+            control_peak = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
+            intents = db.execute("SELECT 1 FROM intents").fetchone()
+        cash_units = exact_units(book.initial, book.quantum)
+        _require(not intents and control_peak in (0, cash_units), "no-trade peak")
+        peak = daily = weekly = cash_units
+        halted = False
+    else:
+        _flat_terminal(body)
+        cash = Fraction(body["cash"])
+        closing = Fraction(body["economics"]["closing"])
+        opening = Fraction(body["economics"]["opening"])
+        net = Fraction(body["economics"]["net"])
+        _require(opening + net == closing == cash == Fraction(body["marks"]["last"])
+                 == Fraction(book.initial), "unsupported cash flow")
+        history = read_history(prior_gate, expected_tip=body["archive"])
+        _require(history.cash == cash and history.cycles, "altered archive")
+        last = history.cycles[-1].closed
+        _require(last.proof.position == 0 and last.proof.phase in
+                 ("FILLED", "REJECTED", "CANCELLED", "EXPIRED"), "unresolved exposure")
+        with prior_gate._transaction() as db:
+            control_peak = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
+        peak_units = Fraction(body["marks"]["peak"]) / Fraction(book.quantum)
+        _require(ceil(peak_units) == control_peak >= last.snapshot.peak, "peak evidence")
+        cash_units = exact_units(book.initial, book.quantum)
+        _require(control_peak >= cash_units, "peak below equity")
+        halted = bool(body["halted"])
+        if cash_units * 100 < 95 * control_peak:
+            _require(halted, "inconsistent drawdown")
+        snap = last.snapshot
+        daily, weekly = snap.daily_base, snap.weekly_base
+        if same_contract and prior.risk_periods and not halted:
+            idx = contract.session_index(last.attempted_at)
+            closed = max(last.report_at, history.cycles[-1].control_clock,
+                         (last.last_quote or (0, 0))[1])
+            daily, weekly = baseline_pair(
+                prior, daily, weekly, cash_units, halted, idx,
+                closed < contract.sessions[idx].end, now,
+            )
+        peak = control_peak
+    return CarriedRisk(
+        cash_units, peak, daily, weekly, halted, contract.account, contract.account_currency,
+        prior.max_age, prior.gap_ticks, prior.round_trip_fee, prior.buffer, prior.max_spread,
+        prior.risk_periods, prior.key, attempt, expected_tip, receipt.artifact, rewarm,
+    )
 
 
 def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,

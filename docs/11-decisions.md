@@ -41,3 +41,7 @@ T0 was mandatory before accepting B1 or adopting new framework/dependency choice
 ### V2-17 — no AI API requirement
 
 Selected, 2026-12-31: deterministic strategies, risk and accounting need no external AI API, agent, inference service or LLM dependency. Exclude such integration from the architecture, roadmap and dependency plan. Offline statistical ML is a separate optional research hypothesis only with adequate point-in-time data and measurable independent OOS benefit. Any future external AI integration needs a new explicit owner request and engineering justification; no order authority.
+
+### V2-18 — epoch risk is not rebased at the new cash
+
+Selected, 2026-12-31: opening a later synthetic epoch from terminal cash must keep the historical peak and a hard-drawdown halt. Daily and weekly baselines move only on a verified same-contract risk-calendar boundary. Genesis remains the only path that sets peak equal to opening cash. A result dictionary is not transition authority; the registry tip, claimed artifact and prior gate are. Recovery persists containment before validation, and a failed halt write quarantines the session instead of reporting a stored halt. No external cash flow is inferred. This does not accept B3a or qualify G01. See [07](07-risk-and-monitoring.md).

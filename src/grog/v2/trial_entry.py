@@ -364,8 +364,10 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                     continue
                 profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
                 order = _open_order(gate.policy, profile, intent, step, snapshot)
+            carried = gate.carried()
             bound = reconcile(gate.policy, order, snapshot, source, q, ledger,
-                              gate.policy.book.scope, now, opening=True)
+                              gate.policy.book.scope, now, opening=carried is None,
+                              carried=carried)
             bound = replace(bound, evidence=_digest([attempt, profile.key, bound.evidence]))
             registry.view(expected_tip)
             bind_profile(gate, profile)
