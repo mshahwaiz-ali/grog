@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — causal entries, S1 kill, and cost evidence
+## Current continuation — stop replacement survives a process kill
+
+Parent `58346308e4eb48162173c4206dff01752cb85a7e`. **8/15 accepted. B3a partial. G01 draft.** The recovery below is synthetic. It does not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- Checked H1 trailing protection commits one `REPLACE_REQUEST` and leaves the original stop in force. SIGKILL at that boundary, two calls to `Gate.recover`, and two reconciliations keep the same intent, attempt, fills, reports, management row and quote rows. The tighter stop is not installed. A later `reserve` of the stored order raises `halted`.
+- The frozen S1 prefix still has no `REPLACE_REQUEST`. Its seven kill boundaries were checked again with the same durable comparison, not with the attempt count alone. Recovery leaves the outbox `UNKNOWN` and halted. Repeating recovery does not change that contained outbox.
+- The 624-cell roster was not replayed. Multi-session account paths, the remaining FX statement cases and full-block uncertainty on a verified path are still open.
+
+Commands are in [31](31-b3a.md).
+
+## Prior continuation — causal entries, S1 kill, and cost evidence
 
 Parent `b24cb6926f77dc7cdf8275604d9d0e6e28f94507`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

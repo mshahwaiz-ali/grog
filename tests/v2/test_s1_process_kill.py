@@ -4,12 +4,12 @@ import json
 import os
 import pickle
 import signal
-import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from execution_evidence import prove_contained_recovery, read_execution, report_actions
 
 from grog.v2.risk import Gate
 
@@ -37,15 +37,13 @@ def _kill(tmp_path, stage):
     with open(tmp_path / "policy.pkl", "rb") as handle:
         policy = pickle.load(handle)
     gate = Gate(tmp_path / "fixture.grogrisk", policy)
-    with sqlite3.connect(gate.path) as db:
-        attempts = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
-    assert attempts == marker["attempts"]
-    assert attempts >= 1
-    recovered = gate.recover(marker["clock"])
-    with sqlite3.connect(gate.path) as db:
-        after = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
-    assert after == attempts and recovered.halted and recovered.attempts == attempts
-    return marker, recovered
+    before = read_execution(gate.path)
+    assert len(before["attempts"]) == marker["attempts"] >= 1
+    assert "REPLACE_REQUEST" not in report_actions(before)
+    _first, second, _results, after = prove_contained_recovery(gate, before, marker["clock"])
+    assert second.halted and second.state == "UNKNOWN" and second.attempts == marker["attempts"]
+    assert report_actions(after) == report_actions(before)
+    return marker, second
 
 
 @pytest.mark.parametrize("stage", STAGES)
