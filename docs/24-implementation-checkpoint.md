@@ -164,3 +164,5 @@ Checked timer integration from 579c699 passed 43 focused tests including schedul
 Checked H1 management from 9838676 passed 54 focused tests. [31](31-b3a.md) records the pending replacement race.
 
 Synthetic stop-trigger race from 7d77d66 passed 105 focused tests in [31](31-b3a.md). Current model pin checked-h1-v4.
+
+Bounded registered H1 results from 993fbc6 passed 34 reporting and registry tests. [31](31-b3a.md) distinguishes synthetic completion from qualification.
