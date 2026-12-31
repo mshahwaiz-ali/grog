@@ -45,24 +45,26 @@ def independent_breaches(*, units, daily_base, weekly_base, peak, position=0, pe
 
 def verify_bound_marks(gate):
     """mark-v1 stays readable. mark-v2 fails if its breach list was replaced."""
-    import json
-
-    v1, v2 = [], []
     with gate._transaction() as db:
-        rows = db.execute(
-            """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v%' ORDER BY seq"""
-        )
-        for at, body in rows:
-            row = json.loads(body)
-            if row[0] == "mark-v1":
-                v1.append((at, row))
-            elif row[0] == "mark-v2":
-                v2.append((at, row))
+        return _bound_marks(db, gate.policy.key)
+
+
+def _bound_marks(db, policy_key):
+    v1, v2 = [], []
+    rows = db.execute(
+        """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v%' ORDER BY seq"""
+    )
+    for at, body in rows:
+        row = json.loads(body)
+        if row[0] == "mark-v1":
+            v1.append((at, row))
+        elif row[0] == "mark-v2":
+            v2.append((at, row))
     if not v2:
         _require(all(len(row) == 11 for _, row in v1), "mark format")
         return {"schema": "mark-v1", "bound": False, "count": len(v1)}
     _require(len(v1) == len(v2), "mark version count")
-    tip = _digest(["mark-v2", gate.policy.key])
+    tip = _digest(["mark-v2", policy_key])
     for (left_at, left), (right_at, right) in zip(v1, v2, strict=True):
         _require(left_at == right_at and len(left) == 11 and len(right) == 23
                  and left[1:10] == right[1:10], "mark version prefix")
@@ -80,14 +82,16 @@ def verify_bound_marks(gate):
 def read_verified_marks(gate, body, *, token, start, end):
     """Resolve the original timed marks, not a replacement closing-cash series."""
     summary = body["marks"]
-    expected = body.get("mark_evidence")
-    if expected is not None:
-        _require(verify_bound_marks(gate) == expected, "bound mark mismatch")
     tip = _digest(["fixture-marks-v1", token])
     unit = Fraction(gate.policy.book.quantum)
     found = []
     last = start
     with gate._transaction() as db:
+        # Compare reasons and timestamped equity under the same SQLite lock.
+        actual = _bound_marks(db, gate.policy.key)
+        if actual["bound"] or "mark_evidence" in body or "mark_schema" in body:
+            _require(actual["bound"] and actual == body.get("mark_evidence"),
+                     "bound mark mismatch")
         rows = db.execute(
             """SELECT at,reason FROM audit WHERE reason LIKE '["mark-v1",%' ORDER BY seq"""
         )

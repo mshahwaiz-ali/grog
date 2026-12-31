@@ -481,7 +481,14 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path):
     copy = current.backup(tmp_path / "restart.grogrisk", current.view().tip, now,
                           expected_store=recovery_pin(current))
     assert copy.view().unknown and copy.gate.status().halted and not gate.status().halted
+    from grog.v2.trial_run import recover_trial
+
+    restart = {k: options[k] for k in ("registry", "attempt", "expected_tip", "artifacts", "gate")}
+    before = recovery_pin(current)
+    assert recover_trial(**restart) == prepared.receipt
+    # A lost FINISH reply only reads the already committed result.
     receipt = commit_trial(options["registry"], prepared, artifacts=options["artifacts"])
+    assert receipt == prepared.receipt and recovery_pin(current) == before
     body = json.loads((options["artifacts"] / receipt.artifact).read_bytes())
     history = read_history(gate, expected_tip=body["archive"])
     reconciled = reconcile_archive(gate, expected_tip=body["archive"])

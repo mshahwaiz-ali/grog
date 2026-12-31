@@ -1,11 +1,13 @@
 """Deterministic synthetic paths, calendars and capacity stops. No venue evidence."""
 
-from datetime import datetime
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from math import isfinite
 from zoneinfo import ZoneInfo
 
 from grog.v2.cycle_history import MAX_CYCLES
 from grog.v2.domain import _digest
-from grog.v2.research import MAX_ATTEMPTS
+from grog.v2.research import ARTIFACT_BYTES, CLAIM_BYTES, MAX_ATTEMPTS
 from grog.v2.risk import _require
 from grog.v2.strategy import (
     HOUR,
@@ -22,8 +24,7 @@ from grog.v2.strategy import (
     manage,
 )
 
-ARTIFACT_BYTES = 2**20
-CLAIM_BYTES = 4096
+ARCHIVE_BUDGET = 2**20  # Conservative forecast cap, separate from the storage limit.
 NY = ZoneInfo("America/New_York")
 # A lost reply after a send is not permission to transmit the order again.
 RECOVERY = {
@@ -34,7 +35,7 @@ RECOVERY = {
     "timeout": "halt-unknown",
     "final_fill": "compare-no-resend",
     "archive": "compare-no-resend",
-    "prepared_result": "no-order-yet",
+    "prepared_result": "verify-prepared-receipt",
 }
 
 
@@ -42,8 +43,6 @@ def recovery_requirement(stage, *, lost_reply):
     """Exact continuation is not invented. Unknown transmission never resends."""
     _require(stage in RECOVERY and type(lost_reply) is bool, "recovery boundary")
     action = RECOVERY[stage]
-    if stage == "prepared_result" and lost_reply:
-        action = "halt-unknown"
     return {"stage": stage, "action": action, "resend": False, "qualified": False}
 
 
@@ -53,9 +52,9 @@ def forecast(*, attempts, cycles, bars, archive_bytes, terminal_bytes, claim_byt
         ("attempts", attempts, MAX_ATTEMPTS),
         ("cycles", cycles, MAX_CYCLES),
         ("bars", bars, MAX_BARS),
-        ("archive_bytes", archive_bytes, ARTIFACT_BYTES),
-        ("terminal_bytes", terminal_bytes, ARTIFACT_BYTES),
-        ("claim_bytes", claim_bytes, CLAIM_BYTES),
+        ("archive_bytes", archive_bytes, ARCHIVE_BUDGET),
+        ("terminal_bytes", terminal_bytes, ARTIFACT_BYTES - 1),
+        ("claim_bytes", claim_bytes, CLAIM_BYTES - 1),
     )
     breached = []
     for name, value, limit in checks:
@@ -67,14 +66,25 @@ def forecast(*, attempts, cycles, bars, archive_bytes, terminal_bytes, claim_byt
             "limits": {name: limit for name, _value, limit in checks}}
 
 
+def window_capacity(values):
+    """A replayable forward window needs a full, positive allocation."""
+    keys = {"attempts", "cycles", "bars", "archive_bytes", "terminal_bytes", "claim_bytes"}
+    _require(type(values) is dict and set(values) == keys, "missing capacity forecast")
+    forecast(**values)
+    _require(all(v > 0 for v in values.values()), "empty capacity forecast")
+    return dict(values)
+
+
 def record_measurement(samples):
     """Keep an engineering measurement. It does not skip validation or qualify a path."""
     _require(type(samples) is tuple and samples, "measurement")
     for sample in samples:
-        _require(sample.get("validated") is True and type(sample.get("count")) is int,
-                 "measurement")
+        _require(type(sample) is dict and sample.get("validated") is True
+                 and type(sample.get("count")) is int and sample["count"] > 0, "measurement")
         for name in ("read_s", "decode_s", "feature_s", "registry_s", "simulation_s", "report_s"):
-            _require(type(sample.get(name)) in (int, float) and sample[name] >= 0, name)
+            duration = sample.get(name)
+            _require((type(duration) is int or (type(duration) is float and isfinite(duration)))
+                     and duration >= 0, name)
     return {"schema": "capacity-measurement-v1", "samples": len(samples), "optimizes": False,
             "qualified": False}
 
@@ -115,21 +125,75 @@ def exit_certificate(*, quote_after):
     return "executable"
 
 
-def utc_ms(local, *, fold=0):
-    """Explicit New York local time, including the repeated fall-back hour."""
-    _require(type(local) is datetime and local.tzinfo is None, "local time")
-    _require(fold in (0, 1), "fold")
-    aware = local.replace(tzinfo=NY, fold=fold)
-    return int(aware.timestamp() * 1000)
+def utc_ms(local, *, fold=None):
+    """Resolve a New York wall clock only if its occurrence is unambiguous."""
+    _require(type(local) is datetime and local.tzinfo is None
+             and not local.microsecond % 1000, "local time")
+    _require(fold is None or (type(fold) is int and fold in (0, 1)), "fold")
+    candidates = []
+    for occurrence in (0, 1):
+        instant = local.replace(tzinfo=NY, fold=occurrence).astimezone(UTC)
+        back = instant.astimezone(NY)
+        if back.replace(tzinfo=None) == local and back.fold == occurrence:
+            if fold is None or fold == occurrence:
+                candidates.append(instant)
+    _require(len(candidates) == 1, "ambiguous or nonexistent local time")
+    return (candidates[0] - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
 
 
 def visible_revision(revisions, decision_ms):
-    """The latest release whose availability is at or before the decision."""
-    _require(type(revisions) is tuple and type(decision_ms) is int, "revision")
-    known = [item for item in revisions if item["available_ms"] <= decision_ms]
-    if not known:
-        return None
-    return max(known, key=lambda item: (item["available_ms"], item["revision"]))
+    """Select a published schedule. Reject duplicate or regressing versions."""
+    _require(type(revisions) is tuple and type(decision_ms) is int and decision_ms >= 0,
+             "revision")
+    prior, publication, visible = -1, -1, None
+    for item in revisions:
+        _require(type(item) is dict and all(type(item.get(k)) is int and item[k] >= 0
+                 for k in ("available_ms", "revision", "release_ms")), "revision")
+        _require(item["revision"] > prior and item["available_ms"] >= publication, "revision")
+        prior, publication = item["revision"], item["available_ms"]
+        if publication <= decision_ms:
+            visible = item
+    return visible
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledRelease:
+    """Synthetic schedule only. No release value or revised surprise enters a decision."""
+
+    event_id: str
+    revision: int
+    available_ms: int
+    local: datetime
+    blackout_before_ms: int
+    blackout_after_ms: int
+    flatten_lead_ms: int
+    fold: int | None = None
+
+    def record(self):
+        _require(type(self.event_id) is str and self.event_id.strip(), "event identity")
+        release = utc_ms(self.local, fold=self.fold)
+        _require(all(type(x) is int and x > 0 for x in (
+            self.blackout_before_ms, self.blackout_after_ms, self.flatten_lead_ms)), "event lead")
+        start = release - self.blackout_before_ms
+        flatten = start - self.flatten_lead_ms
+        _require(flatten >= 0, "event time")
+        return {**asdict(self), "local": self.local.isoformat(), "timezone": NY.key,
+                "release_ms": release, "blackout_start": start,
+                "blackout_end": release + self.blackout_after_ms, "flatten_at": flatten}
+
+
+def event_window(revisions, decision_ms):
+    """One scheduled event, half-open blackout, no authority to assume an exit fill."""
+    _require(type(revisions) is tuple and all(type(r) is ScheduledRelease for r in revisions),
+             "event calendar")
+    _require(len({r.event_id for r in revisions}) <= 1, "event identity")
+    records = tuple(r.record() for r in revisions)
+    event = visible_revision(records, decision_ms)
+    if event is None:
+        return dict(known=False, entries_allowed=False, flatten_at=None, visible_tip=None)
+    blocked = event["flatten_at"] <= decision_ms < event["blackout_end"]
+    return dict(known=True, entries_allowed=not blocked, flatten_at=event["flatten_at"],
+                visible_tip=_digest(["scheduled-event-v1", event]))
 
 
 def exposure_at(event, decision_ms):

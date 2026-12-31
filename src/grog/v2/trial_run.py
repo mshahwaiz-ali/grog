@@ -22,8 +22,15 @@ from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
 from grog.v2.evaluation import Friction, RoundTrip, Stress, loss_excess, summarize
 from grog.v2.lifecycle import Lifecycle
-from grog.v2.recovery_pin import recovery_pin
-from grog.v2.research import Evidence, Outcome, Registry
+from grog.v2.recovery_pin import idle_pin, recovery_pin
+from grog.v2.research import (
+    ARTIFACT_BYTES,
+    CLAIM_BYTES,
+    PREPARED_BYTES,
+    Evidence,
+    Outcome,
+    Registry,
+)
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, through_floor
 from grog.v2.strategy import Action, decide
 from grog.v2.trial_entry import check_epoch_window, open_first, simulator_pin
@@ -44,10 +51,15 @@ class Prepared:
     attempt: str
     before: str
     receipt: Receipt
+    gate: Gate
 
 
 def _publish(root, body, *, name=None):
     data = canonical_json(body).encode("ascii") + b"\n"
+    limit = ARTIFACT_BYTES
+    if name is not None:
+        limit = PREPARED_BYTES if name.endswith(".prepared") else CLAIM_BYTES
+    _require(len(data) < limit, "explicit capacity stop")
     digest = sha256(data).hexdigest()
     with NamedTemporaryFile(dir=root) as out:
         out.write(data)
@@ -80,13 +92,21 @@ def _identity(path):
     return [stat.st_dev, stat.st_ino]
 
 
-def _claim(registry, attempt, tip, gate, opening, accounts, artifacts, header):
-    """Exclusive durable single-host claim. Never clear an interrupted attempt."""
-    path = _claim_path(registry, attempt)
+def _claim_data(registry, attempt, tip, gate, opening, accounts, artifacts, header):
     fixtures = _digest([asdict(opening), [asdict(a) for a in accounts]])
-    body = dict(schema="trial-claim-v2", header=header, gate=_identity(gate.path),
+    return dict(schema="trial-claim-v2", header=header, gate=_identity(gate.path),
                 folder=_identity(artifacts), attempt=attempt, plan=registry.plan.key,
                 before=tip, policy=gate.policy.key, fixtures=fixtures)
+
+
+def _claim(registry, attempt, tip, gate, opening, accounts, artifacts, header, expected=None):
+    """Exclusive durable single-host claim. Never clear an interrupted attempt."""
+    path = _claim_path(registry, attempt)
+    body = _claim_data(registry, attempt, tip, gate, opening, accounts, artifacts, header)
+    if "capacity" in header:
+        _check_envelope(body)
+    if expected is not None:
+        _require(_digest_body(body) == expected, "opening binding")
     try:
         return _publish(path.parent, body, name=path.name)
     except FileExistsError as exc:
@@ -115,7 +135,7 @@ def _read_local(path, limit, reason):
 
 def _verify_claim(registry, key, body):
     path = _claim_path(registry, key)
-    data = _read_local(path, 4096, "trial claim mismatch")
+    data = _read_local(path, CLAIM_BYTES, "trial claim mismatch")
     _require(sha256(data).hexdigest() == body["claim"], "trial claim mismatch")
     claim = json.loads(data)
     _require(type(claim) is dict and claim.get("schema") in ("trial-claim-v1", "trial-claim-v2")
@@ -131,7 +151,7 @@ def _verify_claim(registry, key, body):
         _require(all(body.get(k) == v for k, v in header.items() if k != "trips"),
                  "claimed header mismatch")
         marker = path.with_suffix(".prepared")
-        selected = _read_local(marker, 128, "prepared evidence mismatch")
+        selected = _read_local(marker, PREPARED_BYTES, "prepared evidence mismatch")
         _require(json.loads(selected) == _digest_body(body), "prepared evidence mismatch")
     return claim
 
@@ -198,12 +218,24 @@ def _validate_terminal(body, manifest, plan):
         _reconcile_economics(body)
         if "cost_explanation" in body:
             _require_cost_explanation(body)
-    if body.get("mark_evidence"):
-        _require(body["mark_evidence"].get("schema") == "mark-v2"
-                 and body["mark_evidence"].get("bound") is True
-                 and type(body["mark_evidence"].get("count")) is int
-                 and type(body["mark_evidence"].get("tip")) is str
-                 and len(body["mark_evidence"]["tip"]) == 64, "mark evidence")
+    if "capacity" in body:
+        from grog.v2.path_exercise import window_capacity
+
+        limits = window_capacity(body["capacity"])
+        _require(_serialized_size(body) <= limits["terminal_bytes"], "terminal capacity")
+    if "mark_schema" in body:
+        _require(body["mark_schema"] == "mark-v2", "mark schema")
+        if "economics" in body:
+            _require("mark_evidence" in body, "mark evidence")
+    if "mark_evidence" in body:
+        evidence = body["mark_evidence"]
+        marks = body.get("marks")
+        _require(type(evidence) is dict and evidence.get("schema") == "mark-v2"
+                 and evidence.get("bound") is True and type(marks) is dict
+                 and type(evidence.get("count")) is int
+                 and evidence["count"] > 0 and evidence["count"] == marks.get("count"),
+                 "mark evidence")
+        _hex64(evidence.get("tip"), "mark evidence")
     for key in ("fold", "position", "pending", "unfilled"):
         if key in body and body[key] is not None:
             _require(type(body[key]) is int, "non-integer evidence")
@@ -291,7 +323,7 @@ def _read_artifact(artifacts, digest, plan):
     _require(digest != plan.holdout.digest and all(
         digest not in (fold.train.digest, fold.forward.digest) for fold in plan.folds
     ), "partition cannot be a trial artifact")
-    data = _read_local(artifacts / digest, 2**20, "invalid trial artifact")
+    data = _read_local(artifacts / digest, ARTIFACT_BYTES, "invalid trial artifact")
     _require(sha256(data).hexdigest() == digest, "trial artifact mismatch")
     body = json.loads(data)
     _require(type(body) is dict and _digest_body(body) == digest, "noncanonical artifact")
@@ -452,7 +484,8 @@ def _finish_replay(gate, life, steps, tip, body):
         _halt(gate, "unresolved trial EOF")
         body.update(store=recovery_pin(life), halted=True, unresolved=True)
         return Outcome.FAILED, "unresolved exposure", None
-    history = archive_cycle(life, proof, expected_tip=tip)
+    history = archive_cycle(life, proof, expected_tip=tip,
+                            archive_limit=body.get("capacity", {}).get("archive_bytes"))
     result = reconcile_archive(gate, expected_tip=history.tip)
     _require(result.cash == proof.cash, "closing cash mismatch")
     body.update(archive=history.tip, store=recovery_pin(life), cash=str(result.cash),
@@ -475,6 +508,8 @@ def _no_signal(gate, body):
             gate._audit(db, "flat contract expiry", body["contract_expiry_ms"])
         body.update(position=0, pending=0, unknown=False,
                     expiry_state=dict(position=0, pending=0, unknown=False, reduce_at=None))
+    with gate._transaction() as db:
+        body["store"] = idle_pin(db, gate.policy.key)
     return Outcome.COMPLETE, "no signal"
 
 
@@ -555,6 +590,7 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
         reasons[intent.reason] += 1
 
     with open_first(registry, attempt, expected_tip=expected_tip, checked=True,
+                    archive_limit=body.get("capacity", {}).get("archive_bytes"),
                     _trace=trace, **options) as (
         life, steps,
     ):
@@ -570,6 +606,9 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
                                   short_allowed=options["short_allowed"], entries_allowed=enabled)
                 trace(proposal)
                 if proposal.action is Action.ENTER:
+                    if "capacity" in body:
+                        _require(gate.status().attempts < body["capacity"]["cycles"],
+                                 "explicit capacity stop")
                     if causal:
                         from grog.v2.cycle_history import read_history
 
@@ -604,6 +643,66 @@ def _prepare(registry, *args):
         return _prepare_locked(registry, *args)
 
 
+def _trial_header(registry, attempt, expected_tip, record, gate, schema, options):
+    manifest = record.manifest
+    part = registry.plan.partition(manifest.phase, manifest.fold)
+    check_epoch_window(gate, part.window)
+    body = dict(schema=schema, attempt=attempt, registry=expected_tip,
+                evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
+                window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
+                strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
+                friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
+                policy=gate.policy.key, opening_carry=_carry_digest(gate),
+                qualified=False, trips=[], mark_schema="mark-v2")
+    if "capacity" in options:
+        from grog.v2.path_exercise import window_capacity
+
+        _require(schema == "checked-h1-result-v1", "capacity model")
+        body["capacity"] = window_capacity(options.pop("capacity"))
+        _require(len(registry.view(expected_tip).attempts) <= body["capacity"]["attempts"],
+                 "explicit capacity stop")
+    if "contract_expiry_ms" in options:
+        expiry = options.pop("contract_expiry_ms")
+        contract = gate.policy.book.contract
+        _require(type(expiry) is int and expiry == part.window.end == contract.valid_until
+                 == contract.grid.expiry_ms, "contract deadline")
+        body["contract_expiry_ms"] = expiry
+    if schema == "checked-s1-result-v1":
+        body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
+                             else "checked-s1-first-v1")
+    return body
+
+
+def _capacity_failure(header, digest):
+    reason = "explicit capacity stop"
+    return dict(header, claim=digest, trips=[], outcome=Outcome.FAILED, reason=reason,
+                verdict="REJECT", criterion=reason, halted=True, unresolved=True,
+                terminal_class="capacity_stop")
+
+
+def _serialized_size(body):
+    return len(canonical_json(body).encode("ascii")) + 1
+
+
+def _check_envelope(claim):
+    header = claim["header"]
+    limits = header["capacity"]
+    failure = _capacity_failure(header, _digest_body(claim))
+    _require(_serialized_size(claim) <= limits["claim_bytes"]
+             and _serialized_size(failure) <= limits["terminal_bytes"], "explicit capacity stop")
+
+
+def _preflight_envelope(args, snapshot):
+    registry, attempt, tip = args["registry"], args["attempt"], args["expected_tip"]
+    record = _registered(registry, tip, attempt)
+    gate = args["gate"]
+    header = _trial_header(registry, attempt, tip, record, gate, "checked-h1-result-v1", dict(args))
+    claim = _claim_data(registry, attempt, tip, gate, snapshot, args.get("accounts", ()),
+                        args["artifacts"], header)
+    _check_envelope(claim)
+    return _digest_body(claim)
+
+
 def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, options, schema, replay):
     """Consume a fresh isolated fixture once. Caller retains registry and artifact tips."""
     record = _registered(registry, expected_tip, attempt)
@@ -618,31 +717,16 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
         _require(not db.execute("SELECT 1 FROM audit").fetchone()
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
-    manifest = record.manifest
-    part = registry.plan.partition(manifest.phase, manifest.fold)
-    check_epoch_window(gate, part.window)
-    body = dict(schema=schema, attempt=attempt, registry=expected_tip,
-                evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
-                window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
-                strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
-                friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
-                policy=gate.policy.key, opening_carry=_carry_digest(gate),
-                qualified=False, trips=[])
-    if "contract_expiry_ms" in options:
-        expiry = options.pop("contract_expiry_ms")
-        contract = gate.policy.book.contract
-        _require(type(expiry) is int and expiry == part.window.end == contract.valid_until
-                 == contract.grid.expiry_ms, "contract deadline")
-        body["contract_expiry_ms"] = expiry
-    if schema == "checked-s1-result-v1":
-        body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
-                             else "checked-s1-first-v1")
+    body = _trial_header(registry, attempt, expected_tip, record, gate, schema, options)
+    header = dict(body)
+    capacity_stop = False
     body["claim"] = _claim(registry, attempt, expected_tip, gate, options["snapshot"],
-                           accounts, artifacts, body)
+                           accounts, artifacts, body, expected=options.pop("_expected_claim", None))
     try:
         outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
     except (ValueError, TimeoutError) as exc:
         text = str(exc)
+        capacity_stop = text == "explicit capacity stop"
         outcome, reason = Outcome.FAILED, (
             "replay timeout" if type(exc) is TimeoutError else "replay validation failed")
         body["error_digest"] = sha256(text.encode()).hexdigest()
@@ -659,11 +743,16 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
                 verdict="INSUFFICIENT" if outcome is Outcome.COMPLETE else "REJECT",
                 criterion="synthetic evidence only" if outcome is Outcome.COMPLETE else reason)
     body["terminal_class"] = classify_terminal(body)
+    if "capacity" in header and (
+            capacity_stop or _serialized_size(body) > header["capacity"]["terminal_bytes"]):
+        body = _capacity_failure(header, body["claim"])
+        outcome, reason = Outcome.FAILED, body["reason"]
+        _halt(gate, reason)
     digest = _publish(artifacts, body)
     marker = _claim_path(registry, attempt).with_suffix(".prepared")
     _publish(marker.parent, digest, name=marker.name)
     tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
-    return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
+    return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason), gate)
 
 
 def opening_from_terminal(*_args, **_kwargs):
@@ -875,12 +964,13 @@ def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> 
         _require(observed == receipt, "terminal conflict")
         return observed
     _require(_registered(registry, before, key).outcome is None, "already terminal")
-    _verify_claim(registry, key, body)
+    claim = _verify_claim(registry, key, body)
     _validate_terminal(body, _registered(registry, before, key).manifest, registry.plan)
     predicted = _terminal_tip(view, key, receipt.outcome, receipt.artifact, receipt.reason)
     _require(predicted == receipt.tip, "incorrect terminal tip")
-    tip = registry.finish(key, receipt.outcome, receipt.artifact, receipt.reason,
-                          expected_tip=before)
+    with _prepared_guard(prepared, claim, body):
+        tip = registry.finish(key, receipt.outcome, receipt.artifact, receipt.reason,
+                              expected_tip=before)
     _require(tip == receipt.tip, "terminal divergence")
     return receipt
 
@@ -966,6 +1056,7 @@ def run_registered_forward(chain, factories):
     _require(len(windows) == len(factories) and row["index"] == 0 and not row["slots"]
              and row["open"] is None, "forward study")
     _require(all(window["phase"] == "FORWARD" for window in windows), "forward phase")
+    _forecast_roster(state)
     made, receipts = [], []
     predecessor = None
     spec = None
@@ -1002,6 +1093,9 @@ def run_registered_forward(chain, factories):
                 "window": window["id"], "phase": "FORWARD", "start": window["start"],
                 "end": window["end"], "book_scope": book.scope, "policy_key": gate.policy.key,
                 "predecessor": predecessor, "observed": snapshot.observed}
+        args["capacity"] = _forecast_window(window, spec, args, part)
+        spec["trial_claim"] = _preflight_envelope(args, snapshot)
+        args["_expected_claim"] = spec["trial_claim"]
         tip = chain.bind(spec, expected_tip=tip, book=book, quote={
             "available": snapshot.observed, "bid": snapshot.bid, "ask": snapshot.ask,
         }, previous=prior)
@@ -1144,6 +1238,7 @@ def _finish_link(chain, spec, trial, book, chain_tip):
     _require(sha256(raw).hexdigest() == trial["artifact"], "linked artifact")
     body = json.loads(raw)
     history = None
+    _require(body["reason"] != "explicit capacity stop", "explicit capacity stop")
     if body["reason"] == "no signal":
         cash = Fraction(book.initial)
         halted = False
@@ -1185,17 +1280,43 @@ def _linked_snapshot(spec, trial, book, quote, now, side):
     return snapshot
 
 
-def _forecast_window(spec):
-    """Stop before a window that would exceed an existing cap. Chunking stays off."""
-    from grog.v2.path_exercise import forecast
+def _forecast_roster(state):
+    from grog.v2.path_exercise import window_capacity
 
-    names = ("attempts", "cycles", "bars", "archive_bytes", "terminal_bytes", "claim_bytes")
-    values = {}
-    for name in names:
-        value = spec.get("forecast_" + name, 1 if name in ("attempts", "cycles") else 0)
-        _require(type(value) is int, "capacity input")
-        values[name] = value
-    return forecast(**values)
+    for row in state["chains"].values():
+        for window in row["windows"]:
+            if window["phase"] == "FORWARD":
+                window_capacity(window.get("capacity"))
+
+
+def _forecast_window(window, spec, trial, partition):
+    """Check the pinned budget against the actual schedule before binding."""
+    from grog.v2.path_exercise import window_capacity
+    from grog.v2.research_input import _schedule
+
+    budget = window_capacity(window.get("capacity"))
+    for source in (spec, trial):
+        if "capacity" in source:
+            _require(window_capacity(source["capacity"]) == budget, "capacity binding")
+    supplied = {k.removeprefix("forecast_"): v for k, v in spec.items()
+                if k.startswith("forecast_")}
+    _require(set(supplied) <= set(budget), "unknown capacity field")
+    _require(window_capacity(budget | supplied) == budget, "capacity binding")
+    _, starts = _schedule(partition.window, trial["sessions"])
+    _require(len(starts) <= budget["bars"] and len(trial.get("accounts", ())) + 1
+             <= budget["cycles"], "explicit capacity stop")
+    return budget
+
+
+def _linked_capacity(state, spec, trial):
+    _forecast_roster(state)
+    row = state["chains"][spec["strategy"], spec["scenario"], spec["account"]]
+    _require(row["index"] < len(row["windows"]), "roster complete")
+    window = row["windows"][row["index"]]
+    registry = trial["registry"]
+    manifest = _registered(registry, trial["expected_tip"], trial["attempt"]).manifest
+    part = registry.plan.partition(manifest.phase, manifest.fold)
+    return _forecast_window(window, spec, trial, part)
 
 
 def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip, **trial):
@@ -1203,10 +1324,13 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip, 
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog, "linked chain")
-    _forecast_window(spec)
+    trial["capacity"] = _linked_capacity(chain.verify(), spec, trial)
     snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    trial["_expected_claim"] = _preflight_envelope(trial, snapshot)
     bound = chain.bind(
-        {**spec, "observed": now}, expected_tip=chain_tip, book=book, quote={
+        {**spec, "observed": now, "trial_claim": trial["_expected_claim"],
+         "opening_quote": _digest([side, quote.canonical_record()])},
+        expected_tip=chain_tip, book=book, quote={
             "available": quote.stamp.available_at_ms, "bid": quote.bid_ticks,
             "ask": quote.ask_ticks}, previous=spec.get("previous"))
     receipt = run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
@@ -1221,23 +1345,68 @@ def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY", **trial
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog, "linked chain")
-    _forecast_window(spec)
+    tip = chain.tip()
     state = chain.verify()
+    _require(chain.tip() == tip, "stale chain tip")
     key = (spec["strategy"], spec["scenario"], spec["account"])
     binding = state["chains"][key]["open"]
     _require(binding is not None and binding["window"] == spec["window"]
              and binding["book_scope"] == book.scope, "missing binding")
+    trial["capacity"] = _linked_capacity(state, spec, trial)
+    _require(binding.get("capacity") == trial["capacity"], "capacity binding")
     record = _registered(trial["registry"], trial["expected_tip"], trial["attempt"])
     if record.outcome is not None:
         raise ValueError("interrupted execution")
     with trial["gate"]._transaction() as db:
         _require(not db.execute("SELECT 1 FROM intents").fetchone(), "interrupted execution")
     snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    trial["_expected_claim"] = _preflight_envelope(trial, snapshot)
+    _require(binding.get("trial_claim") == trial["_expected_claim"]
+             and binding.get("opening_quote") == _digest([side, quote.canonical_record()])
+             and binding["observed"] == now and binding["predecessor"] == spec["predecessor"],
+             "opening binding")
     receipt = run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}
-    link = _finish_link(chain, spec, trial, book, chain.tip())
+    link = _finish_link(chain, spec, trial, book, tip)
     return receipt, link
+
+
+@contextmanager
+def _prepared_guard(prepared, claim, body):
+    """Guard first publication only. A lost reply resolves from the registry."""
+    if prepared.receipt.outcome != Outcome.COMPLETE:
+        yield
+        return
+    gate = prepared.gate
+    _require(type(gate) is Gate and claim["gate"] == _identity(gate.path)
+             and gate.policy.key == claim["policy"], "prepared store identity")
+    with gate._transaction() as db:
+        try:
+            _check_prepared_store(db, gate, body)
+        except ValueError:
+            clock, halted = db.execute("SELECT clock,halted FROM control").fetchone()
+            if not halted:
+                last = db.execute("SELECT max(at) FROM audit").fetchone()[0]
+                db.execute("UPDATE control SET halted=1")
+                gate._audit(db, "prepared store mismatch", max(clock, last or 0))
+        else:
+            yield
+            return
+    # Raise after the transaction commits the halt.
+    raise ValueError("prepared store mismatch")
+
+
+def _check_prepared_store(db, gate, body):
+    """Keep the risk store locked through publication of a recovered success."""
+    from grog.v2.recovery_pin import _checkpoint
+
+    if body["reason"] == "no signal":
+        _require(body.get("store") == idle_pin(db, gate.policy.key), "prepared store")
+        return
+    rows = db.execute("SELECT token FROM outbox").fetchall()
+    _require(len(rows) == 1 and body.get("store") == _checkpoint(
+        Lifecycle(gate, rows[0][0]), db), "prepared store")
 
 
 def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
@@ -1246,7 +1415,7 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
         record = _registered(registry, expected_tip, attempt)
         _require(record.outcome is None, "terminal attempt")
         path = _claim_path(registry, attempt)
-        raw = _read_local(path, 4096, "missing claim")
+        raw = _read_local(path, CLAIM_BYTES, "missing claim")
         claim = json.loads(raw)
         _require(claim["schema"] == "trial-claim-v2" and claim["attempt"] == attempt
                  and claim["before"] == expected_tip and claim["plan"] == registry.plan.key
@@ -1257,11 +1426,17 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
         marker = path.with_suffix(".prepared")
         _require(not marker.is_symlink(), "invalid preparation")
         if marker.exists():
-            digest = json.loads(_read_local(marker, 128, "invalid preparation"))
+            digest = json.loads(_read_local(marker, PREPARED_BYTES, "invalid preparation"))
             body = _read_artifact(artifacts, digest, registry.plan)
         else:
             reason = "interrupted trial"
-            _halt(gate, reason)
+            life = _halt(gate, reason)
+            if life is not None:
+                # A committed send or fill may have lost its reply. Keep all
+                # reports and protection, and restore the full risk reservation.
+                with gate._transaction() as db:
+                    now = db.execute("SELECT max(at) FROM audit").fetchone()[0]
+                gate.recover(now)
             body = dict(claim["header"], claim=sha256(raw).hexdigest(), halted=True,
                         unresolved=True, outcome=Outcome.FAILED, verdict="REJECT",
                         reason=reason, criterion=reason)
@@ -1271,5 +1446,5 @@ def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
             _publish(marker.parent, digest, name=marker.name)
         outcome, reason = Outcome(body["outcome"]), body["reason"]
         tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
-        prepared = Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
+        prepared = Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason), gate)
         return commit_trial(registry, prepared, artifacts=artifacts)

@@ -2,7 +2,31 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — template bases, live carry, and an open hold
+## Current continuation — forward budgets, recovery identity and calendar checks
+
+1 January 2027. Detached HEAD `2c6c5a1bc0c8931ec1a733f8e8b9e9230f15410c` matched remote main. Local unpublished work, five stashes preserved. B3a partial, 8/15 accepted, G01 draft. [31](31-b3a.md) records separate focused runs and the four isolated H1 samples.
+
+- Both H1 forward controllers require precommitted positive capacity fields on all forward windows. Earlier templates remain readable. Do not retrofit budgets into historical chains. New linked recovery requires the original claim, opening observation, side and predecessor. An overrun retains an incident and cannot yield a finished cash slot.
+- A synthetic one-event schedule now covers publication and cutoff ties, ambiguous local time and rescheduling through pure H1 intents. It is not integrated into the checked execution clock.
+- Next bind a versioned multi-event calendar to the research manifest and replay. Preserve the original session cutoff, reject incomplete coverage, cancel pending risk and supervise existing positions across reschedules, sparse quotes and coincident events. Test actual quote/timer behavior and exposure at each boundary. Do not infer a venue calendar or choose live leads. Multi-session and portfolio-scale admission remain open. No chunking or full roster run.
+
+## Prior continuation — crash recovery and capacity edges
+
+1 January 2027. Detached HEAD `2c6c5a1bc0c8931ec1a733f8e8b9e9230f15410c` matched GitHub main. Five stashes intact. Local edits only. 8/15 accepted, B3a partial, G01 draft.
+
+- Unprepared recovery with an outbox restores conservative exposure and latches uncertainty. Seven synthetic S1 interruptions and two H1 replacement cases preserve committed reports. Actual process kills cover both sides of S1 prepared publication and an unconfirmed H1 stop. See [31](31-b3a.md) for test scopes and limits.
+- Forecast and publication agree with exclusive byte limits. One isolated time-stop profile matched its uninstrumented counterpart except for the claim bound to separate files. No chunking or roster replay.
+- An interrupted second-cycle full fill matched the uninterrupted reference, including the first archive. Next bind missing per-window capacity estimates before replay, measure transient disk peaks and broader path classes before any roster admission. Remaining [33](33-b3a-implementation-plan.md) calendar and multi-session requirements stay open. Keep S1 stops frozen.
+
+## Prior continuation — prepared restart and direct finish
+
+1 January 2027. Detached HEAD `2c6c5a1bc0c8931ec1a733f8e8b9e9230f15410c` matched GitHub main. Local unpublished edits, five stashes preserved. B3a partial, 8/15 accepted, G01 draft. New claims declare mark-v2. Complete results check the original store at first publication, including no-signal gates. [31](31-b3a.md) records 148 focused passes. Next inject repeated S1 interruptions at submit, partial fill and cancel, then stop replacement, timeout, final fill and archive. Compare durable protection and uncertainty before measuring roster capacity.
+
+## Prior continuation — 1 January 2027
+
+Detached HEAD matched GitHub main at `2c6c5a1bc0c8931ec1a733f8e8b9e9230f15410c`. Local B3a edits only. Terminal checks reconcile bound mark counts and reject malformed digests. Carry checks require the binding when paired v2 rows exist. See [31](31-b3a.md) for 94 focused passes including filled S1 transitions. Eight of 15 accepted. Next verify legacy v1-only replay and downgrade boundaries under restart before broader capacity work.
+
+## Prior continuation — template bases, live carry, and an open hold
 
 Parent `ffeb4a2d037a2d8bd718ba72be66efd2226e30eb`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

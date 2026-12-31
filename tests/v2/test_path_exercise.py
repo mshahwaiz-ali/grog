@@ -103,14 +103,121 @@ def test_recovery_never_resends_and_capacity_stops_explicitly():
                   "archive", "prepared_result"):
         found = recovery_requirement(stage, lost_reply=True)
         assert found["resend"] is False and found["qualified"] is False
-    assert recovery_requirement("prepared_result", lost_reply=False)["action"] == "no-order-yet"
+    for lost in (True, False):
+        prepared = recovery_requirement("prepared_result", lost_reply=lost)
+        assert prepared["action"] == "verify-prepared-receipt" and not prepared["resend"]
     assert recovery_requirement("submit", lost_reply=True)["action"] == "halt-unknown"
     forecast(attempts=1, cycles=1, bars=1, archive_bytes=1, terminal_bytes=1, claim_bytes=1)
     forecast(attempts=4096, cycles=128, bars=MAX_BARS, archive_bytes=ARTIFACT_BYTES,
-             terminal_bytes=ARTIFACT_BYTES, claim_bytes=CLAIM_BYTES)
+             terminal_bytes=ARTIFACT_BYTES - 1, claim_bytes=CLAIM_BYTES - 1)
     with pytest.raises(ValueError, match="explicit capacity stop"):
         forecast(attempts=4097, cycles=1, bars=1, archive_bytes=1, terminal_bytes=1, claim_bytes=1)
     measured = record_measurement((
         {"validated": True, "count": 2, "read_s": 0, "decode_s": 0, "feature_s": 0,
          "registry_s": 0, "simulation_s": 0, "report_s": 0},))
     assert measured["optimizes"] is False and measured["qualified"] is False
+
+
+@pytest.mark.parametrize(("field", "maximum"), [
+    ("attempts", 4096), ("cycles", 128), ("bars", MAX_BARS),
+    ("archive_bytes", 2**20), ("terminal_bytes", 2**20 - 1), ("claim_bytes", 4095),
+])
+def test_forecast_byte_and_count_edges(field, maximum):
+    values = dict(attempts=1, cycles=1, bars=1, archive_bytes=1, terminal_bytes=1, claim_bytes=1)
+    for value in (maximum - 1, maximum):
+        result = forecast(**(values | {field: value}))
+        assert result["limits"][field] == maximum and not result["chunking"]
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        forecast(**(values | {field: maximum + 1}))
+
+
+@pytest.mark.parametrize(("name", "exclusive"), [
+    (None, 2**20), (".attempt.claim", 4096), (".attempt.prepared", 128),
+])
+def test_publication_never_creates_unreadable_evidence(tmp_path, name, exclusive):
+    from grog.v2.trial_run import _publish, _read_local
+
+    # JSON quotes and the final newline consume three bytes.
+    tmp_path = tmp_path / "evidence"
+    tmp_path.mkdir()
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        _publish(tmp_path, "x" * (exclusive - 3), name=name)
+    assert not list(tmp_path.iterdir())
+    digest = _publish(tmp_path, "x" * (exclusive - 4), name=name)
+    assert len(_read_local(tmp_path / (name or digest), exclusive, "size")) == exclusive - 1
+
+
+@pytest.mark.parametrize("change", [
+    {"count": -1}, {"count": 0}, {"decode_s": float("inf")}, {"report_s": float("nan")},
+    {"read_s": True}, {"feature_s": -1},
+])
+def test_invalid_capacity_sample_is_rejected(change):
+    sample = dict(validated=True, count=1, read_s=0, decode_s=0, feature_s=0, registry_s=0,
+                  simulation_s=0, report_s=0)
+    with pytest.raises(ValueError):
+        record_measurement((sample | change,))
+
+
+@pytest.mark.parametrize(("local", "options"), [
+    (datetime(2026, 3, 8, 2, 30), {}),
+    (datetime(2026, 11, 1, 1, 30), {}),
+    (datetime(2026, 11, 1, 1, 30), {"fold": True}),
+    (datetime(2026, 11, 2, 12), {"fold": 1}),
+    (datetime(2026, 11, 2, 12, microsecond=1), {}),
+])
+def test_calendar_rejects_invalid_local_time(local, options):
+    with pytest.raises(ValueError):
+        utc_ms(local, **options)
+
+
+def test_calendar_rejects_conflicting_revisions():
+    one = dict(revision=1, available_ms=10, release_ms=100)
+    with pytest.raises(ValueError, match="revision"):
+        visible_revision((one, dict(one, release_ms=200)), 20)
+
+
+def test_scheduled_release_ties_and_causal_intents():
+    from dataclasses import replace
+
+    from grog.v2.path_exercise import ScheduledRelease, _frames, event_window
+    from grog.v2.strategy import Action, decide, manage
+
+    local = datetime(2026, 3, 9, 8, 30)
+    release = utc_ms(local)
+    first = ScheduledRelease("fixture", 1, release - 4 * HOUR, local, 600000, 300000, 120000)
+    record = first.record()
+    assert record["timezone"] == "America/New_York" and record["release_ms"] == release
+    cutoff, end = record["flatten_at"], record["blackout_end"]
+    assert cutoff == release - 720000
+    for boundary, expected in (
+        (first.available_ms, (False, True, True)),
+        (cutoff, (True, False, False)),
+        (record["blackout_start"], (False, False, False)),
+        (release, (False, False, False)),
+        (end, (False, True, True)),
+    ):
+        assert tuple(event_window((first,), boundary + i)["entries_allowed"]
+                     for i in (-1, 0, 1)) == expected
+    revised = replace(first, revision=2, available_ms=cutoff + 1, local=local.replace(hour=10))
+    series = (first, revised)
+    assert event_window(series, cutoff) == event_window((first,), cutoff)
+    assert event_window(series, cutoff + 1)["entries_allowed"]
+    old_tip = event_window(series, cutoff)["visible_tip"]
+    assert event_window(series, cutoff + 1)["visible_tip"] != old_tip
+    frames = _frames(SCOPE, cutoff - 100 * HOUR, (100,) * 99 + (130,))
+    frame = frames[-1]
+    strategy = Strategy(Rule.S2)
+
+    def proposal(events):
+        window = event_window(events, frame.bar.available)
+        return decide(strategy, frame, occupied=False, short_allowed=True,
+                      entries_allowed=window["entries_allowed"])
+
+    assert proposal(()).reason == "entry-veto"
+    assert proposal(series) == proposal((first,)) and proposal(series).action == Action.NONE
+    assert proposal((replace(revised, available_ms=cutoff),)).action == Action.ENTER
+    position = Position(SCOPE, "cd" * 32, strategy.key, 1, frame.bar.start,
+                        event_window(series, cutoff)["flatten_at"], 90, 90)
+    held, intent = manage(strategy, frame, position, adjustment_pending=False, exit_pending=False)
+    assert intent.action == Action.EXIT and intent.reason == "scheduled-closeout"
+    assert held.confirmed_stop == 90 and exit_certificate(quote_after=None) == "unknown"

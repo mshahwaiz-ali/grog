@@ -23,6 +23,19 @@ def _checkpoint(life, db):
     profile = read_profile(db)
     view = life.inspect(db)
     tip = _digest(["recovery-v1", life.token, view.tip, profile.key if profile else None])
+    return _store_digest(db, tip)
+
+
+def idle_pin(db, policy_key):
+    """Bind an unused gate without inventing a lifecycle token."""
+    _require(not db.execute("SELECT 1 FROM intents").fetchone()
+             and not db.execute("SELECT 1 FROM outbox").fetchone()
+             and db.execute("SELECT policy,halted FROM control").fetchall() == [(policy_key, 0)],
+             "idle gate")
+    return _store_digest(db, _digest(["idle-recovery-v1", policy_key]))
+
+
+def _store_digest(db, tip):
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     _require(tables.issubset(_TABLES), "unrecognized risk table")
     for table in _TABLES:

@@ -304,7 +304,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
-                segments=None, _trace=None):
+                segments=None, _trace=None, archive_limit=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -335,7 +335,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 _require(intent.action is Action.ENTER, "no entry proposal")
                 order = _open_order(gate.policy, profile, intent, step, account)
             rotated = rotate_cycle(life, proof, order, account, source, step.observation, now,
-                                   expected_tip=archive_tip, comparator=step.comparator)
+                                   expected_tip=archive_tip, comparator=step.comparator,
+                                   archive_limit=archive_limit)
             gate.dispatch(rotated.token, order, rotated.snapshot, now)
         except ValueError as exc:
             if s1 and life is not None and not life.gate.status().halted:

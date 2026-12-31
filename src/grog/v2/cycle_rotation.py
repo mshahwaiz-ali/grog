@@ -93,7 +93,7 @@ def _remember_trigger(db, qrow, srow):
 
 def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapshot,
                  manifest: Manifest, quote: QuoteEvent, now: int, *, expected_tip: str,
-                 comparator: S1Step | None = None) -> Rotation:
+                 comparator: S1Step | None = None, archive_limit=None) -> Rotation:
     """Archive a verified flat cycle and reserve a new one in one risk transaction.
 
     No send occurs here. The returned bound snapshot is required for the usual
@@ -103,7 +103,8 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
     """
     gate = life.gate
     with gate._checked(now, snapshot, advance_after=True) as db:
-        history = _archive(db, life, proof, _load(db, gate, expected_tip))
+        history = _archive(db, life, proof, _load(db, gate, expected_tip),
+                           archive_limit=archive_limit)
         _require(history.cycles[-1].closed.proof.token == life.token, "rotation archive tail")
         _require(len(history.cycles) < MAX_CYCLES
                  and sum(len(c.reports) for c in history.cycles) < MAX_REPORTS, "rotation bound")

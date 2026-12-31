@@ -24,6 +24,10 @@ APP_ID = 0x47524531
 MAX_INT = (1 << 63) - 1
 MAX_EVENT = 65_536
 MAX_ATTEMPTS = 4096
+# Exclusive bounds on canonical JSON files including the trailing newline.
+ARTIFACT_BYTES = 2**20
+CLAIM_BYTES = 4096
+PREPARED_BYTES = 128
 PIN_NAMES = (
     "calendar", "cleaning", "contract", "costs", "environment", "lock", "policy",
     "report", "simulator", "strategy",

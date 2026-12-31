@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from decimal import Decimal
 from fractions import Fraction
 
@@ -24,6 +24,8 @@ from grog.v2.trial_run import (
 )
 
 PIN = "ab" * 32
+CAPACITY = dict(attempts=1, cycles=2, bars=128, archive_bytes=262144,
+                terminal_bytes=65536, claim_bytes=4095)
 
 
 def _spec(args, book, manifest, part, *, scenario="BASE", window="forward"):
@@ -64,7 +66,7 @@ def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
     manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
     part = args["registry"].plan.partition(manifest.phase, manifest.fold)
     spec = _spec(args, book, manifest, part)
-    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+    window = {"capacity": CAPACITY, "id": "forward", "phase": "FORWARD", "start": part.window.start,
               "end": part.window.end, "contract": spec["contract"]}
     template = {
         "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
@@ -91,6 +93,7 @@ def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
     receipt, _link = run_linked_forward(
         log, spec, book=book, quote=quote, now=now, chain_tip=log.tip(), **args)
     body = json.loads((folder / receipt.artifact).read_bytes())
+    assert body["capacity"] == CAPACITY
     assert body["qualified"] is False and body["mark_evidence"]["bound"] is True
     assert body["mark_evidence"]["schema"] == "mark-v2"
     assert body["cost_explanation"]["qualified"] is False
@@ -141,7 +144,7 @@ def test_second_entry_uses_the_archived_account(tmp_path):
     manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
     part = args["registry"].plan.partition(manifest.phase, manifest.fold)
     spec = _spec(args, book, manifest, part)
-    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+    window = {"capacity": CAPACITY, "id": "forward", "phase": "FORWARD", "start": part.window.start,
               "end": part.window.end, "contract": spec["contract"]}
     log = ChainLog.create(tmp_path / "chain.sqlite", _template(
         spec["account"], spec["strategy"], spec["profile"], (window,)))
@@ -177,7 +180,7 @@ def test_two_closed_entries_carry_one_account(tmp_path):
     manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
     part = args["registry"].plan.partition(manifest.phase, manifest.fold)
     spec = _spec(args, book, manifest, part)
-    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+    window = {"capacity": CAPACITY, "id": "forward", "phase": "FORWARD", "start": part.window.start,
               "end": part.window.end, "contract": spec["contract"]}
     log = ChainLog.create(tmp_path / "chain.sqlite", {
         "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
@@ -202,7 +205,7 @@ def test_two_closed_entries_carry_one_account(tmp_path):
     assert curve["cash"] != "100000"
 
 
-def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path):
+def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path, monkeypatch):
     quote, args = setup(tmp_path / "cell", checked=True, closeout=True, phase=Phase.FORWARD,
                         origin=3 * H)
     folder = tmp_path / "artifacts"
@@ -214,7 +217,7 @@ def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path):
     manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
     part = args["registry"].plan.partition(manifest.phase, manifest.fold)
     spec = _spec(args, book, manifest, part)
-    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+    window = {"capacity": CAPACITY, "id": "forward", "phase": "FORWARD", "start": part.window.start,
               "end": part.window.end, "contract": spec["contract"]}
     template = {
         "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
@@ -228,10 +231,34 @@ def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path):
     }
     log = ChainLog.create(tmp_path / "chain.sqlite", template)
     now = quote.stamp.received_time_ms
-    log.bind(
-        {**spec, "observed": now}, expected_tip=log.tip(), book=book, quote={
-            "available": quote.stamp.available_at_ms, "bid": quote.bid_ticks,
-            "ask": quote.ask_ticks})
+    def interrupt(**kwargs):
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr("grog.v2.trial_run.run_trial", interrupt)
+        with pytest.raises(InterruptedError):
+            run_linked_forward(log, spec, book=book, quote=quote, now=now, chain_tip=log.tip(),
+                               **args)
+    with pytest.raises(ValueError, match="opening binding"):
+        recover_linked_forward(log, spec, book=book, quote=quote, now=now + 1, **args)
+    with pytest.raises(ValueError, match="opening binding"):
+        recover_linked_forward(log, dict(spec, predecessor=PIN), book=book, quote=quote,
+                               now=now, **args)
+    for changed in ({"quote": replace(quote, bid_size_steps=quote.bid_size_steps + 1)},
+                    {"side": "SELL"}):
+        with pytest.raises(ValueError, match="opening binding"):
+            recover_linked_forward(log, spec, book=book, now=now,
+                                   **(args | {"quote": quote} | changed))
+    other = tmp_path / "substituted"
+    other.mkdir()
+    with pytest.raises(ValueError, match="opening binding"):
+        recover_linked_forward(log, spec, book=book, quote=quote, now=now,
+                               **(args | {"artifacts": other}))
+    assert not list(other.iterdir())
+    with pytest.raises(ValueError, match="capacity binding"):
+        recover_linked_forward(log, dict(spec, forecast_cycles=1), book=book,
+                               quote=quote, now=now, **args)
+    assert not args["gate"].status().attempts
     with sqlite3.connect(args["gate"].path) as db:
         db.execute("INSERT INTO intents VALUES('started','{}','{}',1)")
     with pytest.raises(ValueError, match="interrupted execution"):
@@ -263,7 +290,7 @@ def test_over_cap_forecast_does_not_bind(tmp_path):
     quote, args, book, manifest, part = _prepare(
         tmp_path, "cell", closeout=True, origin=3 * H)
     spec = _spec(args, book, manifest, part)
-    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+    window = {"capacity": CAPACITY, "id": "forward", "phase": "FORWARD", "start": part.window.start,
               "end": part.window.end, "contract": spec["contract"]}
     log = _one_chain(tmp_path / "chain.sqlite", spec, window)
     spec["forecast_attempts"] = MAX_ATTEMPTS + 1
@@ -309,11 +336,11 @@ def test_forward_paths_keep_independent_risk_history(tmp_path):
     roll_part = prepare(
         "roll-shape", origin=roll_at, closeout=True, contract_id="C2", contract_until=roll_end)[4]
     windows = (
-        {"id": "gain", "phase": "FORWARD", "start": base_part.window.start,
+        {"capacity": CAPACITY, "id": "gain", "phase": "FORWARD", "start": base_part.window.start,
          "end": base_part.window.end, "contract": "C1"},
-        {"id": "idle", "phase": "FORWARD", "start": idle_part.window.start,
+        {"capacity": CAPACITY, "id": "idle", "phase": "FORWARD", "start": idle_part.window.start,
          "end": idle_part.window.end, "contract": "C1"},
-        {"id": "roll", "phase": "FORWARD", "start": roll_part.window.start,
+        {"capacity": CAPACITY, "id": "roll", "phase": "FORWARD", "start": roll_part.window.start,
          "end": roll_part.window.end, "contract": "C2"},
     )
     account = base_book.contract.account
@@ -389,9 +416,11 @@ def test_forward_paths_keep_independent_risk_history(tmp_path):
         "halt", silence=True, origin=gain_at)
     halted_spec = _spec(halted_args, halted_book, halted_manifest, halted_part, scenario="SEVERE",
                         window="loss")
-    later = {"id": "blocked", "phase": "FORWARD", "start": halted_part.window.end,
+    later = {"capacity": CAPACITY, "id": "blocked", "phase": "FORWARD",
+             "start": halted_part.window.end,
              "end": halted_part.window.end + 101 * H, "contract": halted_spec["contract"]}
-    first = {"id": "loss", "phase": "FORWARD", "start": halted_part.window.start,
+    first = {"capacity": CAPACITY, "id": "loss", "phase": "FORWARD",
+             "start": halted_part.window.start,
              "end": halted_part.window.end, "contract": halted_spec["contract"]}
     halted_log = ChainLog.create(tmp_path / "halt.sqlite", {
         "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
@@ -418,3 +447,64 @@ def test_forward_paths_keep_independent_risk_history(tmp_path):
     assert [slot["status"] for slot in slots] == ["finished", "blocked"]
     with pytest.raises(ValueError, match="incident path"):
         halted_log.performance_curve(halted_spec["strategy"], "SEVERE")
+
+
+@pytest.mark.parametrize("change", ["missing", "bars", "changed", "boolean", "unknown"])
+def test_capacity_refusal_precedes_binding(tmp_path, change):
+    quote, args, book, manifest, part = _prepare(tmp_path, "cell", closeout=True, origin=3 * H)
+    spec = _spec(args, book, manifest, part)
+    window = dict(id="forward", phase="FORWARD", start=part.window.start,
+                  end=part.window.end, contract=spec["contract"])
+    if change != "missing":
+        window["capacity"] = dict(CAPACITY)
+    if change == "bars":
+        window["capacity"]["bars"] = 1
+    if change == "changed":
+        spec["forecast_cycles"] = 1
+    if change == "boolean":
+        spec["forecast_attempts"] = True
+    if change == "unknown":
+        spec["forecast_bar"] = 1
+    log = _one_chain(tmp_path / "chain.sqlite", spec, window)
+    tip = log.tip()
+    with pytest.raises(ValueError, match="capacity"):
+        run_linked_forward(log, spec, book=book, quote=quote, now=quote.stamp.received_time_ms,
+                           chain_tip=tip, **args)
+    assert log.tip() == tip and not args["gate"].status().attempts
+    assert not list(args["artifacts"].iterdir()) and not list(args["root"].parent.glob(".*.claim"))
+
+
+@pytest.mark.parametrize(("field", "limit", "repeated"), [
+    ("claim_bytes", 64, False), ("terminal_bytes", 64, False),
+    ("terminal_bytes", 2048, False), ("archive_bytes", 1, False),
+    ("archive_bytes", 1, True), ("cycles", 1, True),
+])
+def test_forward_capacity_overrun(tmp_path, field, limit, repeated):
+    quote, args, book, manifest, part = _prepare(
+        tmp_path, "cell", origin=3 * H, closeout=not repeated, repeated=repeated)
+    spec = _spec(args, book, manifest, part)
+    capacity = CAPACITY | {field: limit}
+    window = dict(id="forward", phase="FORWARD", start=part.window.start,
+                  end=part.window.end, contract=spec["contract"], capacity=capacity)
+    log = _one_chain(tmp_path / "chain.sqlite", spec, window)
+    tip = log.tip()
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        run_linked_forward(log, spec, book=book, quote=quote, now=quote.stamp.received_time_ms,
+                           chain_tip=tip, **args)
+    status = args["gate"].status()
+    if limit == 64:
+        assert log.tip() == tip and not status.attempts
+        assert not list(args["artifacts"].iterdir())
+        return
+    assert status.attempts == 1 and status.halted
+    state = log.verify()["chains"][spec["strategy"], "BASE", spec["account"]]
+    assert state["open"]["capacity"] == capacity and not state["slots"]
+    artifact, = args["artifacts"].iterdir()
+    body = json.loads(artifact.read_bytes())
+    assert artifact.stat().st_size <= capacity["terminal_bytes"]
+    assert body["reason"] == "explicit capacity stop" and body["outcome"] == "FAILED"
+    assert body["unresolved"] and "cash" not in body
+    if field == "archive_bytes":
+        with args["gate"]._transaction() as db:
+            table = db.execute("SELECT 1 FROM sqlite_master WHERE name='cycle_archive'")
+            assert not table.fetchone()

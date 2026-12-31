@@ -128,6 +128,8 @@ def classify_terminal(body):
         return "protective_halt"
     if reason in ("unresolved exposure", "unresolved contract expiry"):
         return "unresolved_exposure"
+    if reason == "explicit capacity stop":
+        return "capacity_stop"
     if reason == "replay timeout":
         return "integrity_failure"
     if reason == "replay validation failed":

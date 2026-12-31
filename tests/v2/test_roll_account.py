@@ -6,7 +6,8 @@ from decimal import Decimal
 from fractions import Fraction
 
 import pytest
-from test_account_chain import _chain, _template, _window
+from test_account_chain import _chain, _template
+from test_account_chain import _window as _plain_window
 from test_trial_entry import H, _management_exits
 from test_trial_run import args_for
 
@@ -21,6 +22,12 @@ from grog.v2.trial_run import authenticate_opening, run_registered_forward, run_
 
 SPAN = 116
 GENESIS = Fraction(100000)
+
+
+def _window(name, start, end, contract):
+    return dict(_plain_window(name, start, end, contract),
+                capacity=dict(attempts=1, cycles=2, bars=128, archive_bytes=262144,
+                              terminal_bytes=65536, claim_bytes=4095))
 
 
 def _money(cash):
@@ -114,6 +121,8 @@ def test_controller_carries_the_session_and_the_roll(tmp_path, monkeypatch):
         assert binding["snapshot"]["ask"] == args["snapshot"].ask
         assert binding["observed"] == args["snapshot"].observed
         assert binding["phase"] == "FORWARD"
+        assert binding["trial_claim"] == args["_expected_claim"]
+        assert binding["capacity"] == args["capacity"] == windows[state["index"]]["capacity"]
         return original(**args)
 
     monkeypatch.setattr(trial_run, "run_trial", checked)
@@ -317,3 +326,81 @@ def test_carry_rejects_altered_mark_evidence(tmp_path, tamper):
             db.execute("UPDATE audit SET reason=? WHERE seq=?", (json.dumps(row), bound_seq))
     with pytest.raises(ValueError, match="marked path mismatch|mark reasons"):
         opening()
+
+
+@pytest.mark.parametrize("change", [
+    {"count": -1}, {"count": 999999}, {"tip": "z" * 64}, {}, None, ["invalid"],
+])
+def test_terminal_rejects_inconsistent_mark_evidence(tmp_path, change):
+    args, manifest, _ = _forward_fixture(tmp_path, closeout=True)
+    body = _body(args, run_trial(**args))
+    plan = args["registry"].plan
+    trial_run._validate_terminal(body, manifest, plan)
+    body["mark_evidence"] = {**body["mark_evidence"], **change} if (
+        isinstance(change, dict) and change) else change
+    with pytest.raises(ValueError, match="mark evidence"):
+        trial_run._validate_terminal(body, manifest, plan)
+
+
+def test_chain_rejects_missing_binding_for_v2_rows(tmp_path):
+    args, _, window = _forward_fixture(tmp_path, closeout=True)
+    body = _body(args, run_trial(**args))
+    gate = args["gate"]
+    history = trial_run.read_history(gate, expected_tip=body["archive"])
+    del body["mark_evidence"]
+    with pytest.raises(ValueError, match="bound mark mismatch"):
+        trial_run._chain_marks(gate, gate.policy.book, history.cash, window["start"],
+                               window["end"], body=body, history=history)
+
+
+def test_claimed_marks_cannot_fall_back_to_legacy(tmp_path):
+    args, manifest, window = _forward_fixture(tmp_path, closeout=True)
+    body = _body(args, run_trial(**args))
+    gate = args["gate"]
+    history = trial_run.read_history(gate, expected_tip=body["archive"])
+    del body["mark_evidence"]
+    with gate._transaction() as db:
+        assert db.execute("""DELETE FROM audit WHERE reason LIKE '["mark-v2",%'""").rowcount
+
+    def path():
+        return trial_run._chain_marks(gate, gate.policy.book, history.cash, window["start"],
+                                      window["end"], body=body, history=history)
+
+    with pytest.raises(ValueError, match="mark evidence"):
+        trial_run._validate_terminal(body, manifest, args["registry"].plan)
+    with pytest.raises(ValueError, match="bound mark mismatch"):
+        path()
+    # Simulate a pre-declaration artifact at the reader boundary only.
+    assert body.pop("mark_schema") == "mark-v2"
+    assert path()[-1][1] == history.cash
+
+
+def test_later_missing_forecast_stops_before_first_factory(tmp_path):
+    args, record, window = _forward_fixture(tmp_path, time_stop=True)
+    later = _window("later", window["end"], window["end"] + H, window["contract"])
+    later.pop("capacity", None)
+    log = _forward_log(tmp_path, args, record, (window, later))
+    tip = log.tip()
+
+    def unexpected(_):
+        pytest.fail("opened a study with an unbudgeted later window")
+
+    with pytest.raises(ValueError, match="capacity"):
+        run_registered_forward(log, [unexpected, unexpected])
+    assert log.tip() == tip
+
+
+def test_registered_capacity_stop_retains_incident(tmp_path):
+    args, record, window = _forward_fixture(tmp_path, closeout=True)
+    window["capacity"]["archive_bytes"] = 1
+    log = _forward_log(tmp_path, args, record, (window,))
+    receipts, made, tip = run_registered_forward(log, [lambda _: args])
+    receipt, = receipts
+    assert receipt.outcome is Outcome.FAILED and receipt.reason == "explicit capacity stop"
+    body = _body(made[0], receipt)
+    assert body["terminal_class"] == "capacity_stop" and "cash" not in body
+    row = log.verify()["chains"][args["strategy"].key, "BASE", "A"]
+    assert row["open"]["trial_claim"] == body["claim"] and not row["slots"]
+    assert tip == log.tip() and args["gate"].status().halted
+    with pytest.raises(ValueError, match="partial path"):
+        log.performance_curve(args["strategy"].key, "BASE")

@@ -225,7 +225,8 @@ def read_history(gate: Gate, *, expected_tip: str) -> History:
         return _load(db, gate, expected_tip)
 
 
-def archive_cycle(life: Lifecycle, proof: Proof, *, expected_tip: str) -> History:
+def archive_cycle(life: Lifecycle, proof: Proof, *, expected_tip: str,
+                  archive_limit=None) -> History:
     """Copy the current proven flat cycle atomically; no order state is cleared.
 
     A later observation can make this historical checkpoint stale. Never use it
@@ -234,10 +235,10 @@ def archive_cycle(life: Lifecycle, proof: Proof, *, expected_tip: str) -> Histor
     gate = life.gate
     with gate._transaction() as db:
         history = _load(db, gate, expected_tip)
-        return _archive(db, life, proof, history)
+        return _archive(db, life, proof, history, archive_limit=archive_limit)
 
 
-def _archive(db, life, proof, history):
+def _archive(db, life, proof, history, *, archive_limit=None):
     gate = life.gate
     cycle = life._closed_cycle(db, proof)
     body = _body(db, cycle)
@@ -250,6 +251,9 @@ def _archive(db, life, proof, history):
     size = db.execute(
         "SELECT coalesce(sum(length(body)),0) FROM cycle_archive"
     ).fetchone()[0] if history.cycles else 0
+    if archive_limit is not None:
+        _require(type(archive_limit) is int and size + len(body) <= archive_limit,
+                 "explicit capacity stop")
     _require(size + len(body) <= MAX_ARCHIVE_BYTES, "archive storage bound")
     seq = len(history.cycles) + 1
     chain = _chain(history.tip, seq, life.token, body)

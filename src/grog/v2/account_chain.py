@@ -30,13 +30,19 @@ def _money(value):
 
 
 def _window(item):
-    _require(set(item) == {"id", "phase", "start", "end", "contract"}, "chain window")
+    fields = {"id", "phase", "start", "end", "contract"}
+    _require(set(item) in (fields, fields | {"capacity"}), "chain window")
     start, end = item["start"], item["end"]
     _require(type(start) is int and type(end) is int and 0 <= start < end, "chain window")
     _require(item["phase"] in ("TRAIN", "FORWARD"), "chain phase")
     _require(type(item["id"]) is str and item["id"] and type(item["contract"]) is str, "window")
-    return {"id": item["id"], "phase": item["phase"], "start": start, "end": end,
-            "contract": item["contract"]}
+    # Keep old templates readable without manufacturing an execution budget.
+    window = dict(item)
+    if "capacity" in item:
+        from grog.v2.path_exercise import window_capacity
+
+        window["capacity"] = window_capacity(item["capacity"])
+    return window
 
 
 def make_template(body):
@@ -239,7 +245,14 @@ class ChainLog:
         snapshot = derive_snapshot(book, (), quote, spec["policy_key"], 0, observed)
         if supplied is not None:
             _require(supplied == snapshot, "snapshot oracle")
+        provenance = {}
+        for field in ("trial_claim", "opening_quote"):
+            if field in spec:
+                _pin(spec[field])
+                provenance[field] = spec[field]
         return {"schema": "study-child-v1", "chain": list(key), "window": window["id"],
+                **provenance,
+                **({"capacity": window["capacity"]} if "capacity" in window else {}),
                 "phase": window["phase"], "start": window["start"], "observed": observed,
                 "predecessor": spec["predecessor"], "book_scope": book.scope,
                 "policy_key": spec["policy_key"], "snapshot": snapshot,
@@ -329,6 +342,8 @@ def _apply(state, event, tip):
     kind = event["schema"]
     if kind == "study-child-v1":
         _require(chain["open"] is None, "open binding")
+        window = chain["windows"][chain["index"]]
+        _require(event.get("capacity") == window.get("capacity"), "capacity binding")
         chain["open"] = event
         return
     if kind == "study-terminal-v1":

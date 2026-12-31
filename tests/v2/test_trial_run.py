@@ -411,3 +411,53 @@ def test_one_filled_cell_bounds_the_unreplayed_roster(tmp_path):
     assert budget["replayed"] is False and budget["chunking"] is False
     assert budget["cells"] == 624 and budget["admitted"] == 1
     assert budget["status"] == "explicit capacity stop"
+
+
+@pytest.mark.parametrize("mutation", ["strip", "extra", "idle", "idle_peak"])
+def test_prepared_restart_rejects_changed_store(tmp_path, mutation):
+    from grog.v2 import trial_run
+
+    changes = {"breakout": False} if mutation.startswith("idle") else {"closeout": True}
+    args = args_for(tmp_path, **changes)
+    prepared = prepare_trial(**args)
+    assert prepared.receipt.outcome is Outcome.COMPLETE
+    gate = args["gate"]
+    before = gate.status().attempts
+    with gate._transaction() as db:
+        if mutation == "strip":
+            assert db.execute("""DELETE FROM audit WHERE reason LIKE '["mark-v2",%'""").rowcount
+        elif mutation == "extra":
+            gate._audit(db, "unexpected restart event", db.execute(
+                "SELECT max(at) FROM audit").fetchone()[0])
+        elif mutation == "idle_peak":
+            db.execute("UPDATE control SET peak=peak+1")
+        else:
+            db.execute("UPDATE control SET halted=1")
+    options = {k: args[k] for k in ("registry", "attempt", "expected_tip", "artifacts", "gate")}
+    for _ in range(2):
+        with pytest.raises(ValueError, match="prepared store"):
+            trial_run.recover_trial(**options)
+        assert gate.status().halted and gate.status().attempts == before
+        assert args["registry"].view(args["expected_tip"]).attempts[0].outcome is None
+
+
+def test_idle_preparation_recovers_once(tmp_path):
+    from grog.v2 import trial_run
+
+    args = args_for(tmp_path, breakout=False)
+    prepared = prepare_trial(**args)
+    options = {k: args[k] for k in ("registry", "attempt", "expected_tip", "artifacts", "gate")}
+    assert trial_run.recover_trial(**options) == prepared.receipt
+    assert args["gate"].status().attempts == 0
+
+
+def test_direct_finish_checks_original_store(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    prepared = prepare_trial(**args)
+    gate = args["gate"]
+    with gate._transaction() as db:
+        db.execute("UPDATE control SET peak=peak+1")
+    with pytest.raises(ValueError, match="prepared store"):
+        commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
+    assert gate.status().halted
+    assert args["registry"].view(prepared.before).attempts[0].outcome is None
