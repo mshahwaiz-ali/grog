@@ -219,6 +219,22 @@ def ingest(path: Path, manifest: Manifest, source: BinaryIO) -> dict:
 
 def verify(path: Path, manifests: Iterable[Manifest]) -> dict:
     """Rebuild on disposable disk from stored frames and independently supplied segment pins."""
+    return _verify(path, manifests, max_bars=None)[0]
+
+
+def verify_bars(path: Path, manifests: Iterable[Manifest], *, max_bars: int) -> tuple[dict, tuple]:
+    """Return checkpoint and bounded bar rows from the same verified read transaction.
+
+    Nothing is returned until all deliveries, segment seals, state and bars match
+    the independent replay. The caller never reads an unchecked later projection.
+    """
+    if type(max_bars) is not int or max_bars < 1:
+        raise ValueError("positive projection bound required")
+    return _verify(path, manifests, max_bars=max_bars)
+
+
+def _verify(path, manifests, *, max_bars):
+    bars = []
     with (
         closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db,
         db,
@@ -261,4 +277,8 @@ def verify(path: Path, manifests: Iterable[Manifest]) -> dict:
                 for actual, expected in zip_longest(db.execute(query), replay.execute(query)):
                     if actual != expected:
                         raise ValueError(f"{table} divergence")
-        return asdict(final)
+                    if table == "bars" and max_bars is not None:
+                        if len(bars) >= max_bars:
+                            raise ValueError("verified bar projection exceeds bound")
+                        bars.append(actual)
+        return asdict(final), tuple(bars)
