@@ -33,6 +33,19 @@ def _hash(value):
     return sha256_hex(canonical_json(value).encode("ascii"))
 
 
+def input_pin(digests):
+    """Preserve a one-file digest. A multi-segment set has its own versioned pin."""
+    if type(digests) is not tuple or not digests:
+        raise ValueError("segment digests")
+    for item in digests:
+        _pin(item)
+    if len(set(digests)) != len(digests):
+        raise ValueError("repeated segment")
+    if len(digests) == 1:
+        return digests[0]
+    return _hash(["segment-set-v1", digests])
+
+
 def _pin(value, lengths=(64,)):
     if (type(value) is not str or len(value) not in lengths
             or set(value) - set("0123456789abcdef")):

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from grog.v2.boundary import Manifest as B1Manifest
 from grog.v2.domain import QuoteEvent, _digest, _wire_decimal
 from grog.v2.ingest import MAX_LINE, _decode, ingest, open_verified_replay, verify_bars
-from grog.v2.research import Evidence, Registry, Window, open_development
+from grog.v2.research import Evidence, Registry, Window, input_pin, open_development
 from grog.v2.strategy import HOUR, MAX_BARS, Bar, DecisionFeatures, DecisionFrame, SessionWindow
 
 
@@ -147,7 +147,7 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
     if (registered.evidence is not Evidence.SYNTHETIC
             or policy != plan.scope or calendar != plan.calendar
             or dict(registered.pins)["contract"] != contract_pin(source)
-            or source.input_sha256 != partition.digest):
+            or input_pin((source.input_sha256,)) != partition.digest):
         raise ValueError("B1 input differs from registered synthetic scope")
     if not max(c.valid_from, c.known_at) <= window.start < window.end <= c.valid_until:
         raise ValueError("partition crosses contract validity or known-at boundary")

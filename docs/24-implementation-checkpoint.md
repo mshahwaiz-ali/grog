@@ -8,7 +8,9 @@ Parent 40f025373ac964d754da6ae973793237ad2df34e. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** The checked fixture now applies the same
 stressed-floor reduction as the lifecycle, using the reserved account
 baselines. The registered spike reconciles and finishes REJECT with reason
-halted. It is not qualified. Single-segment partition identity is unchanged.
+halted. It is not qualified. input_pin preserves a one-file digest and assigns segment-set-v1 only to
+more than one segment. The epoch loader still accepts the one-file form.
+A multi-segment reader is not implemented.
 Multi-segment inputs, walk-forward orchestration, measured replay and
 combined regression remain open. Continue those items. Preserve five stashes.
 

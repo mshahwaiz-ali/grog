@@ -37,6 +37,16 @@ def registry(tmp_path):
     return r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
 
 
+def test_one_segment_keeps_its_historical_digest():
+    one = digest(TRAIN)
+    assert r.input_pin((one,)) == one
+    combined = r.input_pin((one, digest(FORWARD)))
+    assert combined not in (one, digest(FORWARD))
+    assert r.input_pin((one, digest(FORWARD))) == combined
+    with pytest.raises(ValueError, match="repeated segment"):
+        r.input_pin((one, one))
+
+
 def test_append_reopen_and_all_outcomes(registry):
     assert registry.view(PLAN.key).attempts == ()
     tip = registry.begin(BASE, expected_tip=PLAN.key)
