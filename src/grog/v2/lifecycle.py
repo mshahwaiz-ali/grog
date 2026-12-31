@@ -32,6 +32,7 @@ class Action(StrEnum):
     EXPIRED = "EXPIRED"
     REPLACE_REQUEST = "REPLACE_REQUEST"
     REPLACED = "REPLACED"
+    REPLACE_SUPERSEDED = "REPLACE_SUPERSEDED"
     REPLACE_REJECTED = "REPLACE_REJECTED"
     EXIT = "EXIT"
     STOP = "STOP"
@@ -152,17 +153,23 @@ def _step(v, e, o):
     sign = 1 if o.side == "BUY" else -1
     if a is Action.REPLACE_REQUEST:
         _require(
-            v.stop and v.position and e.stop and not v.replacement and not e.protected,
+            v.stop and v.position and e.stop and not v.replacement and not e.protected
+            and not v.triggered and v.reduce_at is None,
             "replacement",
         )
         _require((e.stop - v.stop) * sign > 0, "stop widening")
         return replace(v, replacement=e.stop)
+    if a is Action.REPLACE_SUPERSEDED:
+        _require(v.replacement is not None and v.triggered and v.position
+                 and v.protected == abs(v.position), "replacement not superseded")
+        return replace(v, replacement=None)
     if a is Action.REPLACE_REJECTED:
         _require(v.replacement is not None, "no pending replacement")
         return replace(v, replacement=None, breach=True)
     if a is Action.REPLACED:
         _require(
-            v.replacement and e.stop == v.replacement and e.protected == abs(v.position),
+            not v.triggered and v.replacement and e.stop == v.replacement
+            and e.protected == abs(v.position),
             "unconfirmed replacement",
         )
         return replace(v, stop=e.stop, protected=e.protected, replacement=None)

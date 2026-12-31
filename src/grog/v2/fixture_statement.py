@@ -93,8 +93,11 @@ class FixtureStatement:
 
     def confirm(self, at):
         _require(self.replace_at == at and self.replacement is not None
-                 and self.proof.position and not self.triggered, "replacement not due")
-        state, report = self._report(Action.REPLACED, at, stop=self.replacement)
+                 and self.proof.position, "replacement not due")
+        if self.triggered:
+            state, report = self._report(Action.REPLACE_SUPERSEDED, at)
+        else:
+            state, report = self._report(Action.REPLACED, at, stop=self.replacement)
         return replace(state, replacement=None, replace_at=None), report
 
     def reduce(self, at):

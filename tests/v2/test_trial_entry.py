@@ -20,7 +20,8 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
-          checked=False, early=False, closeout=False, partial=False, tie=False, trailing=False):
+          checked=False, early=False, closeout=False, partial=False, tie=False,
+          trailing=False, race_depth=None):
     end = (102 if repeated or trailing else 101) * H
     cutoff = 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = (SessionWindow(0, end, cutoff),)
@@ -43,6 +44,9 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                           (101 * H + 1, 111), (101 * H + 4, 111)):
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
+    if race_depth is not None:
+        events[-2] = replace(events[-2], bid_ticks=90, ask_ticks=91, bid_size_steps=race_depth)
+        events[-1] = replace(events[-1], bid_ticks=125, ask_ticks=126)
     if repeated:
         later = [(100 * H + 5, 100), (100 * H + 7, 120), (101 * H, 120),
                  (101 * H + 4, 120)]
@@ -261,3 +265,21 @@ def test_registered_trailing_effective_only_after_ack(tmp_path):
         actions = [Report.decode(body).action for _, body in h.cycles[0].reports]
         assert actions == [Action.ACK, Action.ENTRY, Action.REPLACE_REQUEST,
                            Action.REPLACED, Action.STOP]
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_old_stop_wins_inflight_replace(tmp_path, depth):
+    _, args = setup(tmp_path, checked=True, trailing=True, race_depth=depth)
+    with open_first(**args) as (life, steps):
+        states = [steps.match() for _ in steps]
+        prior, triggered, final = states[-3:]
+        assert prior.replacement and prior.stop > 90
+        assert triggered.position == 2 - depth and not final.position
+        if depth < 2:
+            assert triggered.triggered and triggered.stop == prior.stop
+        h = archive_cycle(life, steps.statement.proof, expected_tip=genesis(life.gate.policy))
+        actions = [Report.decode(body).action for _, body in h.cycles[0].reports]
+        assert Action.REPLACED not in actions
+        assert actions.count(Action.REPLACE_SUPERSEDED) == int(depth < 2)
+        assert actions[-1] == Action.STOP
+        assert sum(f.steps for f in h.facts) == 0

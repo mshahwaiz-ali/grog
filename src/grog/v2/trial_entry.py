@@ -19,7 +19,7 @@ from grog.v2.strategy import Action, Strategy, decide
 def simulator_pin(friction, short_allowed, *, checked=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
-    model = "checked-h1-v3" if checked else "first-h1-v1"
+    model = "checked-h1-v4" if checked else "first-h1-v1"
     return _digest([model, asdict(friction), short_allowed])
 
 

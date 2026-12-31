@@ -68,3 +68,20 @@ def test_missing_management_state_cannot_reset_timer(tmp_path):
         db.execute("DELETE FROM management")
     with pytest.raises(ValueError, match="missing management"):
         step(life, now=1004, clock_seq=2, clock_tip=SCOPE)
+
+
+def test_no_supersession_without_trigger(tmp_path):
+    life = opened(tmp_path)
+    life.apply(Report(life.token, 3, 1003, Action.REPLACE_REQUEST, stop=10050))
+    with pytest.raises(ValueError, match="not superseded"):
+        life.apply(Report(life.token, 4, 1004, Action.REPLACE_SUPERSEDED))
+    assert life.gate.status().halted and life.view().stop == 10000
+
+
+def test_no_late_replacement_after_trigger(tmp_path):
+    life = opened(tmp_path)
+    life.apply(Report(life.token, 3, 1003, Action.REPLACE_REQUEST, stop=10050))
+    assert life.quote(MANIFEST, quote(2, 1004, 9999, 10000, 0)).triggered
+    with pytest.raises(ValueError, match="unconfirmed replacement"):
+        life.apply(Report(life.token, 5, 1005, Action.REPLACED, stop=10050, protected=2))
+    assert life.gate.status().halted and life.view().stop == 10000
