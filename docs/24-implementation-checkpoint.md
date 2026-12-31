@@ -103,3 +103,5 @@ Repeated registered H1 decisions from 5ce2c44 passed 44 focused tests. See [31](
 S1 comparator eligibility from 5569353 passed 10 focused checks. Frozen V1 unchanged. See [31](31-b3a.md).
 
 Profiled clock supervision from 9abf088 passed 64 focused checks. Dispatcher invocation remains required. See [31](31-b3a.md).
+
+Registered expiry and freshness dispatch from 4daef0b passed 26 focused checks after fixing an obsolete flat timer. [31](31-b3a.md) preserves negative evidence.

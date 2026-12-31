@@ -19,13 +19,15 @@ from grog.v2.trial_entry import open_first, simulator_pin
 F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 
 
-def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False):
+def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False):
     end = (102 if repeated else 101) * H
     sessions = (SessionWindow(0, end, end - 100),)
     events = [replace(tick(i + 1, i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
     events.extend(replace(tick(100 + i, 100 * H + 1 + i, 110 if breakout else 100),
                           bid_size_steps=2, ask_size_steps=2) for i in (2, 3))
+    if silence:
+        events.append(replace(tick(104, 100 * H + 30, 110), bid_size_steps=2, ask_size_steps=2))
     if repeated:
         later = [(100 * H + 5, 100), (100 * H + 7, 120), (101 * H, 120),
                  (101 * H + 4, 120)]
@@ -120,3 +122,25 @@ def test_repeated_registered_decisions(tmp_path):
         assert not current.quote(args["source"], step.observation).position
         assert current.quote(args["source"], next(steps).observation).position == 2
         assert not tuple(steps)
+
+
+def test_scheduled_timeout_precedes_next_quote(tmp_path):
+    q, args = setup(tmp_path, silence=True)
+    with open_first(**args) as (life, steps):
+        life.apply(Report(life.token, 1, q.stamp.received_time_ms, Action.ACK))
+        for _ in range(2):
+            life.quote(args["source"], next(steps).observation)
+        assert life.view().position == 2
+        fresh = next(steps)
+        v = life.view()
+        assert v.reduce_at == 100 * H + 15 and v.position == 2 and life.gate.status().halted
+        assert life.quote(args["source"], fresh.observation).position == 0
+
+
+def test_eof_does_not_create_timer_or_fill(tmp_path):
+    q, args = setup(tmp_path)
+    with open_first(**args) as (life, steps):
+        life.apply(Report(life.token, 1, q.stamp.received_time_ms, Action.ACK))
+        for step in steps:
+            v = life.quote(args["source"], step.observation)
+        assert life.view() == v and v.position == 2 and v.reduce_at is None

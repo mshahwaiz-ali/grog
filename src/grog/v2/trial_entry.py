@@ -64,6 +64,34 @@ def _duplicate(life, source, q):
         raise
 
 
+class _Schedule:
+    """Advance only through observed receipt time. No synthetic tail at EOF."""
+
+    def __init__(self, age, trigger, expiry):
+        self.age = age
+        self.expiry = expiry
+        self.timeout = trigger.stamp.event_time_ms + age + 1
+
+    def before(self, life, q, *, duplicate=False):
+        now = q.stamp.received_time_ms
+        due = {t for t in (self.expiry, self.timeout) if t is not None and t <= now}
+        for at in sorted(due):
+            state = life.view()
+            if state.unknown or state.pending or state.position:
+                life.supervise_clock(at)
+            if at == self.expiry:
+                self.expiry = None
+            if at == self.timeout:
+                self.timeout = None
+        if not duplicate:
+            self.timeout = q.stamp.event_time_ms + self.age + 1
+
+    def stream(self, steps, active):
+        for step in steps:
+            self.before(active(), step.observation)
+            yield step
+
+
 class _Remaining:
     """Only the most recently yielded decision may rotate a proven flat cycle."""
 
@@ -118,9 +146,15 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                                expected_tip=archive_tip)
         gate.dispatch(rotated.token, order, rotated.snapshot, now)
         life = Lifecycle(gate, rotated.token)
+        schedule.expiry = order.expiry
         return life, rotated.history
+
+    def active():
+        return life
+
     def on_duplicate(q):
         if life is not None:
+            schedule.before(life, q, duplicate=True)
             _duplicate(life, source, q)
 
     with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
@@ -155,7 +189,9 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 gate._audit(db, canonical_json(["trial-v1", attempt, intent.identity, token]), now)
             gate.dispatch(token, order, bound, now)
             life = Lifecycle(gate, token)
-            remaining = _Remaining(steps, rotate)
+            age = min(friction.max_age_ms, gate.policy.max_age)
+            schedule = _Schedule(age, q, order.expiry)
+            remaining = _Remaining(schedule.stream(steps, active), rotate)
             try:
                 yield life, remaining
             finally:
