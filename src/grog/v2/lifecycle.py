@@ -259,9 +259,14 @@ class Lifecycle:
         return ctx
 
     def _rebuild(self, db, ctx):
+        latched, incident = db.execute("SELECT latched,incident FROM uncertainty").fetchone()
+        rows = db.execute("SELECT seq,body FROM reports ORDER BY seq")
+        return self._replay(ctx, rows, bool(latched or incident))
+
+    def _replay(self, ctx, rows, unknown, *, prior_facts=None):
+        """Shared ordered report reconstruction; cumulative accounting is opt-in."""
         o, s, at = ctx
         book = self.gate.policy.book
-        latched, incident = db.execute("SELECT latched,incident FROM uncertainty").fetchone()
         v = View(
             self.token,
             0,
@@ -273,12 +278,12 @@ class Lifecycle:
             0,
             s.equity * Fraction(book.quantum),
             o.quantity,
-            bool(latched or incident),
+            unknown,
             at,
         )
         facts = {}
         signatures = {}
-        for seq, body in db.execute("SELECT seq,body FROM reports ORDER BY seq"):
+        for seq, body in rows:
             if seq != v.watermark + 1:
                 v = replace(v, unknown=True)
                 break
@@ -299,7 +304,19 @@ class Lifecycle:
             else:
                 v = _step(v, e, o)
             v = replace(v, watermark=seq, tip=_digest([v.tip, body]), at=e.at)
-        if facts:
+        if prior_facts is not None:
+            prefix = project(book, prior_facts)
+            opening = prefix[-1].cash if prefix else Fraction(book.initial)
+            _require(not prefix or not prefix[-1].position, "prior cycle not flat")
+            _require(v.cash == opening, "cumulative opening cash")
+            _require(
+                not ({f.identity for f in prior_facts} & facts.keys()), "cross-cycle deal identity"
+            )
+            combined = project(book, (*prior_facts, *facts.values()))
+            if combined:
+                _require(combined[-1].position == v.position, "position divergence")
+                v = replace(v, cash=combined[-1].cash)
+        elif facts:
             row = project(book, facts.values())[-1]
             _require(row.position == v.position, "position divergence")
             v = replace(v, cash=v.cash + row.cash - Fraction(book.initial))
@@ -452,40 +469,43 @@ class Lifecycle:
         causal decision after the confirmed flat boundary.
         """
         with self.gate._transaction() as db:
-            ctx, _ = self._context(db)
-            _require(
-                db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone(),
-                "missing lifecycle history",
-            )
-            self._verify_seal(db)
-            v, facts = self._rebuild(db, ctx)
-            self._check_proof(db, v, proof)
-            _require(
-                not v.unknown
-                and not v.breach
-                and not v.pending
-                and not v.position
-                and v.stop is None
-                and not v.protected
-                and v.replacement is None
-                and not v.triggered
-                and v.phase in ("FILLED", "REJECTED", "CANCELLED", "EXPIRED"),
-                "cycle not flat",
-            )
-            _require(
-                db.execute("SELECT token,reserved,notional,margin,state FROM outbox").fetchone()
-                == (self.token, 0, 0, 0, v.phase),
-                "cycle reservation",
-            )
-            last = db.execute(
-                "SELECT seq,at FROM quotes ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            halted = db.execute("SELECT halted FROM control").fetchone()[0]
-            o, s, at = ctx
-            return ClosedCycle(
-                self.gate.policy.book.scope, o, s, at, proof, v.at, last,
-                tuple(facts.values()), bool(halted),
-            )
+            return self._closed_cycle(db, proof)
+
+    def _closed_cycle(self, db, proof):
+        ctx, _ = self._context(db)
+        _require(
+            db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone(),
+            "missing lifecycle history",
+        )
+        self._verify_seal(db)
+        v, facts = self._rebuild(db, ctx)
+        self._check_proof(db, v, proof)
+        _require(
+            not v.unknown
+            and not v.breach
+            and not v.pending
+            and not v.position
+            and v.stop is None
+            and not v.protected
+            and v.replacement is None
+            and not v.triggered
+            and v.phase in ("FILLED", "REJECTED", "CANCELLED", "EXPIRED"),
+            "cycle not flat",
+        )
+        _require(
+            db.execute("SELECT token,reserved,notional,margin,state FROM outbox").fetchone()
+            == (self.token, 0, 0, 0, v.phase),
+            "cycle reservation",
+        )
+        last = db.execute(
+            "SELECT seq,at FROM quotes ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        halted = db.execute("SELECT halted FROM control").fetchone()[0]
+        o, s, at = ctx
+        return ClosedCycle(
+            self.gate.policy.book.scope, o, s, at, proof, v.at, last,
+            tuple(facts.values()), bool(halted),
+        )
 
     def _expire(self, db, ctx, v, now):
         o, _, _ = ctx
