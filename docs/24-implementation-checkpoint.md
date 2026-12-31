@@ -77,3 +77,5 @@ Base `89b7e2d57f6fc09a783d162dd2e0308fbdf3c963`. [29](29-b2c.md) records the N05
 See [31](31-b3a.md) for marked peak and loss latches from c820097 (4 new and 112 related tests). Next is controlled reduction. Offline synthetic only, 8/15 accepted, G01 draft.
 
 Controlled exits from e478b32 passed focused verification in [31](31-b3a.md). Next connect management proposals to OMS. Status unchanged.
+
+Management adapter from 59eafb6 verified in [31](31-b3a.md). Next bind execution friction and partitions. B3a partial, G01 draft.
