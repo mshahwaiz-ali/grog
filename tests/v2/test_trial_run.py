@@ -241,3 +241,94 @@ def test_sealed_digest_rejected_before_artifact_access(tmp_path):
                           "wrong pointer", expected_tip=args["expected_tip"])
     with pytest.raises(ValueError, match="partition cannot"):
         read_receipt(registry, args["attempt"], expected_tip=tip, artifacts=args["artifacts"])
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_restart_claim(tmp_path, monkeypatch, interrupted):
+    from grog.v2 import trial_run
+
+    args = args_for(tmp_path, closeout=True)
+    if interrupted:
+        def crash(*args):
+            raise InterruptedError
+        monkeypatch.setattr(trial_run, "_replay", crash)
+        with pytest.raises(InterruptedError):
+            prepare_trial(**args)
+    else:
+        prepared = prepare_trial(**args)
+    options = {k: args[k] for k in ("registry", "attempt", "expected_tip", "artifacts", "gate")}
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(ValueError, match="recovery binding"):
+        trial_run.recover_trial(**(options | {"artifacts": other}))
+    result = trial_run.recover_trial(**options)
+    if interrupted:
+        assert result.outcome is Outcome.FAILED and args["gate"].status().halted
+        assert args["gate"].status().attempts == 0
+    else:
+        assert result == prepared.receipt and args["gate"].status().attempts == 1
+
+
+def test_registered_train_forward_replay(tmp_path):
+    from grog.v2 import research as r
+    from grog.v2.strategy import SessionWindow
+    from grog.v2.trial_inventory import export_inventory
+
+    calendar = tuple(SessionWindow(start, start + 101 * H, start + 100 * H + 10)
+                     for start in (0, 102 * H))
+    cells = {}
+    manifests = []
+    parts = []
+    for phase, session in zip((r.Phase.TRAIN, r.Phase.FORWARD), calendar, strict=True):
+        args = args_for(tmp_path / phase.value, origin=session.start, phase=phase,
+                        calendar=calendar, closeout=True)
+        registry = args.pop("registry")
+        manifest = registry.view(args.pop("expected_tip")).attempts[0].manifest
+        args.pop("attempt")
+        manifests.append(replace(manifest, attempt=phase.value))
+        parts.append(registry.plan.partition(phase, 0))
+        cells[phase] = args
+    plan = replace(registry.plan, folds=(r.Fold(*parts),))
+    active = r.Registry.create(tmp_path / "walk.grogresearch", plan)
+    tip = plan.key
+    for manifest in manifests:
+        tip = active.begin(replace(manifest, plan=plan.key), expected_tip=tip)
+    folder = tmp_path / "results"
+    folder.mkdir()
+
+    def execute(registry, manifest, before):
+        args = cells[manifest.phase] | {"artifacts": folder}
+        result = run_trial(registry, manifest.key, expected_tip=before, **args)
+        assert result.reason == "reconciled synthetic replay"
+        return result.tip
+
+    tip, results = r.run_registered_walk(active, tip, execute, artifacts=folder)
+    assert len(results) == 2
+    report = export_inventory(active, tip, tmp_path / "walk.jsonl", artifacts=folder)
+    assert report.complete == 2 and report.failed == 0
+
+
+def test_interruption_after_fill_does_not_replay(tmp_path, monkeypatch):
+    from grog.v2 import trial_run
+
+    args = args_for(tmp_path)
+    original = trial_run._publish
+
+    def interrupt(root, body, **kwargs):
+        if root == args["artifacts"]:
+            raise InterruptedError
+        return original(root, body, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trial_run, "_publish", interrupt)
+        with pytest.raises(InterruptedError):
+            prepare_trial(**args)
+    gate = args["gate"]
+    assert gate.status().attempts == 1
+    receipt = trial_run.recover_trial(args["registry"], args["attempt"], gate=gate,
+                                      expected_tip=args["expected_tip"],
+                                      artifacts=args["artifacts"])
+    assert receipt.outcome is Outcome.FAILED and gate.status().halted
+    assert gate.status().attempts == 1
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    assert body["unresolved"] and "cash" not in body and "position" not in body

@@ -685,3 +685,18 @@ def test_registered_s1_keeps_expiry_late_report_and_timeout(tmp_path):
     assert prepared.receipt.reason == "replay timeout"
     assert body["verdict"] == "REJECT" and body["unresolved"] is True and "trips" in body
     assert failed["gate"].status().halted and not body["qualified"]
+
+
+def test_s1_contract_controller_stops_at_incomplete_stream(tmp_path):
+    from grog.v2.trial_run import run_contracts
+
+    events = [replace(tick(n, T10 + n), bid_size_steps=2, ask_size_steps=2) for n in range(1, 4)]
+    options = _bundle(tmp_path, events)
+    options.pop("policy")
+
+    def first(previous):
+        assert previous is None
+        return options
+
+    receipt, = run_contracts([first, first], s1=True)
+    assert receipt.outcome is Outcome.FAILED and options["gate"].status().halted

@@ -1,9 +1,11 @@
 """Bounded registered synthetic H1 runs. No holdout route or qualification verdict."""
 
+import fcntl
 import json
 import os
 import sqlite3
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from hashlib import sha256
@@ -16,13 +18,13 @@ from grog.v2.accounting import Book
 from grog.v2.cycle_history import MAX_CYCLES, archive_cycle, baseline_pair, genesis, read_history
 from grog.v2.cycle_statement import reconcile_archive
 from grog.v2.domain import _digest, exact_units
-from grog.v2.evaluation import summarize
+from grog.v2.evaluation import Friction, Stress, summarize
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require
 from grog.v2.strategy import Action, decide
-from grog.v2.trial_entry import open_first
+from grog.v2.trial_entry import open_first, simulator_pin
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,11 +66,24 @@ def _claim_path(registry, attempt):
     return path.with_name(f".{path.name}.{attempt}.claim")
 
 
-def _claim(registry, attempt, tip, gate, opening, accounts):
+@contextmanager
+def _exclusive(registry):
+    with registry.path.open("rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def _identity(path):
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino]
+
+
+def _claim(registry, attempt, tip, gate, opening, accounts, artifacts, header):
     """Exclusive durable single-host claim. Never clear an interrupted attempt."""
     path = _claim_path(registry, attempt)
     fixtures = _digest([asdict(opening), [asdict(a) for a in accounts]])
-    body = dict(schema="trial-claim-v1", attempt=attempt, plan=registry.plan.key,
+    body = dict(schema="trial-claim-v2", header=header, gate=_identity(gate.path),
+                folder=_identity(artifacts), attempt=attempt, plan=registry.plan.key,
                 before=tip, policy=gate.policy.key, fixtures=fixtures)
     try:
         return _publish(path.parent, body, name=path.name)
@@ -82,9 +97,68 @@ def _verify_claim(registry, key, body):
     _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 4096
              and sha256(data).hexdigest() == body["claim"], "trial claim mismatch")
     claim = json.loads(data)
-    _require(type(claim) is dict and claim.get("schema") == "trial-claim-v1"
+    _require(type(claim) is dict and claim.get("schema") in ("trial-claim-v1", "trial-claim-v2")
              and claim.get("attempt") == key and claim.get("plan") == registry.plan.key
              and claim.get("before") == body.get("registry"), "claim contents")
+
+    _require(claim.get("policy") == body.get("policy")
+             and type(claim.get("fixtures")) is str and len(claim["fixtures"]) == 64
+             and set(claim["fixtures"]) <= set("0123456789abcdef"), "claim provenance")
+    if claim["schema"] == "trial-claim-v2":
+        header = claim["header"]
+        _require("friction" in header and "short_allowed" in header, "missing simulator")
+        _require(all(body.get(k) == v for k, v in header.items() if k != "trips"),
+                 "claimed header mismatch")
+        marker = path.with_suffix(".prepared")
+        _require(marker.is_file() and not marker.is_symlink()
+                 and json.loads(marker.read_bytes()) == _digest_body(body),
+                 "prepared evidence mismatch")
+
+
+def _digest_body(body):
+    return sha256(canonical_json(body).encode("ascii") + b"\n").hexdigest()
+
+
+def _validate_terminal(body, manifest, plan):
+    part = plan.partition(manifest.phase, manifest.fold)
+    pins = dict(manifest.pins)
+    complete = body["outcome"] == Outcome.COMPLETE
+    criterion = "synthetic evidence only" if complete else body["reason"]
+    _require(body.get("stress") in ("BASE", "ADVERSE", "SEVERE")
+             and body.get("evidence") == "SYNTHETIC" and body.get("phase") == manifest.phase
+             and type(body.get("fold")) is int and body["fold"] == manifest.fold
+             and body.get("window") == asdict(part.window)
+             and body.get("input_digest") == part.digest == manifest.input_digest
+             and body.get("profile") == manifest.profile
+             and body.get("strategy") == pins["strategy"]
+             and body.get("policy") == pins["policy"]
+             and body.get("verdict") == ("INSUFFICIENT" if complete else "REJECT")
+             and body.get("criterion") == criterion
+             and type(body.get("trips")) is list, "terminal provenance")
+    if "friction" in body:
+        values = dict(body["friction"])
+        friction = Friction(**(values | {"case": Stress(values["case"])}))
+        s1 = body["schema"] == "checked-s1-result-v1"
+        model = body.get("simulator")
+        _require((s1 and model in ("checked-s1-first-v1", "checked-s1-repeat-v1"))
+                 or (not s1 and model is None), "terminal model")
+        pin = simulator_pin(friction, body["short_allowed"], checked=True, s1=s1,
+                            repeat=model == "checked-s1-repeat-v1")
+        _require(pin == pins["simulator"] and friction.case == body["stress"],
+                 "terminal simulator")
+    if not complete:
+        _require(body.get("halted") is True, "failed trial containment")
+    elif body["reason"] == "no signal":
+        _require(not body["trips"] and "economics" not in body
+                 and not body.get("halted"), "no signal evidence")
+    else:
+        _flat_terminal(body)
+        _require(body["reason"] == "reconciled synthetic replay" and body.get("halted") is False
+                 and body["execution"]["closed"] == len(body["trips"]), "terminal execution")
+        econ = body["economics"]
+        _require(Fraction(econ["opening"]) + Fraction(econ["net"])
+                 == Fraction(econ["closing"]) == Fraction(body["cash"])
+                 == Fraction(body["marks"]["last"]), "terminal cash")
 
 
 def _registered(registry, tip, key):
@@ -109,6 +183,7 @@ def _verify_artifact(artifacts, attempt, receipt, plan):
     data = path.read_bytes()
     _require(sha256(data).hexdigest() == receipt.artifact, "trial artifact mismatch")
     body = json.loads(data)
+    _require(_digest_body(body) == receipt.artifact, "noncanonical artifact")
     _require(type(body) is dict and body.get("schema") in _RESULT_SCHEMAS
              and body.get("attempt") == attempt and body.get("qualified") is False
              and body.get("outcome") == receipt.outcome and body.get("reason") == receipt.reason,
@@ -123,6 +198,9 @@ def read_receipt(registry: Registry, attempt: str, *, expected_tip: str, artifac
     body = _verify_artifact(artifacts, attempt, record, registry.plan)
     _require("claim" in body, "missing claim")
     _verify_claim(registry, attempt, body)
+    _require(registry.finish_predecessors(expected_tip)[attempt] == body["registry"],
+             "terminal predecessor")
+    _validate_terminal(body, record.manifest, registry.plan)
     return Receipt(expected_tip, record.artifact, record.outcome, record.reason)
 
 
@@ -305,7 +383,12 @@ def _terminal_tip(view, attempt, outcome, digest, reason):
     return _digest([view.tip, seq, event])
 
 
-def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, schema, replay):
+def _prepare(registry, *args):
+    with _exclusive(registry):
+        return _prepare_locked(registry, *args)
+
+
+def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, options, schema, replay):
     """Consume a fresh isolated fixture once. Caller retains registry and artifact tips."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is None, "terminal attempt")
@@ -319,17 +402,19 @@ def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, sche
         _require(not db.execute("SELECT 1 FROM audit").fetchone()
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
-    claim = _claim(registry, attempt, expected_tip, gate, options["snapshot"], accounts)
     manifest = record.manifest
     part = registry.plan.partition(manifest.phase, manifest.fold)
-    body = dict(schema=schema, attempt=attempt, registry=expected_tip, claim=claim,
+    body = dict(schema=schema, attempt=attempt, registry=expected_tip,
                 evidence="SYNTHETIC", phase=manifest.phase, fold=manifest.fold,
                 window=asdict(part.window), input_digest=part.digest, profile=manifest.profile,
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
+                friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
                 policy=gate.policy.key, qualified=False, trips=[])
     if schema == "checked-s1-result-v1":
         body["simulator"] = ("checked-s1-repeat-v1" if options["repeat"]
                              else "checked-s1-first-v1")
+    body["claim"] = _claim(registry, attempt, expected_tip, gate, options["snapshot"],
+                           accounts, artifacts, body)
     try:
         outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
     except (ValueError, TimeoutError) as exc:
@@ -347,6 +432,8 @@ def _prepare(registry, attempt, expected_tip, artifacts, accounts, options, sche
                 verdict="INSUFFICIENT" if outcome is Outcome.COMPLETE else "REJECT",
                 criterion="synthetic evidence only" if outcome is Outcome.COMPLETE else reason)
     digest = _publish(artifacts, body)
+    marker = _claim_path(registry, attempt).with_suffix(".prepared")
+    _publish(marker.parent, digest, name=marker.name)
     tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
     return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
 
@@ -411,8 +498,14 @@ def authenticate_opening(registry, attempt, *, expected_tip, artifacts, book, pr
             control_peak = db.execute("SELECT peak FROM control WHERE id=1").fetchone()[0]
             intents = db.execute("SELECT 1 FROM intents").fetchone()
         cash_units = exact_units(book.initial, book.quantum)
-        _require(not intents and control_peak in (0, cash_units), "no-trade peak")
-        peak = daily = weekly = cash_units
+        inherited = prior_gate.carried()
+        if inherited:
+            _require(not intents and control_peak == inherited.peak
+                     and cash_units == inherited.cash, "no-trade peak")
+            peak, daily, weekly = inherited.peak, inherited.daily_base, inherited.weekly_base
+        else:
+            _require(not intents and control_peak in (0, cash_units), "no-trade peak")
+            peak = daily = weekly = cash_units
         halted = False
     else:
         _flat_terminal(body)
@@ -486,6 +579,7 @@ def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> 
         return observed
     _require(_registered(registry, before, key).outcome is None, "already terminal")
     _verify_claim(registry, key, body)
+    _validate_terminal(body, _registered(registry, before, key).manifest, registry.plan)
     predicted = _terminal_tip(view, key, receipt.outcome, receipt.artifact, receipt.reason)
     _require(predicted == receipt.tip, "incorrect terminal tip")
     tip = registry.finish(key, receipt.outcome, receipt.artifact, receipt.reason,
@@ -499,3 +593,78 @@ def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts:
     prepared = prepare_trial(registry, attempt, expected_tip=expected_tip, artifacts=artifacts,
                              accounts=accounts, **options)
     return commit_trial(registry, prepared, artifacts=artifacts)
+
+
+def run_contracts(factories, *, s1=False):
+    """Build one registered H1 or S1 fixture at a time. Stop on any failed terminal."""
+    _require(type(s1) is bool, "contract strategy mode")
+    receipts = []
+    previous = None
+    seen = set()
+    for build in factories:
+        args = build(None if previous is None else dict(previous))
+        gate = args["gate"]
+        book = gate.policy.book
+        identity = book.contract.grid.identity.contract_id
+        _require(identity not in seen, "reused contract")
+        seen.add(identity)
+        expected = None
+        if previous:
+            expected = authenticate_opening(
+                previous["registry"], previous["attempt"], expected_tip=receipts[-1].tip,
+                artifacts=previous["artifacts"], book=book, prior_gate=previous["gate"],
+                now=book.contract.valid_from)
+            _require(expected.rewarm and not expected.halted, "contract transition")
+        _require(gate.carried() == expected, "contract opening mismatch")
+        if s1:
+            prepared = prepare_s1_trial(**args)
+            receipt = commit_trial(args["registry"], prepared, artifacts=args["artifacts"])
+        else:
+            receipt = run_trial(**args)
+        receipts.append(receipt)
+        if receipt.outcome is not Outcome.COMPLETE:
+            break
+        previous = dict(registry=args["registry"], attempt=args["attempt"],
+                        artifacts=args["artifacts"], receipt=receipt, gate=gate)
+    _require(bool(receipts), "empty contract sequence")
+    return tuple(receipts)
+
+
+def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
+    """Recover an unfinished local v2 claim. Never enter the replay engine."""
+    with _exclusive(registry):
+        record = _registered(registry, expected_tip, attempt)
+        _require(record.outcome is None, "terminal attempt")
+        path = _claim_path(registry, attempt)
+        _require(path.is_file() and not path.is_symlink(), "missing claim")
+        raw = path.read_bytes()
+        claim = json.loads(raw)
+        _require(claim["schema"] == "trial-claim-v2" and claim["attempt"] == attempt
+                 and claim["before"] == expected_tip and claim["plan"] == registry.plan.key
+                 and claim["policy"] == gate.policy.key and claim["gate"] == _identity(gate.path)
+                 and not artifacts.is_symlink() and claim["folder"] == _identity(artifacts),
+                 "recovery binding")
+        marker = path.with_suffix(".prepared")
+        _require(not marker.is_symlink(), "invalid preparation")
+        if marker.exists():
+            digest = json.loads(marker.read_bytes())
+            _require(type(digest) is str and len(digest) == 64
+                     and set(digest) <= set("0123456789abcdef"), "invalid digest")
+            artifact = artifacts / digest
+            _require(not artifact.is_symlink() and artifact.is_file()
+                     and artifact.stat().st_size < 2**20, "invalid preparation")
+            body = json.loads(artifact.read_bytes())
+        else:
+            reason = "interrupted trial"
+            _halt(gate, reason)
+            body = dict(claim["header"], claim=sha256(raw).hexdigest(), halted=True,
+                        unresolved=True, outcome=Outcome.FAILED, verdict="REJECT",
+                        reason=reason, criterion=reason)
+            digest = _digest_body(body)
+            if not (artifacts / digest).exists():
+                _publish(artifacts, body)
+            _publish(marker.parent, digest, name=marker.name)
+        outcome, reason = Outcome(body["outcome"]), body["reason"]
+        tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
+        prepared = Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
+        return commit_trial(registry, prepared, artifacts=artifacts)

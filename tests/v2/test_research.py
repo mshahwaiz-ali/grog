@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError, asdict, replace
 from hashlib import sha256
 
 import pytest
@@ -51,7 +51,8 @@ def test_development_cells_are_ordered_and_exclude_holdout():
         r.walk_forward(PLAN, None)
 
 
-def test_registered_walk_keeps_a_failed_forward_cell(tmp_path):
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_registered_walk_keeps_a_failed_forward_cell(tmp_path, incomplete):
     from grog.v2.trial_run import _publish
 
     registry = r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
@@ -68,14 +69,26 @@ def test_registered_walk_keeps_a_failed_forward_cell(tmp_path):
         claim = active.path.with_name(f".{active.path.name}.{attempt.key}.claim")
         claim_hash = _publish(claim.parent, dict(
             schema="trial-claim-v1", attempt=attempt.key, plan=active.plan.key, before=expected,
-            policy="pinned", fixtures="none"), name=claim.name)
-        digest = _publish(folder, dict(
-            schema="checked-h1-result-v1", attempt=attempt.key, qualified=False,
-            outcome=outcome.value, reason=attempt.phase.value, evidence="SYNTHETIC",
-            registry=expected, claim=claim_hash))
-        return active.finish(attempt.key, outcome, digest, attempt.phase.value,
-                             expected_tip=expected)
+            policy=dict(attempt.pins)["policy"], fixtures=digest(b"fixture")), name=claim.name)
+        failed = outcome is r.Outcome.FAILED
+        reason = "FORWARD" if failed else "no signal"
+        part = active.plan.partition(attempt.phase, attempt.fold)
+        body = dict(schema="checked-h1-result-v1", attempt=attempt.key, qualified=False,
+                    outcome=outcome.value, reason=reason, evidence="SYNTHETIC",
+                    registry=expected, claim=claim_hash, policy=dict(attempt.pins)["policy"],
+                    phase=attempt.phase, fold=attempt.fold, window=asdict(part.window),
+                    input_digest=part.digest, profile=attempt.profile, strategy=TRIAL,
+                    stress="BASE", trips=[], halted=failed, verdict="REJECT" if failed
+                    else "INSUFFICIENT", criterion=reason if failed else "synthetic evidence only")
+        if incomplete:
+            del body["window"]
+        artifact = _publish(folder, body)
+        return active.finish(attempt.key, outcome, artifact, reason, expected_tip=expected)
 
+    if incomplete:
+        with pytest.raises(ValueError, match="terminal provenance"):
+            r.run_registered_walk(registry, tip, finish, artifacts=folder)
+        return
     tip, results = r.run_registered_walk(registry, tip, finish, artifacts=folder)
     assert [item[2] for item in results] == [r.Outcome.COMPLETE, r.Outcome.FAILED]
     assert registry.view(tip).attempts[1].reason == "FORWARD"

@@ -23,10 +23,10 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
-          carried_from=None):
+          carried_from=None, contract_id=None, calendar=None):
     end = origin + (102 if repeated or trailing else 101) * H
     cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
-    sessions = (SessionWindow(origin, end, cutoff),)
+    sessions = calendar or (SessionWindow(origin, end, cutoff),)
     events = [replace(tick(i + 1, origin + i * H, 110 if breakout and i >= 99 else 100 + i % 2),
                       bid_size_steps=2, ask_size_steps=2) for i in range(101)]
     events.extend(replace(tick(100 + i, origin + 100 * H + 1 + i, 110 if breakout else 100),
@@ -61,8 +61,15 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
         events[-1] = replace(events[-1], stamp=replace(events[-1].stamp, arrival_sequence=104))
+    changes = {}
+    if contract_id:
+        grid = events[0].grid
+        grid = replace(grid, identity=replace(grid.identity, contract_id=contract_id),
+                       expiry_ms=end)
+        events = [replace(event, grid=grid) for event in events]
+        changes = dict(grid=grid, valid_from=origin, valid_until=end, known_at=origin)
     source = source_for(b"".join(map(wire, events)), sessions, fees="aggregate-half-up-v1",
-                        tax="zero-v1", settlement="variation-v1", margin="fixed-v1")
+                        tax="zero-v1", settlement="variation-v1", margin="fixed-v1", **changes)
     case = Case(tmp_path, events, sessions=sessions, window=r.Window(origin, end),
                 source=source, phase=phase)
     book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,

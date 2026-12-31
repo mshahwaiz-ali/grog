@@ -2,7 +2,18 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — historical peak and recovery containment
+## Current continuation — sequential contracts and interrupted claims
+
+Baseline 807ab8ebf0bb1871959e6719d1f102f0b7360f47. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** See [31](31-b3a.md) for offline
+contract transitions, local v2 claim recovery, receipt verification,
+one H1 train/forward fold and hand-calculated synthetic marks.
+Next expand registered studies across profiles, controls and folds.
+Verify S1 filled contract transitions, explicit expiry events with open
+positions, crash boundaries and independent evidence before acceptance.
+Keep holdout sealed. Preserve all five stashes.
+
+## Prior continuation — historical peak and recovery containment
 
 Parent a1d8b7fdd48226ddfae06df6d42f2b9be68a9d54. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** A later epoch keeps the prior gate's

@@ -332,7 +332,7 @@ class Registry:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
 
-    def _load(self, db, expected_tip):
+    def _load(self, db, expected_tip, *, predecessors=None):
         _pin(expected_tip)
         if (db.execute("PRAGMA application_id").fetchone() != (APP_ID,)
                 or db.execute("PRAGMA user_version").fetchone() != (1,)):
@@ -349,6 +349,8 @@ class Registry:
                 if canonical_json(event) != body:
                     raise ValueError("noncanonical research event")
                 _apply(self.plan, attempts, labels, event)
+                if predecessors is not None and event[0] == "FINISH":
+                    predecessors[event[1][0]] = tip
             except (TypeError, KeyError, ValueError, RecursionError) as exc:
                 raise ValueError("invalid research event") from exc
             tip = _hash([tip, seq, body])
@@ -358,6 +360,13 @@ class Registry:
                 != (self.plan.body, tip) or tip != expected_tip):
             raise ValueError("research plan or independent tip mismatch")
         return attempts, labels, tip, count
+
+    def finish_predecessors(self, expected_tip):
+        """Return the verified pre-FINISH tip for each terminal attempt."""
+        predecessors = {}
+        with self._db() as db:
+            self._load(db, expected_tip, predecessors=predecessors)
+        return predecessors
 
     def view(self, expected_tip: str) -> View:
         with self._db() as db:

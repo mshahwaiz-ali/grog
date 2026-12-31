@@ -180,7 +180,7 @@ def test_cumulative_rounding_and_second_historical_cycle(tmp_path):
     assert legacy.cash == Fraction("99999.98")
     assert cumulative.cash == Fraction("99999.99")
     chain = _chain(history.tip, 2, token, body)
-    extended = _extend(life.gate, history, 2, token, body, chain)
+    extended = _extend(life.gate, history, 2, token, body, chain, (S.daily_base, S.weekly_base))
     assert extended.cash == cumulative.cash and len(extended.facts) == 4
     assert project(BOOK, extended.facts)[-1].cash == extended.cash
     assert len(extended.cycles) == 2 and life.gate.status().attempts == 1
@@ -199,5 +199,6 @@ def test_second_historical_cycle_cannot_reuse_deals_or_reset_baselines(tmp_path,
     history = archive_cycle(life, proof, expected_tip=genesis(P))
     *_, token, body = second_record(life, history, **changes)
     with pytest.raises(ValueError, match=reason):
-        _extend(life.gate, history, 2, token, body, _chain(history.tip, 2, token, body))
+        _extend(life.gate, history, 2, token, body, _chain(history.tip, 2, token, body),
+                (S.daily_base, S.weekly_base))
     assert read_history(life.gate, expected_tip=history.tip) == history

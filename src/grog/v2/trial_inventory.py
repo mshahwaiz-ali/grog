@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 
 from grog.domain.ids import canonical_json
 from grog.v2.research import Evidence, Outcome, Phase, Registry
-from grog.v2.trial_run import _verify_artifact, _verify_claim
+from grog.v2.trial_run import _validate_terminal, _verify_artifact, _verify_claim
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +30,7 @@ def _key(manifest):
     return (manifest.fold, manifest.phase, manifest.profile, dict(manifest.pins)["strategy"])
 
 
-def _result(registry, attempt, artifacts):
+def _result(registry, attempt, artifacts, predecessors):
     if attempt.outcome is None:
         return {"state": "ACTIVE"}
     if attempt.outcome is Outcome.ABORTED:
@@ -44,6 +44,9 @@ def _result(registry, attempt, artifacts):
     if any(body.get(k) != value for k, value in required.items()) or "claim" not in body:
         raise ValueError("trial result outside registered cell")
     _verify_claim(registry, m.key, body)
+    if predecessors[m.key] != body["registry"]:
+        raise ValueError("terminal predecessor")
+    _validate_terminal(body, m, registry.plan)
     if attempt.outcome is Outcome.COMPLETE and body.get("policy") != dict(m.pins)["policy"]:
         raise ValueError("completed result policy mismatch")
     fields = ("verdict", "criterion", "decisions", "execution", "economics", "marks",
@@ -60,6 +63,7 @@ def export_inventory(registry: Registry, expected_tip: str, path: Path, *,
         raise ValueError("inventory JSONL required")
     plan = registry.plan
     view = registry.view(expected_tip)
+    predecessors = registry.finish_predecessors(expected_tip) if artifacts else {}
     groups = defaultdict(list)
     parents = {}
     foreign = 0
@@ -73,7 +77,7 @@ def export_inventory(registry: Registry, expected_tip: str, path: Path, *,
         parents[m.key] = key
         row = dict(ordinal=ordinal, key=m.key, cross_cell_parent=different, **asdict(attempt))
         if artifacts is not None:
-            row["result"] = _result(registry, attempt, artifacts)
+            row["result"] = _result(registry, attempt, artifacts, predecessors)
         groups[key].append(row)
     digest = sha256()
     cells = missing = repeated = 0

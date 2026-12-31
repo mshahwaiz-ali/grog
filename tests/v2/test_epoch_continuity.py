@@ -292,3 +292,48 @@ def test_open_exposure_cannot_start_the_next_epoch(tmp_path):
             args["registry"], args["attempt"], expected_tip=receipt.tip,
             artifacts=args["artifacts"], book=args["gate"].policy.book, prior_gate=args["gate"],
             now=1)
+
+
+def test_contract_sequence(tmp_path):
+    from test_trial_entry import H
+
+    from grog.v2.trial_run import run_contracts
+
+    epochs = []
+
+    def build(previous):
+        i = len(epochs)
+        origin = i * 101 * H
+        if previous:
+            previous["now"] = origin
+        args = args_for(tmp_path / str(i), origin=origin, contract_id=f"X{i}",
+                        initial=Decimal(100000) - Decimal("7.8") * min(i, 3),
+                        carried_from=previous, closeout=i < 3, breakout=i != 3)
+        epochs.append(args)
+        return args
+
+    receipts = run_contracts([build] * 6)
+    assert len(epochs) == len(receipts) == 5
+    assert all(r.outcome is Outcome.COMPLETE for r in receipts[:4])
+    assert receipts[-1].reason == "unresolved exposure"
+    assert epochs[-1]["gate"].status().halted
+    for i, args in enumerate(epochs):
+        body = json.loads((args["artifacts"] / receipts[i].artifact).read_bytes())
+        if i < 3:
+            assert len(body["trips"]) == 1 and body["position"] == 0
+        if i:
+            carried = args["gate"].carried()
+            assert carried.rewarm and carried.peak == 10_000_000
+            assert carried.cash == 10_000_000 - min(i, 3) * 780
+
+
+def test_controller_rejects_overlap_even_with_fresh_gate(tmp_path):
+    from grog.v2.trial_run import run_contracts
+
+    first = args_for(tmp_path / "first", contract_id="ONE", closeout=True)
+    second = args_for(tmp_path / "second", contract_id="TWO", closeout=True,
+                      initial=Decimal("99992.2"))
+    with pytest.raises(ValueError, match="overlapping contract"):
+        run_contracts([lambda _: first, lambda _: second])
+    assert second["gate"].status().attempts == 0
+    assert second["registry"].view(second["expected_tip"]).attempts[0].outcome is None
