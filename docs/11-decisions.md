@@ -6,7 +6,7 @@ Date: 2026-12-31. Authority: owner request for complete research/audit/redesign 
 |---|---|---|
 | V2-01 | Selected | Autonomous entry/management/exit; supersede manual-only product and S1/scalping mandates. Retain V1 legacy behavior until tested migration. |
 | V2-02 | Selected | Linux-native Python modular monolith, one dedicated account/instrument; reuse causal core and SQLite patterns. Simple local deployment beats mandatory GUI/cloud. |
-| V2-03 | Selected | Decimal/integer financial boundaries; NumPy/Polars/Parquet research; SQLite transaction ledger; uv/pytest/Ruff. Lock/test new dependencies during implementation. |
+| V2-03 | Selected / conditional | Decimal/integer financial boundaries; GROG-owned SQLite transaction ledger; uv/pytest/Ruff. CPython 3.13 target subject to integrated qualification; preserve V1 lock. NumPy/Polars/Parquet conditional on measured offline research needs. |
 | V2-04 | Conditional | PMEX first lawful-venue qualification candidate, broker and actual contract unresolved; published Rule Book 5.15(f) requires prior Exchange approval for machine trading. Global XAUUSD reference not equivalent to tradable instrument. |
 | V2-05 | Conditional | Prefer official approved native API; if PMEX broker explicitly supports EA, minimal separate MQL5 bridge under isolated Wine. No assumed retail API/EA permission; no direct native Linux MT5 Python assumption. |
 | V2-06 | Selected | Shared event-driven strategy/risk/OMS and deterministic simulation; broker-authoritative order facts, durable intent/outbox and explicit UNKNOWN state. |
@@ -15,7 +15,7 @@ Date: 2026-12-31. Authority: owner request for complete research/audit/redesign 
 | V2-09 | Selected | Research -> simulation -> shadow -> verified demo -> independent release review. Live order path forbidden until separate lawful authorization and owner approval. |
 | V2-10 | Deferred | ML until baseline and sufficient OOS data; GUI improvements, cloud, multi-account/instrument and active-active deployment not initial scope. |
 | V2-11 | Rejected | Martingale, grid loss recovery, loss-driven risk escalation, unchecked averaging/pyramiding, unknown-data bypass, guaranteed profitability, unlicensed execution or restriction evasion. |
-| V2-12 | Candidate | NautilusTrader first for the [T0 comparison](23-technology.md). LEAN remains conditional. Adopt only after measured results, with custom code limited to proven gaps. |
+| V2-12 | Selected | GROG-owned execution/accounting core; NautilusTrader 1.231.0 isolated comparator only following [T0](25-t0-evaluation.md). LEAN and other frameworks deferred absent new evidence. |
 | V2-13 | Selected | Docs-only atomic reset, retain all existing code, fixtures, tests and history; historic docs pinned to baseline. Do not remove no-trade safeguards from legacy runtime. |
 
 Open decisions/evidence: current venue and account-specific legal eligibility, PMEX broker and automated demo interface, exact instrument metadata/history/fees/margin/quote coverage and rights, protective order behavior, permissible size and liquidity, actual data quality, supported environment/dependencies, validation results and independent reviewer, later funded policy. Record owner-approved changes with date, rationale, affected docs, evidence and requalification implications.
@@ -36,4 +36,8 @@ Retain the existing repository and isolate the V2 path. [20](20-market-decision.
 
 ### V2-16 — T0 reconciliation and single execution authority
 
-T0 is mandatory before accepting B1 or adopting new framework/dependency choices. Preserve the previously published additive B1.1 prototype (d25f3f1) as a candidate, not a completed milestone or a constraint on engine selection. Keep the V1 lock unchanged; CPython 3.13 and NautilusTrader are trial candidates. Initially use SQLite rollback journal and synchronous FULL; WAL requires the measured and safety evidence in 23. Adopt only one execution authority, with an independent test-only accounting oracle and no direct broker bypass. G01 remains a draft preregistration protocol. Evidence and current status are in [24](24-implementation-checkpoint.md).
+T0 was mandatory before accepting B1 or adopting new framework/dependency choices. Preserve the additive B1.1 candidate (d25f3f1) without acceptance. T0 experiments are complete; [25](25-t0-evaluation.md) records positive and negative evidence. GROG owns risk, OMS, ledger and routing, with an independent test-only oracle. Keep the V1 lock unchanged. CPython 3.13 is the V2 target, not a completed migration. SQLite rollback FULL is the tested baseline; evaluate EXTRA and actual disk durability in B2, WAL remains conditional. G01 stays a draft preregistration protocol. Owner approval and docs publication are required before B1 resumes.
+
+### V2-17 — no AI API requirement
+
+Selected, 2026-12-31: deterministic strategies, risk and accounting need no external AI API, agent, inference service or LLM dependency. Exclude such integration from the architecture, roadmap and dependency plan. Offline statistical ML is a separate optional research hypothesis only with adequate point-in-time data and measurable independent OOS benefit. Any future external AI integration needs a new explicit owner request and engineering justification; no order authority.

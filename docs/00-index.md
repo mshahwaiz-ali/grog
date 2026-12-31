@@ -4,7 +4,7 @@ Effective 2026-12-31. The following documents form the active engineering specif
 
 ## Start here
 
-Read [23 Technology decision](23-technology.md) before choosing dependencies. The sequence is B0 → T0 → B1. V0 can run alongside offline work.
+Read [24 Implementation checkpoint](24-implementation-checkpoint.md), [25 T0 evaluation](25-t0-evaluation.md) and [23 Technology decision](23-technology.md). B0 and T0 experiments are complete; B1 is not accepted. Publish the reviewed T0 decision only with owner approval before further B1 work. V0 remains separate.
 
 Read [20 Market decision](20-market-decision.md) for the product and venue choice, [21 First study](21-first-study.md) for the proposed G01 protocol and [22 Chat build](22-chat-build.md) for the next prompt. These supplement the specialized contracts below.
 
@@ -33,6 +33,7 @@ Read [20 Market decision](20-market-decision.md) for the product and venue choic
 | [22 Chat build](22-chat-build.md) | Ordered work cards and handoffs |
 | [23 Technology](23-technology.md) | T0 comparison and execution authority selection |
 | [24 Implementation checkpoint](24-implementation-checkpoint.md) | Current progress, test evidence, unresolved gates and next action |
+| [25 T0 evaluation](25-t0-evaluation.md) | Completed experiments, negative findings, evidence provenance, architecture recommendation and acceptance obligations |
 
 ## Historical material
 

@@ -1,12 +1,12 @@
 # 22 · Build GROG one chat at a time
 
-**Current handoff** — D0 reconciled, B0 baseline passed on owner-reported evidence, T0 next. See [24](24-implementation-checkpoint.md). Retain the previously published B1.1 prototype without accepting or extending it before T0. V0 unverified. No measured edge, authorized demo route or live release. Preserve unpublished work when checking main. Never reset a dirty tree to start a chat.
+**Current handoff** — D0 reconciled, B0 accepted on owner-reported evidence, T0 experiments completed. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md). GROG-owned core selected; Nautilus isolated comparator only. Preserve B1.1 without accepting it. Publish reviewed docs only with owner approval before B1a. V0 unverified; no measured edge, authorized demo route or live release. Preserve unpublished work when checking main. Never reset a dirty tree to start a chat.
 
 ## Historical B0 prompt (already completed; repeat only if baseline changes or evidence is invalidated)
 
 > Work in /home/muhammad-shahwaiz-ali/data_drive/avenor/grog. Read AGENTS.md, docs/00-index.md, docs/22-chat-build.md and the applicable groups in docs/19-module-disposition.md. Execute B0 only. Verify local and remote commits, preserve all changes, inspect dependency and resource limits, and establish the unchanged V1 baseline using the locked environment in disposable local state. Report exact pytest and Ruff outcomes including skips and failures. Do not edit source, tests, dependencies or config, connect to a broker, use credentials, build UI, commit or push. Stop with a handoff and the next eligible card.
 
-## Next chat — T0 (after explicit authorization and host resource preflight)
+## Historical T0 prompt (completed; repeat only to resolve invalidated evidence or a new measured question)
 
 > Run the offline T0 comparison in docs/23-technology.md after reviewing the B0 evidence. Use only disposable isolated environments and synthetic inputs. Preserve the V1 lock, source and tests. Verify exact accounting, order authority, restart and memory behavior. Record evidence and the framework decision in the specified docs. No broker access, real data purchase, live deployment, commit or push. Stop before B1.
 
@@ -20,12 +20,12 @@ These prompts authorize offline work only within the owner's explicit scope. The
 |---|---|---|
 | B0 | Reproducible baseline and path map | Verify interpreter and lock, disposable HOME/data, no broker credentials, memory, test counts and optional UI skips. Investigate failures before migration. |
 | V0 alongside B0–B2 | Evidence register from [20](20-market-decision.md) and [16](16-execution-and-venues.md) | Show exact missing documents and contract economics. Draft enquiries only. Record a rejection if unsupported. |
-| T0 | [Engine selection](23-technology.md) | Compare isolated Nautilus replay with independent expected values. Report exact versions, failures, memory and single-authority decision. No changes to V1 lock. |
-| B1a | Versioned instrument, trading clock, event identity and immutable input manifest | Reject invalid tick, step, FX, expired version, ambiguous times, stale or conflicting duplicates. Verify boundary ticks. |
+| T0 | [Engine selection](25-t0-evaluation.md) | Experiments completed, mixed native results; preserve positive/negative evidence and publish reviewed decision. No V1 lock changes. |
+| B1a | Reuse/characterize preserved candidate; versioned instrument, trading clock, event identity and immutable input manifest | Strict decoding, exact tick/step/FX boundaries, metadata/economic spec separation, expired versions, ambiguous clocks and stale/conflicting duplicates; no broker access; compatibility and combined regression before acceptance. |
 | B1b | Stream synthetic quotes through quality checks and closed H1 bars | Shuffle arrivals, break a sequence, restart and append future data. Compare prefix hashes, explain quarantines and measure peak memory. |
-| B2a | One synthetic round trip from cash through settlement | Independently reconcile long, short, partial, fee rounding, FX change and daily settlement. Check [21](21-first-study.md) worked examples. |
-| B2b | Risk reservations and durable halt | Concurrent intents must not spend one budget twice. Test minimum size, pending exposure, gaps, daily/weekly floors and peak halt across restart. |
-| B2c | Persisted order lifecycle and simulated broker | Replay crash matrix below. Rebuild from storage with identical exposure, fills and charges. |
+| B2a | One synthetic round trip from cash through settlement | Independently reconcile long, short, partials, FX, daily variation margin, aggregate fee rounding, append-only fee correction and no double counting. Check [21](21-first-study.md) and [25](25-t0-evaluation.md). |
+| B2b | Risk reservations and durable halt | Atomic budget reservation and one-use bound authorization; no margin/notional bypass, no unauthorized send. Test minimum size, pending exposure, gaps, daily/weekly floors and peak halt across restart. Recompute after partials/late fills; test all prior probe cases. |
+| B2c | Persisted order lifecycle and simulated broker | Replay crash matrix and T0 lost-ack/fee-conflict cases; UNKNOWN stays latched until definitive reconciliation; reconstruct identical exposure, fills and charges; test storage durability. |
 | B2d | End-to-end offline session and operator controls | Replay a deterministic scripted intent through risk, fill, protection, close, report and restore. Verify no network execution route. Compare hashes and independent ledger. |
 | B3a | Frozen study and strategy unit tests | Generate flat, S2, EMA, momentum and S1 intents from causal inputs. Prove no strategy can submit an order. Seal future partitions and log attempted runs. |
 | B3b | Reproducible result or documented rejection | Require V0-quality historical economics for qualification. Publish every trial, controls, stress and signed holdout access log. Reject or stop if [21](21-first-study.md) fails. |

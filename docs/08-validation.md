@@ -13,6 +13,8 @@ Source inspection is not a passing test. Synthetic tests demonstrate invariant b
 5. Shadow: verified current feed, no broker orders; capture quote, decision, hypothetical latency/cost and data/account conditions; detect divergence and operational faults.
 6. Demo: verified dedicated demo account and adapter; begin with controlled minimal-size lifecycle tests within limits, then autonomous sessions. Reconcile every order/deal/fee/position against independent statement; measure actual latency, spread, fills, slippage, rejects, partials and recovery. No real orders.
 
+T0 results in [25](25-t0-evaluation.md) are isolated synthetic probe evidence, not integrated acceptance. Preserve failing native vectors as B2 regression cases: margin notional veto, daily variation margin, aggregate fractional-cent fee rounding, fee-conflicting redelivery, and lost acknowledgement with no definitive venue reply. Reuse independent expected values, recovery and risk-gate cases; prove all through the actual GROG entry/dispatch/ledger paths. Require transaction and storage failure, one-use authorization and deterministic restart evidence. No need to rerun unchanged T0 probes merely to publish the decision.
+
 Use [G01](21-first-study.md) for the proposed first study. Its additional requirements apply only to that study once frozen.
 
 ## Statistical design

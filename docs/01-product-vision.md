@@ -25,12 +25,12 @@ Build an autonomous quantitative gold trading system that, after explicit mode/a
 
 One dedicated account and one tradable gold instrument initially. PMEX gold futures are a qualification candidate, not a selected broker. XAUUSD reference prices, gold futures and gold CFDs are not interchangeable. Support short positions only when venue/account permits and strategy independently qualifies. Initial research favors lower turnover, transparent strategies over sub-minute latency competition. Capital size, funded risk and broker remain undecided.
 
-No compulsory GUI, social trading, multi-asset diversification, copy trading, AI agent, online retraining, cloud cluster or proprietary high-frequency infrastructure in the first release. No automatic funding/withdrawal, offshore restriction evasion, strategy marketplace or investment service for others.
+No compulsory GUI, social trading, multi-asset diversification, copy trading, AI API or agent integration, online retraining, cloud cluster or proprietary high-frequency infrastructure in the first release. No automatic funding/withdrawal, offshore restriction evasion, strategy marketplace or investment service for others.
 
 ## Modes and releases
 
 RESEARCH and SIMULATION cannot send broker orders. SHADOW observes a real feed and records virtual decisions. DEMO sends orders only through an independently qualified demo adapter and verified account; manual arming authorizes the bounded session, not each trade. LIVE is a separate future release/approval, not a boolean toggle or fallback. See [execution](16-execution-and-venues.md) and [validation](08-validation.md).
 
-Current state: only legacy V1 source exists. No dataset, execution venue, strategy, V2 implementation or profitability is certified by this document.
+Current state: legacy V1 remains intact; an isolated offline V2 domain candidate exists but is unaccepted. T0 experiments completed and the GROG-owned core selected, not implemented. No actual dataset, execution venue, strategy, V2 trading runtime or profitability is certified. See [24](24-implementation-checkpoint.md) and [25](25-t0-evaluation.md).
 
 The local simulator may exercise autonomous entry, management and exit immediately after the internal safety gates are implemented. External demo execution is separately gated by current applicable Exchange and broker authorization; a demo account is not by itself permission for machine trading.
