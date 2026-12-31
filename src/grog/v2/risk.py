@@ -372,7 +372,12 @@ class Gate:
         if existing:
             _require(existing == (canonical_json(asdict(s)),), "state_changed")
             raise ValueError("outstanding_reservation")
+        from grog.v2.execution_profile import read_profile
+
         budget = assess(self.policy, o, s, now)
+        profile = read_profile(db)
+        if profile:
+            profile.check_request(self.policy, o, s, now)
         request = canonical_json(asdict(o))
         snapshot = canonical_json(asdict(s))
         token = _digest([self.policy.key, request, snapshot, now])
@@ -404,6 +409,11 @@ class Gate:
             _require(
                 token == _digest([self.policy.key, request, snapshot, created]), "token mismatch"
             )
+            from grog.v2.execution_profile import read_profile
+
+            profile = read_profile(db)
+            if profile:
+                profile.check_request(self.policy, o, s, now)
             prefix = _active_prefix(db, self, token)
             _require(prefix is None or now == created, "rotated decision clock")
             budget = assess(self.policy, o, s, now)

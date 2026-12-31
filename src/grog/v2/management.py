@@ -7,6 +7,7 @@ from grog.domain.ids import canonical_json
 from grog.v2 import strategy as st
 from grog.v2.accounting import Kind
 from grog.v2.domain import QuoteEvent, _digest, _uint
+from grog.v2.execution_profile import read_profile
 from grog.v2.lifecycle import Action, Lifecycle, Proof, Report, View
 from grog.v2.risk import _require
 
@@ -53,6 +54,9 @@ def _tighten(db, life, ctx, v, intent, quote, now):
     _require(type(quote) is QuoteEvent and latest == (_digest(quote.canonical_record()),)
              and quote.stamp.received_time_ms <= now < intent.expires
              and now - quote.stamp.event_time_ms <= p.max_age, "missing current stop quote")
+    profile = read_profile(db)
+    if profile:
+        quote = profile.observed(quote)
     p.book.price(intent.stop)
     close = quote.bid_ticks if v.position > 0 else quote.ask_ticks
     _require((close - intent.stop) * v.position > 0, "stop already crossed")

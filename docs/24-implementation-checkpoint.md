@@ -79,3 +79,5 @@ See [31](31-b3a.md) for marked peak and loss latches from c820097 (4 new and 112
 Controlled exits from e478b32 passed focused verification in [31](31-b3a.md). Next connect management proposals to OMS. Status unchanged.
 
 Management adapter from 59eafb6 verified in [31](31-b3a.md). Next bind execution friction and partitions. B3a partial, G01 draft.
+
+Execution profile and partition checks from 86eb1a9 passed 228 focused tests. See [31](31-b3a.md). Independent reconciliation and controller orchestration remain open.

@@ -16,6 +16,7 @@ from grog.domain.ids import canonical_json
 from grog.v2.accounting import Fact, Kind, project
 from grog.v2.boundary import Manifest
 from grog.v2.domain import QuoteEvent, _digest, _uint
+from grog.v2.execution_profile import read_profile
 from grog.v2.ledger import _decode
 from grog.v2.risk import Gate, Request, Snapshot, _require, assess
 
@@ -526,6 +527,9 @@ class Lifecycle:
         ).fetchone()
         halted = db.execute("SELECT halted FROM control").fetchone()[0]
         o, s, at = ctx
+        profile = read_profile(db)
+        if profile:
+            profile.window.check_label(at, max(v.at, last[1] if last else at))
         return ClosedCycle(
             self.gate.policy.book.scope, o, s, at, proof, v.at, last,
             tuple(facts.values()), bool(halted),
@@ -683,6 +687,16 @@ class Lifecycle:
                 "INSERT INTO seen VALUES(?,?,?,?)",
                 (q.event_id, q.payload_hash, stamp.source_sequence, stamp.event_time_ms),
             )
+            profile = read_profile(db)
+            latency = residual = 0
+            if profile:
+                profile.window.check_observation(s.quote_observed, attempted)
+                _require(seq > profile.trigger_seq and (last or seq == profile.trigger_seq + 1),
+                         "trigger reuse or gap")
+                q = profile.observed(q)
+                manifest.check(q)
+                latency = profile.friction.latency_ms
+                residual = profile.friction.residual_ticks
             # At an equal receipt watermark, expire the known entry remainder
             # first; any still-owned protection remains eligible on this quote.
             v = self._expire(db, ctx, v, stamp.received_time_ms)
@@ -691,13 +705,13 @@ class Lifecycle:
             sign = 1 if o.side == "BUY" else -1
             close = q.bid_ticks if sign > 0 else q.ask_ticks
             stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
-            reducing = (v.reduce_at is not None and stamp.event_time_ms > v.reduce_at
+            reducing = (v.reduce_at is not None and stamp.event_time_ms > v.reduce_at + latency
                         and not v.unknown and not v.pending and not v.breach)
             if (stop or reducing) and v.position:
                 _require(v.protected == abs(v.position), "protection mismatch")
                 size = q.bid_size_steps if sign > 0 else q.ask_size_steps
                 qty = -sign * min(abs(v.position), size or 0)
-                price = close
+                price = close - sign * residual
                 action = Action.STOP if stop else Action.EXIT
             elif v.unknown:
                 return v
@@ -707,7 +721,13 @@ class Lifecycle:
                 and not db.execute("SELECT halted FROM control").fetchone()[0]
             ):
                 size = q.ask_size_steps if sign > 0 else q.bid_size_steps
-                price = q.ask_ticks if sign > 0 else q.bid_ticks
+                if stamp.event_time_ms <= attempted + latency:
+                    return v
+                if q.ask_ticks - q.bid_ticks > p.max_spread:
+                    db.execute("UPDATE control SET halted=1")
+                    self.gate._audit(db, "spread exceeded", stamp.received_time_ms)
+                    return v
+                price = (q.ask_ticks if sign > 0 else q.bid_ticks) + sign * residual
                 qty = sign * min(v.pending, size or 0)
                 if (price - o.adverse_entry) * sign > 0 or (close - o.stop) * sign <= 0:
                     return v
@@ -722,6 +742,7 @@ class Lifecycle:
                         Report(self.token, v.watermark + 1, stamp.received_time_ms, Action.TRIGGER),
                     )
                 return v
+            p.book.price(price)
             with localcontext(prec=100):
                 fee = Decimal(abs(qty) * p.round_trip_fee) * p.book.quantum / 2
             f = Fact(
