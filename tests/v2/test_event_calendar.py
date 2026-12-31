@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_research_input import DEFAULT, H, W, Case, full
+from test_research_input import DEFAULT, Case, H, W, full
 
 from grog.v2.decision_stream import open_decisions
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease, utc_ms
@@ -135,3 +135,18 @@ def test_registered_unknown_calendar_blocks_entries_without_inventing_coverage(t
     # A session-only caller cannot accidentally consume an event-bound attempt.
     with pytest.raises(ValueError, match="registered synthetic scope"):
         case.read(event_calendar=None)
+
+def test_transition_clock_ignores_hidden_and_superseded_boundaries():
+    cover = (CalendarCoverage(0, 3000, 0),)
+    one = _release("a", 1000)
+    later = _release("a", 2000, available=800, revision=2)
+    invisible = _release("b", 400, available=900)
+    calendar = EventCalendar(cover, (one, later, invisible))
+    assert calendar.next_change(0) == 800
+    assert calendar.next_change(799) == 800
+    assert calendar.state_at(800).entries_allowed
+    assert calendar.next_change(800) == 900
+    assert calendar.next_change(900) == 1800
+    assert calendar.next_change(1800) == 2100
+    assert calendar.next_change(2100) == 3000
+    assert calendar.next_change(3000) is None

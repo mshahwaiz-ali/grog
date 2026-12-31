@@ -6,8 +6,14 @@ from grog.v2.cycle_history import MAX_CYCLES
 from grog.v2.domain import _digest
 from grog.v2.event_calendar import (
     ScheduledRelease as ScheduledRelease,
+)
+from grog.v2.event_calendar import (
     event_window as event_window,
+)
+from grog.v2.event_calendar import (
     utc_ms as utc_ms,
+)
+from grog.v2.event_calendar import (
     visible_revision as visible_revision,
 )
 from grog.v2.research import ARTIFACT_BYTES, CLAIM_BYTES, MAX_ATTEMPTS

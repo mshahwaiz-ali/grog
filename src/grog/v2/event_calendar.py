@@ -1,5 +1,6 @@
 """Versioned synthetic scheduled-event evidence, with no execution authority."""
 
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -158,6 +159,7 @@ class EventCalendar:
     revisions: tuple[ScheduledRelease, ...]
     key: str = field(init=False)
     _records: tuple[_VisibleRelease, ...] = field(init=False, repr=False, compare=False)
+    _transitions: tuple[int, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         _require(type(self.coverage) is tuple
@@ -185,6 +187,9 @@ class EventCalendar:
                 record["flatten_at"], record["blackout_end"],
                 _digest(["scheduled-event-v1", record])))
         object.__setattr__(self, "_records", tuple(rows))
+        clocks = {t for c in self.coverage for t in (c.start_ms, c.end_ms, c.available_ms)}
+        clocks.update(t for r in rows for t in (r.available_ms, r.flatten_at, r.blackout_end))
+        object.__setattr__(self, "_transitions", tuple(sorted(clocks)))
         object.__setattr__(self, "key", _digest([
             "multi-event-calendar-v1", [asdict(c) for c in self.coverage], records]))
 
@@ -211,3 +216,17 @@ class EventCalendar:
         tip = _digest(["calendar-visible-v1", [asdict(c) for c in coverage],
                        [row.digest for row in visible.values()]])
         return CalendarState(until, active, next_flatten, tip)
+
+    def next_change(self, after):
+        """Next effective as-of transition; invisible future boundaries are inert.
+
+        The controller may schedule the delivery clock but must not use its
+        future state until that clock is reached. Exact ties apply all visible
+        publications before evaluating eligibility.
+        """
+        prior = self.state_at(after)
+        index = bisect_right(self._transitions, after)
+        for at in self._transitions[index:]:
+            if self.state_at(at) != prior:
+                return at
+        return None

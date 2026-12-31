@@ -16,6 +16,7 @@ from grog.domain.ids import canonical_json
 from grog.v2.accounting import Fact, Kind, project
 from grog.v2.boundary import Manifest
 from grog.v2.domain import QuoteEvent, _digest, _uint
+from grog.v2.event_calendar import CalendarState
 from grog.v2.execution_profile import read_profile
 from grog.v2.ledger import _decode
 from grog.v2.risk import Gate, Request, Snapshot, _require, assess, through_floor
@@ -640,6 +641,41 @@ class Lifecycle:
         if v.position and v.reduce_at is None and not v.triggered:
             v = self._insert(db, ctx, Report(self.token, v.watermark + 1, now, Action.REDUCE))
         return v
+
+    def calendar_closeout(self, proof: Proof, now: int, *, due: int,
+                          calendar: CalendarState) -> View:
+        """Cancel known pending risk and reduce verified exposure, never fill.
+
+        The checked synthetic scheduler supplies the authenticated as-of state.
+        A cutoff before acknowledgement is retained as an obligation by the
+        caller; do not invent acknowledgement or release its reservation.
+        """
+        _uint("calendar clock", now)
+        _uint("calendar cutoff", due)
+        _require(due <= now and type(calendar) is CalendarState
+                 and not calendar.entries_allowed, "calendar closeout")
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            v, _ = self._rebuild(db, ctx)
+            _require(read_profile(db) is not None and not v.unknown and not v.breach,
+                     "unconfirmed calendar exposure")
+            if v.watermark:
+                self._check_proof(db, v, proof)
+            else:
+                _require(type(proof) is Proof and v.phase == "SUBMITTED"
+                         and not v.position
+                         and all(getattr(v, k) == getattr(proof, k)
+                                 for k in Proof.__annotations__), "unconfirmed calendar entry")
+            last = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+            clock = db.execute("SELECT clock FROM control").fetchone()[0]
+            _require(now >= max(clock, last or 0, v.at), "calendar timer regression")
+            if not (v.pending or v.position):
+                return v
+            db.execute("UPDATE control SET clock=?", (now,))
+            self.gate._audit(db, canonical_json([
+                "calendar-closeout-v1", self.token, due, calendar.visible_tip,
+                calendar.known_until, list(calendar.active_events)]), now)
+            return self._reduce(db, ctx, v, now)
 
     def request_exit(self, proof: Proof, now: int, reason: str) -> View:
         """Schedule a synthetic close against a reconciled position, without filling."""

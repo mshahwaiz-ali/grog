@@ -7,6 +7,7 @@ from grog.domain.ids import canonical_json
 from grog.v2.cycle_rotation import _remember_trigger, rotate_cycle
 from grog.v2.decision_stream import open_decisions
 from grog.v2.domain import _digest
+from grog.v2.event_calendar import EventCalendar
 from grog.v2.evaluation import Friction
 from grog.v2.execution_profile import ExecutionProfile, bind_profile
 from grog.v2.fixture_statement import FixtureStatement
@@ -24,11 +25,16 @@ _SOFT_ROTATION = frozenset({
 })
 
 
-def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False):
+def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False,
+                  event_bound=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
     _require(type(repeat) is bool and (not repeat or s1 is True), "repeat mode")
+    _require(type(event_bound) is bool and (not event_bound or (checked and not s1)),
+             "event calendar requires checked H1")
     model = "checked-h1-v4" if checked else "first-h1-v1"
+    if event_bound:
+        model = "checked-h1-event-v1"
     if s1:
         _require(checked, "S1 requires checked execution")
         model = "checked-s1-repeat-v1" if repeat else "checked-s1-first-v1"
@@ -53,7 +59,7 @@ def _open_order(policy, profile, intent, step, snapshot):
     now = q.stamp.received_time_ms
     f = profile.friction
     _require(intent.decision_ms == now and step.before_cutoff, "decision clock")
-    expires = min(intent.expires, step.flatten_at, profile.window.end)
+    expires = min(intent.expires, step.entry_cutoff, profile.window.end)
     _require(now + f.latency_ms < expires, "no eligible interval")
     price = f.price(q.bid_ticks, q.ask_ticks, intent.side)
     order = Request(intent.identity, "OFFLINE", c.account, c.grid.identity.contract_id,
@@ -95,7 +101,8 @@ def _duplicate(life, source, q):
 class _Schedule:
     """Advance through observed receipts or an explicit contract deadline."""
 
-    def __init__(self, age, trigger, expiry, statement, flatten, strategy, bracket):
+    def __init__(self, age, trigger, expiry, statement, flatten, strategy, bracket,
+                 event_calendar=None):
         self.bracket = bracket
         self.strategy = strategy
         self.flatten = flatten if statement else None
@@ -103,6 +110,10 @@ class _Schedule:
         self.age = age
         self.expiry = expiry
         self.timeout = trigger.stamp.event_time_ms + age + 1
+        self.calendar = event_calendar
+        self.calendar_at = (event_calendar.next_change(trigger.stamp.available_at_ms)
+                            if event_calendar is not None else None)
+        self.calendar_due = None
 
     def before(self, life, q, *, duplicate=False):
         self.advance(life, q.stamp.received_time_ms)
@@ -118,7 +129,8 @@ class _Schedule:
                     ack = witness.sent + witness.friction.latency_ms
                 cancel = witness.cancel_at
             adjustment = witness.replace_at if witness else None
-            timers = (self.expiry, self.timeout, self.flatten, ack, cancel, adjustment)
+            legacy_timers = (self.expiry, self.timeout, self.flatten, ack, cancel, adjustment)
+            timers = (*legacy_timers, self.calendar_at)
             at = min((t for t in timers if t is not None), default=None)
             if at is None or at > now:
                 break
@@ -149,7 +161,26 @@ class _Schedule:
                     state = life.request_exit(witness.proof, at, "scheduled-closeout")
                     witness = witness.reduce(at)
                 self.flatten = None
-            if witness and witness.proof.watermark:
+            calendar_changed = at == self.calendar_at
+            if calendar_changed:
+                calendar = self.calendar.state_at(at)
+                self.calendar_at = self.calendar.next_change(at)
+                if not calendar.entries_allowed and (state.position or state.pending):
+                    if self.calendar_due is None:
+                        self.calendar_due = (at, calendar)
+                else:
+                    # A previously triggered pre-ACK cancellation cannot be undone.
+                    calendar_changed = False
+            acted = False
+            if self.calendar_due is not None and (calendar_changed or at == ack):
+                due, calendar = self.calendar_due
+                if state.position or state.pending:
+                    state = life.calendar_closeout(witness.proof, at, due=due, calendar=calendar)
+                    witness = witness.reduce(at)
+                    acted = True
+                if state.phase != "SUBMITTED":
+                    self.calendar_due = None
+            if witness and witness.proof.watermark and (at in legacy_timers or acted):
                 _require(not state.unknown and not state.breach, "unresolved timer")
                 life.reconcile(witness.proof)
             self.statement = witness
@@ -233,6 +264,15 @@ class _Remaining:
                 life.gate._audit(db, "flat contract expiry", at)
         return state
 
+    def calendar_deadline(self, end):
+        """Advance the event-bound research clock, without a synthetic EOF quote."""
+        _require(self.exhausted and self._schedule.calendar is not None
+                 and type(end) is int, "calendar deadline")
+        life = self._active()
+        state = life.view()
+        if state.pending or state.position:
+            self._schedule.advance(life, end - 1)
+
     def verified_marks(self):
         _require(self.exhausted and self._marks is not None, "unfinished marks")
         return self._marks.verify(self._active().gate)
@@ -304,7 +344,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
-                segments=None, _trace=None, archive_limit=None):
+                segments=None, _trace=None, archive_limit=None, event_calendar=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -312,7 +352,10 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     _require(len(matches) == 1 and (s1 or type(strategy) is Strategy), "active trial")
     manifest = matches[0]
     pins = dict(manifest.pins)
-    simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1, repeat=repeat)
+    _require(event_calendar is None or type(event_calendar) is EventCalendar,
+             "versioned event calendar required")
+    simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1, repeat=repeat,
+                              event_bound=event_calendar is not None)
     _require(pins["policy"] == gate.policy.key
              and pins["simulator"] == simulator,
              "trial pins")
@@ -355,6 +398,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
         schedule.bracket = bracket
         schedule.expiry = order.expiry
         schedule.flatten = step.flatten_at if checked else None
+        _require(schedule.calendar_due is None, "unresolved calendar cancellation")
         return life, rotated.history
 
     def active():
@@ -368,7 +412,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
                         max_bytes=max_bytes, source=source, sessions=sessions,
                         strategy=strategy, first_postclose_delay_ms=first_postclose_delay_ms,
-                        on_duplicate=on_duplicate, segments=segments) as steps:
+                        on_duplicate=on_duplicate, segments=segments,
+                        event_calendar=event_calendar) as steps:
         for step in steps:
             q = step.observation
             stamp = q.stamp
@@ -418,7 +463,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 gate.policy, friction, order, token, q, snapshot=snapshot)
                          if checked else None)
             schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy,
-                                 profile.s1)
+                                 profile.s1, event_calendar)
             remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
                                    source)
             try:

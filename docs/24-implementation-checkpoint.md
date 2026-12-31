@@ -2,7 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — registered multi-event calendar (candidate)
+## Current continuation — checked H1 calendar clock (candidate)
+
+1 January 2027. Parent `7bc949d208abf06b9b678139cfbba90cef441fc3`. A1's local focused run passed 127 tests in 5.02s; Ruff reported two import-only I001 failures (fixed in this candidate; verification pending). **8/15 accepted, B3a partial, G01 draft, V0 open.**
+
+- Event-bound checked H1 uses its own simulator pin and registered calendar digest in the claim/terminal header. Entry expiry respects the known event/coverage horizon. The existing serialized timer clock processes effective calendar publications, flatten and coverage transitions before quote matching. Exact publication ties use the latest visible state.
+- Keep the original authenticated session management deadline separate. A calendar closeout cancels pending risk and requests reduction against confirmed protection. Before ACK the obligation survives rescheduling until the deterministic ACK, then cancellation; no synthetic entry fill or reservation release at the publication. A post-latency executable quote is required for an exit. Unknown coverage conservatively requests risk reduction. Existing session/expiry/timeout precedence is preserved; no automatic reopening of a cancelled attempt.
+- At event-bound H1 EOF the registered window supplies the terminal timer horizon, never a new quote. Missing exit liquidity remains unresolved. Candidate tests exercise calendar timer ties, pre-ACK and partial cancellation, reschedule, no liquidity, coverage and manifest mutation. Local tests and lint are pending. S1 event-bound execution, recovery-specific calendar fault tests, broader multi-session coverage and full roster admission remain open.
+
+## Prior continuation — registered multi-event calendar (candidate)
 
 1 January 2027. Published parent `d35172a214507c2416948196de992e695c571c43` preserves the previously local changes. **8/15 accepted, B3a partial, G01 draft, V0 open.**
 

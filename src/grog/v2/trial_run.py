@@ -188,8 +188,15 @@ def _validate_terminal(body, manifest, plan):
         model = body.get("simulator")
         _require((s1 and model in ("checked-s1-first-v1", "checked-s1-repeat-v1"))
                  or (not s1 and model is None), "terminal model")
+        event_bound = "event_calendar" in body
+        if event_bound:
+            _hex64(body["event_calendar"], "event calendar evidence")
+            _require(not s1 and body.get("calendar") == plan.calendar == pins["calendar"],
+                     "event calendar provenance")
+        else:
+            _require("calendar" not in body, "incomplete calendar evidence")
         pin = simulator_pin(friction, body["short_allowed"], checked=True, s1=s1,
-                            repeat=model == "checked-s1-repeat-v1")
+                            repeat=model == "checked-s1-repeat-v1", event_bound=event_bound)
         _require(pin == pins["simulator"] and friction.case == body["stress"],
                  "terminal simulator")
     if "contract_expiry_ms" in body:
@@ -472,6 +479,8 @@ def _finish_replay(gate, life, steps, tip, body):
         state = steps.contract_deadline(body["contract_expiry_ms"])
         body["expiry_state"] = dict(position=state.position, pending=state.pending,
                                     unknown=state.unknown, reduce_at=state.reduce_at)
+    elif "event_calendar" in body:
+        steps.calendar_deadline(body["window"]["end"])
     body["marks"] = steps.verified_marks()
     proof = steps.statement.proof
     view = life.view()
@@ -654,6 +663,25 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
                 friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
                 policy=gate.policy.key, opening_carry=_carry_digest(gate),
                 qualified=False, trips=[], mark_schema="mark-v2")
+    event_calendar = options.get("event_calendar")
+    if event_calendar is not None:
+        from grog.v2.event_calendar import EventCalendar
+        from grog.v2.research_input import calendar_pin
+
+        _require(type(event_calendar) is EventCalendar and schema == "checked-h1-result-v1",
+                 "event calendar requires checked H1")
+        pin = calendar_pin(options["source"], options["sessions"], event_calendar=event_calendar,
+                           segments=options.get("segments"))
+        _require(pin == registry.plan.calendar == dict(manifest.pins)["calendar"],
+                 "event calendar differs from registered scope")
+        _require(dict(manifest.pins)["simulator"] == simulator_pin(
+            options["friction"], options["short_allowed"], checked=True, event_bound=True),
+            "event calendar simulator pin")
+        body.update(calendar=pin, event_calendar=event_calendar.key)
+    elif schema == "checked-h1-result-v1":
+        event_model = simulator_pin(options["friction"], options["short_allowed"],
+                                    checked=True, event_bound=True)
+        _require(dict(manifest.pins)["simulator"] != event_model, "missing event calendar")
     if "capacity" in options:
         from grog.v2.path_exercise import window_capacity
 

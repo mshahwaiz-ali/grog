@@ -113,7 +113,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           phase=r.Phase.TRAIN,
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
-          short=False, stop_out=False, quiet=None, periods=(), open_fault=None):
+          short=False, stop_out=False, quiet=None, periods=(), open_fault=None,
+          event_calendar=None, event_ticks=()):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -180,6 +181,9 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
         events[-1] = replace(events[-1], stamp=replace(events[-1].stamp, arrival_sequence=104))
+    for offset, bid, bid_size, ask_size in event_ticks:
+        events.append(replace(tick(len(events) + 1, origin + 100 * H + offset, bid),
+                              bid_size_steps=bid_size, ask_size_steps=ask_size))
     changes = {}
     if contract_id:
         started = origin if contract_from is None else contract_from
@@ -194,7 +198,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     if open_fault == "stale":
         source = replace(source, max_age_ms=H + 4)
     case = Case(tmp_path, events, sessions=sessions, window=r.Window(origin, end),
-                source=source, phase=phase)
+                source=source, phase=phase, event_calendar=event_calendar)
     book = Book(source.contract, "trial", Decimal(100000) if initial is None else initial,
                 Decimal(".01"), Decimal(25), 10)
     # Hourly bars need the quote gap to remain inside the fixture age. H is one bar.
@@ -213,7 +217,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     friction = replace(friction, max_age_ms=H + 2 if wide else H) if (
         trailing or wide) else friction
     pins = dict(case.manifest.pins)
-    pins.update(policy=policy.key, simulator=simulator_pin(friction, short, checked=checked))
+    pins.update(policy=policy.key, simulator=simulator_pin(
+        friction, short, checked=checked, event_bound=event_calendar is not None))
     m = replace(case.manifest, pins=tuple(pins.items()))
     plan = replace(case.registry.plan, profiles=(m.profile,))
     registry = r.Registry.create(tmp_path / "trial.grogresearch", plan)
@@ -235,7 +240,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
                    max_bytes=case.max_bytes, source=source, sessions=sessions,
                    strategy=Strategy(Rule.S2), friction=friction, short_allowed=short,
                    gate=Gate.create(tmp_path / "trial.grogrisk", policy, carried=carried),
-                   ledger=ledger, snapshot=snapshot, checked=checked)
+                   ledger=ledger, snapshot=snapshot, checked=checked,
+                   **({"event_calendar": event_calendar} if event_calendar is not None else {}))
 
 
 @pytest.mark.parametrize("duplicate", [False, True])
