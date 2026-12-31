@@ -2,7 +2,20 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## Current continuation — chain, marks and the hard floor
+## Current continuation — causal entries, S1 kill, and cost evidence
+
+Parent `b24cb6926f77dc7cdf8275604d9d0e6e28f94507`. **8/15 accepted. B3a partial. G01 draft.** The paths below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
+
+- A later entry inside one registered window takes its snapshot from the live flat proof and the retained peak. Two closed round trips carried that account. An open second position is not carried.
+- One base path and one adverse path keep separate cash. An idle window does not move the peak. A later contract rewarms and keeps the same peak. A stale predecessor is rejected. A halted window blocks the next slot.
+- [V2-21](11-decisions.md) records the stricter floor equality. The 2d9c70f checkpoint still describes the earlier landing on 9,690 as allowed. The ceilings did not move.
+- A closeout terminal now recomputes signed shortfall from the stored decision, arrival and fill quotes. The checked closeout shortfall is 1/5 and the reconciliation residual is 0. Older artifacts that have no attribution block still require an unknown shortfall.
+- S1 was killed with SIGKILL after submit, partial, cancel, observation timeout, final fill, archive and prepared-result commits. Recovery halted the gate and did not add an attempt. This frozen S1 prefix does not commit a stop replacement.
+- A forecast above the attempt cap does not bind a window. The 624-cell roster was not replayed. About 2 GiB was available, so the run stayed on the existing V2 suite and the legacy unit, integration and acceptance suites.
+
+Commands and the cash trace are in [31](31-b3a.md).
+
+## Prior continuation — chain, marks and the hard floor
 
 Parent `2d9c70f9ec30c203bb867b6d16fc08a26e6119f4`. **8/15 accepted. B3a partial. G01 draft.** The floor, mark and forward-window checks below are synthetic. They do not accept B3a or qualify a strategy. Five stashes were left untouched. No broker, holdout, demo or funded access. Not pushed.
 

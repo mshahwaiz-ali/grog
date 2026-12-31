@@ -31,6 +31,41 @@ def signed_shortfall(*, side, quantity, multiplier, midpoint, quote, arrival, fi
             "execution": execution, "filled_at_midpoint": False, "qualified": False}
 
 
+def attribute_fills(rows):
+    """Recompute signed shortfall from stored quotes. A missing quote stays unknown."""
+    _require(type(rows) in (tuple, list), "attribution")
+    explained = []
+    total = Fraction(0)
+    complete = True
+    names = ("side", "quantity", "decision_bid", "decision_ask", "arrival_bid",
+             "arrival_ask", "fill", "multiplier", "conversion")
+    for row in rows:
+        _require(type(row) is dict and set(names) <= set(row), "attribution")
+        row = {name: row[name] for name in names}
+        side, quantity = row["side"], row["quantity"]
+        _require(side in (-1, 1) and type(quantity) is int and quantity > 0, "attribution")
+        prices = {name: row[name] for name in names[2:7]}
+        if any(value is None for value in prices.values()):
+            complete = False
+            explained.append({**row, "status": "unknown"})
+            continue
+        for value in prices.values():
+            _require(type(value) is int, "attribution")
+        midpoint = Fraction(prices["decision_bid"] + prices["decision_ask"], 2)
+        quote = Fraction(prices["decision_ask"] if side == 1 else prices["decision_bid"])
+        arrival = Fraction(prices["arrival_ask"] if side == 1 else prices["arrival_bid"])
+        found = signed_shortfall(
+            side=side, quantity=quantity, multiplier=Fraction(row["multiplier"]),
+            midpoint=midpoint, quote=quote, arrival=arrival, fill=Fraction(prices["fill"]),
+            conversion=Fraction(row["conversion"]))
+        total += found["shortfall"]
+        explained.append({**row, "status": "explained", "spread": str(found["spread"]),
+                          "delay": str(found["delay"]), "execution": str(found["execution"]),
+                          "shortfall": str(found["shortfall"])})
+    return {"shortfall": str(total) if complete and explained else "unknown",
+            "rows": explained, "qualified": False}
+
+
 def extra_cost_headroom(executable_gross, explicit_charges):
     """Headroom cannot become positive when executable gross is nonpositive."""
     _require(type(executable_gross) is Fraction and type(explicit_charges) is Fraction,

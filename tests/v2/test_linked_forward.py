@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from dataclasses import asdict
+from decimal import Decimal
 from fractions import Fraction
 
 import pytest
@@ -12,8 +13,9 @@ from test_trial_entry import setup
 from grog.domain.ids import canonical_json
 from grog.v2.account_chain import ChainLog
 from grog.v2.cycle_history import read_history
+from grog.v2.evaluation import Stress
 from grog.v2.marked_statement import verify_bound_marks
-from grog.v2.research import Phase
+from grog.v2.research import MAX_ATTEMPTS, Phase
 from grog.v2.trial_run import (
     opening_snapshot,
     recover_linked_forward,
@@ -24,15 +26,30 @@ from grog.v2.trial_run import (
 PIN = "ab" * 32
 
 
-def _spec(args, book, manifest, part):
+def _spec(args, book, manifest, part, *, scenario="BASE", window="forward"):
     return {
-        "strategy": args["strategy"].key, "scenario": "BASE",
-        "account": book.contract.account, "window": "forward", "phase": "FORWARD",
+        "strategy": args["strategy"].key, "scenario": scenario,
+        "account": book.contract.account, "window": window, "phase": "FORWARD",
         "start": part.window.start, "end": part.window.end, "contract": (
             book.contract.grid.identity.contract_id),
         "book_scope": book.scope, "policy_key": args["gate"].policy.key,
         "predecessor": None, "profile": manifest.profile,
     }
+
+
+def _prepare(tmp, name, **kwargs):
+    root = tmp / name
+    root.mkdir()
+    quote, args = setup(root, checked=True, phase=Phase.FORWARD, **kwargs)
+    folder = root / "artifacts"
+    folder.mkdir()
+    args.pop("snapshot")
+    args.pop("checked")
+    args["artifacts"] = folder
+    book = args["gate"].policy.book
+    manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
+    part = args["registry"].plan.partition(manifest.phase, manifest.fold)
+    return quote, args, book, manifest, part
 
 
 def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
@@ -77,7 +94,9 @@ def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
     assert body["qualified"] is False and body["mark_evidence"]["bound"] is True
     assert body["mark_evidence"]["schema"] == "mark-v2"
     assert body["cost_explanation"]["qualified"] is False
-    assert body["cost_explanation"]["shortfall"] == "unknown"
+    assert body["cost_explanation"]["shortfall"] == "1/5"
+    assert body["cost_explanation"]["reconciliation_residual"] == "0"
+    assert {row["status"] for row in body["cost_explanation"]["attribution"]} == {"explained"}
     curve = log.performance_curve(spec["strategy"], "BASE")
     assert curve["qualified"] is False and curve["cash"] == body["cash"]
     assert curve["cash"] != template["genesis_equity"]
@@ -94,6 +113,93 @@ def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
         db.execute("UPDATE audit SET reason=? WHERE seq=?", (canonical_json(altered), seq))
     with pytest.raises(ValueError, match="mark reasons"):
         verify_bound_marks(args["gate"])
+
+
+def _template(account, strategy, profile, windows):
+    return {
+        "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
+        "calendar": PIN, "seed": 7, "genesis_equity": "100000",
+        "account": account, "evidence": "SYNTHETIC", "qualified": False,
+        "predecessor_rule": "immediate-prior-forward-v1",
+        "pins": {"data": {"class": "verified-content", "label": "synthetic-fixture",
+                          "value": PIN}},
+        "chains": tuple({"strategy": strategy, "scenario": scenario, "account": account,
+                         "profile": profile, "windows": windows} for scenario in (
+                             "BASE", "ADVERSE")),
+    }
+
+
+def test_second_entry_uses_the_archived_account(tmp_path):
+    quote, args = setup(tmp_path / "cell", checked=True, repeated=True, phase=Phase.FORWARD,
+                        origin=3 * H)
+    folder = tmp_path / "artifacts"
+    folder.mkdir()
+    args.pop("snapshot")
+    args.pop("checked")
+    args["artifacts"] = folder
+    book = args["gate"].policy.book
+    manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
+    part = args["registry"].plan.partition(manifest.phase, manifest.fold)
+    spec = _spec(args, book, manifest, part)
+    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+              "end": part.window.end, "contract": spec["contract"]}
+    log = ChainLog.create(tmp_path / "chain.sqlite", _template(
+        spec["account"], spec["strategy"], spec["profile"], (window,)))
+    now = quote.stamp.received_time_ms
+    try:
+        run_linked_forward(log, spec, book=book, quote=quote, now=now, chain_tip=log.tip(),
+                           **args)
+    except ValueError as exc:
+        assert "unresolved link" in str(exc)
+    else:
+        raise AssertionError("an open second position was carried")
+    assert args["gate"].status().attempts == 2
+    with sqlite3.connect(args["gate"].path) as db:
+        live = json.loads(db.execute("SELECT snapshot FROM intents").fetchone()[0])
+        archived = db.execute("SELECT count(*) FROM cycle_archive").fetchone()[0]
+        attempts = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
+    assert archived == 1 and attempts == 2
+    assert live["equity"] == 9998980 and live["peak"] >= 10000000
+    assert live["equity"] < live["peak"]
+    state = log.verify()["chains"][spec["strategy"], "BASE", spec["account"]]
+    assert state["open"]["window"] == "forward" and state["slots"] == []
+
+
+def test_two_closed_entries_carry_one_account(tmp_path):
+    quote, args = setup(tmp_path / "cell", checked=True, repeated=True, second_flat=True,
+                        phase=Phase.FORWARD, origin=3 * H)
+    folder = tmp_path / "artifacts"
+    folder.mkdir()
+    args.pop("snapshot")
+    args.pop("checked")
+    args["artifacts"] = folder
+    book = args["gate"].policy.book
+    manifest = args["registry"].view(args["expected_tip"]).attempts[0].manifest
+    part = args["registry"].plan.partition(manifest.phase, manifest.fold)
+    spec = _spec(args, book, manifest, part)
+    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+              "end": part.window.end, "contract": spec["contract"]}
+    log = ChainLog.create(tmp_path / "chain.sqlite", {
+        "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
+        "calendar": PIN, "seed": 7, "genesis_equity": "100000",
+        "account": spec["account"], "evidence": "SYNTHETIC", "qualified": False,
+        "predecessor_rule": "immediate-prior-forward-v1",
+        "pins": {"data": {"class": "verified-content", "label": "synthetic-fixture",
+                          "value": PIN}},
+        "chains": ({"strategy": spec["strategy"], "scenario": "BASE",
+                    "account": spec["account"], "profile": spec["profile"],
+                    "windows": (window,)},),
+    })
+    now = quote.stamp.received_time_ms
+    receipt, _link = run_linked_forward(
+        log, spec, book=book, quote=quote, now=now, chain_tip=log.tip(), **args)
+    body = json.loads((folder / receipt.artifact).read_bytes())
+    assert receipt.reason == "reconciled synthetic replay"
+    assert len(body["trips"]) == 2 and body["execution"]["submitted"] == 2
+    assert body["position"] == 0 and body["cost_explanation"]["reconciliation_residual"] == "0"
+    curve = log.performance_curve(spec["strategy"], "BASE")
+    assert curve["qualified"] is False and curve["cash"] == body["cash"]
+    assert curve["cash"] != "100000"
 
 
 def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path):
@@ -137,3 +243,178 @@ def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path):
     assert receipt.outcome.value == "COMPLETE"
     with pytest.raises(ValueError, match="missing binding"):
         recover_linked_forward(log, spec, book=book, quote=quote, now=now, **args)
+
+
+def _one_chain(path, spec, window):
+    return ChainLog.create(path, {
+        "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
+        "calendar": PIN, "seed": 7, "genesis_equity": "100000",
+        "account": spec["account"], "evidence": "SYNTHETIC", "qualified": False,
+        "predecessor_rule": "immediate-prior-forward-v1",
+        "pins": {"data": {"class": "verified-content", "label": "synthetic-fixture",
+                          "value": PIN}},
+        "chains": ({"strategy": spec["strategy"], "scenario": spec["scenario"],
+                    "account": spec["account"], "profile": spec["profile"],
+                    "windows": (window,)},),
+    })
+
+
+def test_over_cap_forecast_does_not_bind(tmp_path):
+    quote, args, book, manifest, part = _prepare(
+        tmp_path, "cell", closeout=True, origin=3 * H)
+    spec = _spec(args, book, manifest, part)
+    window = {"id": "forward", "phase": "FORWARD", "start": part.window.start,
+              "end": part.window.end, "contract": spec["contract"]}
+    log = _one_chain(tmp_path / "chain.sqlite", spec, window)
+    spec["forecast_attempts"] = MAX_ATTEMPTS + 1
+    tip = log.tip()
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        run_linked_forward(log, spec, book=book, quote=quote,
+                           now=quote.stamp.received_time_ms, chain_tip=tip, **args)
+    assert log.tip() == tip and log.verify()["chains"][
+        spec["strategy"], "BASE", spec["account"]]["open"] is None
+
+
+def test_forward_paths_keep_independent_risk_history(tmp_path):
+    gain_at, idle_at, roll_at = 3 * H, 104 * H, 205 * H
+    span, roll_end = idle_at + 101 * H, roll_at + 101 * H
+
+    def prepare(name, **kwargs):
+        kwargs.pop("window", None)
+        return _prepare(tmp_path, name, **kwargs)
+
+    def run(log, scenario, predecessor, carried, previous, name, **kwargs):
+        window = kwargs.pop("window")
+        quote, args, book, manifest, part = prepare(name, carried_from=carried, **kwargs)
+        spec = _spec(args, book, manifest, part, scenario=scenario, window=window)
+        spec["predecessor"] = predecessor
+        if previous is not None:
+            spec["previous"] = previous
+        receipt, link = run_linked_forward(
+            log, spec, book=book, quote=quote, now=quote.stamp.received_time_ms,
+            chain_tip=log.tip(), **args)
+        body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+        carried_next = dict(registry=args["registry"], attempt=args["attempt"], receipt=receipt,
+                            artifacts=args["artifacts"], gate=args["gate"], now=part.window.end)
+        return body, link, carried_next, book
+
+    base_quote, base_args, base_book, base_manifest, base_part = prepare(
+        "base-shape", closeout=True, origin=gain_at, contract_id="C1", contract_until=span)
+    adverse_manifest = prepare(
+        "adverse-shape", closeout=True, origin=gain_at, contract_id="C1", contract_until=span,
+        stress=Stress.ADVERSE)[3]
+    idle_part = prepare(
+        "idle-shape", origin=idle_at, breakout=False, contract_id="C1", contract_from=0,
+        contract_until=span)[4]
+    roll_part = prepare(
+        "roll-shape", origin=roll_at, closeout=True, contract_id="C2", contract_until=roll_end)[4]
+    windows = (
+        {"id": "gain", "phase": "FORWARD", "start": base_part.window.start,
+         "end": base_part.window.end, "contract": "C1"},
+        {"id": "idle", "phase": "FORWARD", "start": idle_part.window.start,
+         "end": idle_part.window.end, "contract": "C1"},
+        {"id": "roll", "phase": "FORWARD", "start": roll_part.window.start,
+         "end": roll_part.window.end, "contract": "C2"},
+    )
+    account = base_book.contract.account
+    strategy = base_args["strategy"].key
+    template = {
+        "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
+        "calendar": PIN, "seed": 7, "genesis_equity": "100000",
+        "account": account, "evidence": "SYNTHETIC", "qualified": False,
+        "predecessor_rule": "immediate-prior-forward-v1",
+        "pins": {"data": {"class": "verified-content", "label": "synthetic-fixture",
+                          "value": PIN}},
+        "chains": (
+            {"strategy": strategy, "scenario": "BASE", "account": account,
+             "profile": base_manifest.profile, "windows": windows},
+            {"strategy": strategy, "scenario": "ADVERSE", "account": account,
+             "profile": adverse_manifest.profile, "windows": windows},
+        ),
+    }
+    log = ChainLog.create(tmp_path / "paths.sqlite", template)
+    tips = {"BASE": None, "ADVERSE": None}
+    carried = {"BASE": None, "ADVERSE": None}
+    books = {}
+    peaks = {}
+    shared = dict(closeout=True, origin=gain_at, contract_id="C1", contract_until=span)
+    base_body, tips["BASE"], carried["BASE"], books["BASE"] = run(
+        log, "BASE", None, None, None, "base-gain", window="gain", **shared)
+    adverse_body, tips["ADVERSE"], carried["ADVERSE"], books["ADVERSE"] = run(
+        log, "ADVERSE", None, None, None, "adverse-gain", window="gain",
+        stress=Stress.ADVERSE, **shared)
+    assert base_body["cash"] != "100000" and adverse_body["cash"] != base_body["cash"]
+    peaks["BASE"] = log.verify()["chains"][strategy, "BASE", account]["peak"]
+    assert peaks["BASE"] == Fraction(100000)
+    stale, args, book, manifest, part = prepare(
+        "stale", window="idle", origin=idle_at, breakout=False, contract_id="C1",
+        contract_from=0, contract_until=span,
+        initial=Decimal(Fraction(base_body["cash"]).numerator) / Decimal(
+            Fraction(base_body["cash"]).denominator),
+        carried_from=carried["BASE"])
+    stale_spec = _spec(args, book, manifest, part, window="idle")
+    stale_spec["predecessor"] = None
+    with pytest.raises(ValueError, match="stale parent"):
+        run_linked_forward(log, stale_spec, book=book, quote=stale,
+                           now=stale.stamp.received_time_ms, chain_tip=log.tip(), **args)
+    idle_body, tips["BASE"], carried["BASE"], books["BASE"] = run(
+        log, "BASE", tips["BASE"], carried["BASE"], None, "base-idle", window="idle",
+        origin=idle_at, breakout=False, contract_id="C1", contract_from=0, contract_until=span,
+        initial=Decimal(Fraction(base_body["cash"]).numerator) / Decimal(
+            Fraction(base_body["cash"]).denominator))
+    assert idle_body["reason"] == "no signal" and "economics" not in idle_body
+    assert str(log.verify()["chains"][strategy, "BASE", account]["cash"]) == base_body["cash"]
+    assert log.verify()["chains"][strategy, "BASE", account]["peak"] == peaks["BASE"]
+    adverse_cash = Fraction(adverse_body["cash"])
+    idle_adverse, tips["ADVERSE"], carried["ADVERSE"], books["ADVERSE"] = run(
+        log, "ADVERSE", tips["ADVERSE"], carried["ADVERSE"], None, "adverse-idle",
+        window="idle", origin=idle_at, breakout=False, stress=Stress.ADVERSE,
+        contract_id="C1", contract_from=0, contract_until=span,
+        initial=Decimal(adverse_cash.numerator) / Decimal(adverse_cash.denominator))
+    assert idle_adverse["reason"] == "no signal"
+    roll_initial = Decimal(Fraction(base_body["cash"]).numerator) / Decimal(
+        Fraction(base_body["cash"]).denominator)
+    roll_body, _tip, roll_carried, roll_book = run(
+        log, "BASE", tips["BASE"], carried["BASE"], books["BASE"].contract, "base-roll",
+        window="roll", origin=roll_at, closeout=True, contract_id="C2", contract_until=roll_end,
+        initial=roll_initial)
+    state = log.verify()["chains"][strategy, "BASE", account]
+    assert roll_body["position"] == 0 and state["contract"] == "C2"
+    assert state["peak"] == peaks["BASE"] and str(state["cash"]) == roll_body["cash"]
+    assert roll_book.contract.grid.identity.contract_id == "C2"
+    assert roll_carried["gate"].carried().rewarm is True
+    with pytest.raises(ValueError, match="partial path"):
+        log.performance_curve(strategy, "ADVERSE")
+    halted_quote, halted_args, halted_book, halted_manifest, halted_part = prepare(
+        "halt", silence=True, origin=gain_at)
+    halted_spec = _spec(halted_args, halted_book, halted_manifest, halted_part, scenario="SEVERE",
+                        window="loss")
+    later = {"id": "blocked", "phase": "FORWARD", "start": halted_part.window.end,
+             "end": halted_part.window.end + 101 * H, "contract": halted_spec["contract"]}
+    first = {"id": "loss", "phase": "FORWARD", "start": halted_part.window.start,
+             "end": halted_part.window.end, "contract": halted_spec["contract"]}
+    halted_log = ChainLog.create(tmp_path / "halt.sqlite", {
+        "schema": "study-template-v1", "protocol": PIN, "source_tree": PIN, "lock": PIN,
+        "calendar": PIN, "seed": 7, "genesis_equity": "100000",
+        "account": halted_spec["account"], "evidence": "SYNTHETIC", "qualified": False,
+        "predecessor_rule": "immediate-prior-forward-v1",
+        "pins": {"data": {"class": "verified-content", "label": "synthetic-fixture",
+                          "value": PIN}},
+        "chains": ({"strategy": halted_spec["strategy"], "scenario": "SEVERE",
+                    "account": halted_spec["account"], "profile": halted_spec["profile"],
+                    "windows": (first, later)},),
+    })
+    halted_receipt, _link = run_linked_forward(
+        halted_log, halted_spec, book=halted_book, quote=halted_quote,
+        now=halted_quote.stamp.received_time_ms, chain_tip=halted_log.tip(), **halted_args)
+    assert halted_receipt.reason == "halted"
+    blocked = {**halted_spec, "window": "blocked"}
+    with pytest.raises(ValueError, match="halted path"):
+        halted_log.bind({**blocked, "observed": later["start"]}, expected_tip=halted_log.tip(),
+                        book=halted_book, quote={"available": later["start"], "bid": 1, "ask": 2})
+    halted_log.block(blocked, expected_tip=halted_log.tip(), cause="prior halt")
+    slots = halted_log.verify()["chains"][halted_spec["strategy"], "SEVERE",
+                                          halted_spec["account"]]["slots"]
+    assert [slot["status"] for slot in slots] == ["finished", "blocked"]
+    with pytest.raises(ValueError, match="incident path"):
+        halted_log.performance_curve(halted_spec["strategy"], "SEVERE")

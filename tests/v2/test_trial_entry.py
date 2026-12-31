@@ -23,7 +23,8 @@ F = Friction(Stress.BASE, 2, 10, 0, 1, 1)
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, race_depth=None, initial=None, origin=0, phase=r.Phase.TRAIN,
-          carried_from=None, contract_id=None, calendar=None):
+          carried_from=None, contract_id=None, calendar=None, second_flat=False,
+          stress=Stress.BASE, contract_from=None, contract_until=None):
     end = origin + (102 if repeated or trailing else 101) * H
     cutoff = origin + 100 * H + (17 if tie else 10) if closeout else end - 100
     sessions = calendar or (SessionWindow(origin, end, cutoff),)
@@ -57,17 +58,23 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         for at, price in later:
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
+        if second_flat:
+            # Touch the confirmed stop inside the freshness window. No policy change.
+            events.append(replace(tick(len(events) + 1, origin + 101 * H + 8, 114),
+                                  bid_size_steps=2, ask_size_steps=2))
     if duplicate:
         prior = events[101]
         events.insert(102, replace(prior, stamp=replace(prior.stamp, arrival_sequence=103)))
         events[-1] = replace(events[-1], stamp=replace(events[-1].stamp, arrival_sequence=104))
     changes = {}
     if contract_id:
+        started = origin if contract_from is None else contract_from
+        until = end if contract_until is None else contract_until
         grid = events[0].grid
         grid = replace(grid, identity=replace(grid.identity, contract_id=contract_id),
-                       expiry_ms=end)
+                       expiry_ms=until)
         events = [replace(event, grid=grid) for event in events]
-        changes = dict(grid=grid, valid_from=origin, valid_until=end, known_at=origin)
+        changes = dict(grid=grid, valid_from=started, valid_until=until, known_at=started)
     source = source_for(b"".join(map(wire, events)), sessions, fees="aggregate-half-up-v1",
                         tax="zero-v1", settlement="variation-v1", margin="fixed-v1", **changes)
     case = Case(tmp_path, events, sessions=sessions, window=r.Window(origin, end),
@@ -82,7 +89,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
             carried_from["registry"], carried_from["attempt"],
             expected_tip=carried_from["receipt"].tip, artifacts=carried_from["artifacts"],
             book=book, prior_gate=carried_from["gate"], now=carried_from.get("now", 1))
-    friction = replace(F, max_age_ms=H) if trailing else F
+    friction = F if stress is Stress.BASE else replace(F, case=stress)
+    friction = replace(friction, max_age_ms=H) if trailing else friction
     pins = dict(case.manifest.pins)
     pins.update(policy=policy.key, simulator=simulator_pin(friction, False, checked=checked))
     m = replace(case.manifest, pins=tuple(pins.items()))
