@@ -321,7 +321,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
         if checked:
             schedule.statement = FixtureStatement.submitted(
                 gate.policy, friction, order, rotated.token, step.observation,
-                previous=schedule.statement)
+                previous=schedule.statement, snapshot=rotated.snapshot)
         schedule.bracket = bracket
         schedule.expiry = order.expiry
         schedule.flatten = step.flatten_at if checked else None
@@ -382,7 +382,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             gate.dispatch(token, order, bound, now, lose_reply=lose_reply)
             life = Lifecycle(gate, token)
             age = min(friction.max_age_ms, gate.policy.max_age)
-            statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
+            statement = (FixtureStatement.submitted(
+                gate.policy, friction, order, token, q, snapshot=snapshot)
                          if checked else None)
             schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy,
                                  profile.s1)

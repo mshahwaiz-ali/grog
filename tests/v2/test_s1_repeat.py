@@ -609,10 +609,9 @@ def test_registered_s1_keeps_stressed_floor_and_restart(tmp_path):
     _, options, prepared = _run(folder, events, ready.observation, repeat=False)
     receipt = commit_trial(options["registry"], prepared, artifacts=options["artifacts"])
     body = json.loads((options["artifacts"] / receipt.artifact).read_bytes())
-    # The lifecycle latches the floor, but the independent fixture does not
-    # predict that reduction. The disagreement must stay a rejected trial.
-    assert receipt.outcome is Outcome.FAILED and receipt.reason == "replay validation failed"
-    assert body["verdict"] == "REJECT" and body["qualified"] is False and body["unresolved"]
+    assert receipt.outcome is Outcome.FAILED and receipt.reason == "halted"
+    assert body["verdict"] == "REJECT" and body["qualified"] is False
+    assert body["cash"] == body["marks"]["last"]
     gate = options["gate"]
     with gate._transaction() as db:
         reasons = [row[0] for row in db.execute("SELECT reason FROM audit")]

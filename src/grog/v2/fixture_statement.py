@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from math import floor
+from math import ceil, floor
 
 from grog.v2.accounting import Fact, Kind
 from grog.v2.domain import QuoteEvent, _digest, _uint
@@ -35,9 +35,14 @@ class FixtureStatement:
     cancel_at: int | None = None
     replacement: int | None = None
     replace_at: int | None = None
+    daily_base: int | None = None
+    weekly_base: int | None = None
+    other_risk: int = 0
+    peak: int | None = None
 
     @classmethod
-    def submitted(cls, policy, friction, order, token, trigger, *, previous=None):
+    def submitted(cls, policy, friction, order, token, trigger, *, previous=None,
+                  snapshot=None):
         _require(type(policy) is Policy and type(friction) is Friction
                  and type(order) is Request and type(trigger) is QuoteEvent, "fixture input")
         stamp = trigger.stamp
@@ -61,8 +66,12 @@ class FixtureStatement:
             cash = previous.proof.cash
             prior = previous.prior_fees + previous.fees
         proof = Proof(token, 0, token, "SUBMITTED", 0, 0, None, 0, cash)
+        bases = {}
+        if snapshot is not None:
+            bases = dict(daily_base=snapshot.daily_base, weekly_base=snapshot.weekly_base,
+                         other_risk=snapshot.other_risk, peak=snapshot.peak)
         return cls(policy, friction, order, at, proof, cash, prior, stamp.arrival_sequence,
-                   stamp.source_sequence, stamp.event_time_ms, at)
+                   stamp.source_sequence, stamp.event_time_ms, at, **bases)
 
     def _report(self, action, at, *, fact=None, requested=None, **updates):
         p = self.proof
@@ -141,10 +150,15 @@ class FixtureStatement:
                           event=s.event_time_ms, clock=now)
         direction = 1 if o.side == "BUY" else -1
         bid, ask = f.spread(q.bid_ticks, q.ask_ticks)
+        current, stressed = current._supervise(bid, ask)
+        if stressed:
+            current = current.reduce(now)
+        p = current.proof
         level = p.stop or o.stop
-        stopping = self.triggered or (bid <= level if direction == 1 else ask >= level)
-        reducing = (self.reduce_at is not None and p.phase in ("FILLED", "CANCELLED", "EXPIRED")
-                    and s.event_time_ms > self.reduce_at + f.latency_ms)
+        stopping = current.triggered or (bid <= level if direction == 1 else ask >= level)
+        reducing = (current.reduce_at is not None and p.phase in (
+            "FILLED", "CANCELLED", "EXPIRED")
+                    and s.event_time_ms > current.reduce_at + f.latency_ms)
         target = False
         if bracket is not None:
             target = bool(p.position and
@@ -181,6 +195,35 @@ class FixtureStatement:
             return current
         action = Action.STOP if stopping else Action.EXIT if reducing or target else Action.ENTRY
         return current._fill(q, min(remaining, depth) * side, price, action)
+
+    def _supervise(self, bid, ask):
+        """Same floor as lifecycle marks. No database or report inspection."""
+        if self.daily_base is None:
+            return self, False
+        p, policy = self.proof, self.policy
+        book = policy.book
+        equity = p.cash
+        if p.position:
+            close = bid if p.position > 0 else ask
+            equity += (close - self.basis) * p.position * book.tick_value
+        units = equity / Fraction(book.quantum)
+        peak = max(self.peak, ceil(units))
+        limits = (99 * self.daily_base, 98 * self.weekly_base, 95 * peak)
+        breaches = [units * 100 <= floor for floor in limits]
+        terminal = p.phase in ("FILLED", "CANCELLED", "EXPIRED", "REJECTED")
+        if not any(breaches) and (p.position or not terminal):
+            pending_steps = 0 if terminal else self.order.quantity - p.filled
+            pending = pending_steps * (
+                (abs(self.order.adverse_entry - self.order.stop) + policy.gap_ticks)
+                * policy.tick_units + policy.round_trip_fee)
+            additional = pending + self.other_risk
+            if p.position and p.stop and p.protected == abs(p.position):
+                distance = bid - p.stop if p.position > 0 else p.stop - ask
+                additional += abs(p.position) * (
+                    (max(0, distance) + policy.gap_ticks) * policy.tick_units
+                    + ceil(Fraction(policy.round_trip_fee, 2)))
+            breaches.append((units - additional) * 100 < max(limits))
+        return replace(self, peak=peak), any(breaches)
 
     def _fill(self, q, qty, price, action):
         p, book = self.proof, self.policy.book

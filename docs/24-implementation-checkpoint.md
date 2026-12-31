@@ -2,7 +2,17 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — stressed S1 disagreement
+## Current continuation — predicted stressed S1 reduction
+
+Parent 40f025373ac964d754da6ae973793237ad2df34e. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** The checked fixture now applies the same
+stressed-floor reduction as the lifecycle, using the reserved account
+baselines. The registered spike reconciles and finishes REJECT with reason
+halted. It is not qualified. Single-segment partition identity is unchanged.
+Multi-segment inputs, walk-forward orchestration, measured replay and
+combined regression remain open. Continue those items. Preserve five stashes.
+
+## Prior continuation — stressed S1 disagreement
 
 Parent 010ddaaea524d185548c2f5787d2557daa698dee. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** Read the stressed-floor entry at the end
