@@ -115,6 +115,21 @@ class View(Proof):
     breach: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ClosedCycle:
+    """Read-only, reconciled flat boundary; not approval to create another entry."""
+
+    scope: str
+    request: Request
+    snapshot: Snapshot
+    attempted_at: int
+    proof: Proof
+    report_at: int
+    last_quote: tuple[int, int] | None  # arrival sequence, receipt time
+    facts: tuple[Fact, ...]
+    halted: bool
+
+
 def _step(v, e, o):
     """Apply a contiguous observation. Deal identity deduplication precedes this step."""
     a = e.action
@@ -386,6 +401,28 @@ class Lifecycle:
             raise failure
         return result
 
+    @staticmethod
+    def _check_proof(db, v, proof):
+        _require(
+            type(proof) is Proof
+            and v.watermark
+            and not v.breach
+            and db.execute("SELECT count(*) FROM reports").fetchone() == (v.watermark,)
+            and db.execute("SELECT incident FROM uncertainty").fetchone() == (0,),
+            "incomplete history",
+        )
+        _require(
+            type(proof.cash) in (int, Fraction) and type(proof.position) is int, "bad proof"
+        )
+        for n in (proof.filled, proof.protected, proof.watermark):
+            _uint("proof", n)
+        _require(
+            all(getattr(proof, k) == getattr(v, k) for k in Proof.__annotations__),
+            "inconsistent snapshot",
+        )
+        if proof.stop is not None:
+            _uint("stop", proof.stop, 1)
+
     def reconcile(self, proof: Proof):
         """Require matching complete ordered venue history and an independent snapshot."""
         with self.gate._transaction() as db:
@@ -393,25 +430,7 @@ class Lifecycle:
             v, _ = self._rebuild(db, ctx)
             failure = None
             try:
-                _require(
-                    type(proof) is Proof
-                    and v.watermark
-                    and not v.breach
-                    and db.execute("SELECT count(*) FROM reports").fetchone() == (v.watermark,)
-                    and db.execute("SELECT incident FROM uncertainty").fetchone() == (0,),
-                    "incomplete history",
-                )
-                _require(
-                    type(proof.cash) in (int, Fraction) and type(proof.position) is int, "bad proof"
-                )
-                for n in (proof.filled, proof.protected, proof.watermark):
-                    _uint("proof", n)
-                _require(
-                    all(getattr(proof, k) == getattr(v, k) for k in Proof.__annotations__),
-                    "inconsistent snapshot",
-                )
-                if proof.stop is not None:
-                    _uint("stop", proof.stop, 1)
+                self._check_proof(db, v, proof)
             except ValueError as exc:
                 failure = exc
                 db.execute("UPDATE uncertainty SET latched=1")
@@ -423,6 +442,84 @@ class Lifecycle:
         if failure:
             raise failure
         return result
+
+    def closed_cycle(self, proof: Proof) -> ClosedCycle:
+        """Export the exact flat prefix under the same risk-store transaction.
+
+        Requires independently obtained matching proof; does not reconcile, reset,
+        archive, clear a halt, consume an approval, or authorize a later order.
+        The future controller must reconcile cumulative facts and enforce a new
+        causal decision after the confirmed flat boundary.
+        """
+        with self.gate._transaction() as db:
+            ctx, _ = self._context(db)
+            _require(
+                db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone(),
+                "missing lifecycle history",
+            )
+            self._verify_seal(db)
+            v, facts = self._rebuild(db, ctx)
+            self._check_proof(db, v, proof)
+            _require(
+                not v.unknown
+                and not v.breach
+                and not v.pending
+                and not v.position
+                and v.stop is None
+                and not v.protected
+                and v.replacement is None
+                and not v.triggered
+                and v.phase in ("FILLED", "REJECTED", "CANCELLED", "EXPIRED"),
+                "cycle not flat",
+            )
+            _require(
+                db.execute("SELECT token,reserved,notional,margin,state FROM outbox").fetchone()
+                == (self.token, 0, 0, 0, v.phase),
+                "cycle reservation",
+            )
+            last = db.execute(
+                "SELECT seq,at FROM quotes ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            halted = db.execute("SELECT halted FROM control").fetchone()[0]
+            o, s, at = ctx
+            return ClosedCycle(
+                self.gate.policy.book.scope, o, s, at, proof, v.at, last,
+                tuple(facts.values()), bool(halted),
+            )
+
+    def _expire(self, db, ctx, v, now):
+        o, _, _ = ctx
+        if now < o.expiry or not v.pending or v.unknown:
+            return v
+        db.execute("UPDATE control SET clock=max(clock,?) WHERE id=1", (now,))
+        if v.phase == "SUBMITTED":
+            # An attempt without acknowledgement is not a definitive expiration.
+            db.execute("UPDATE uncertainty SET latched=1")
+            self.gate._audit(db, "entry expiry without acknowledgement", now)
+            return self._save(db, ctx)
+        return self._insert(
+            db, ctx, Report(self.token, v.watermark + 1, now, Action.EXPIRED)
+        )
+
+    def expire_entry(self, now: int) -> View:
+        """Process a synthetic entry deadline independently of market observations.
+
+        Only a known working remainder can expire. An unacknowledged attempt is
+        latched UNKNOWN, and an already uncertain remainder remains reserved.
+        No quote, fill, stop change, risk reset, or new order is fabricated.
+        """
+        _uint("timer", now)
+        try:
+            with self.gate._transaction() as db:
+                ctx = self._open(db)
+                v, _ = self._rebuild(db, ctx)
+                last = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+                clock = db.execute("SELECT clock FROM control").fetchone()[0]
+                _require(now >= max(v.at, clock, last or 0), "timer regression")
+                return self._expire(db, ctx, v, now)
+        except ValueError:
+            self.gate.halt("entry timer rejected", now)
+            raise
 
     def quote(self, manifest: Manifest, q: QuoteEvent):
         """One synthetic market observation, one use of its displayed liquidity."""
@@ -489,6 +586,9 @@ class Lifecycle:
                 "INSERT INTO seen VALUES(?,?,?,?)",
                 (q.event_id, q.payload_hash, stamp.source_sequence, stamp.event_time_ms),
             )
+            # At an equal receipt watermark, expire the known entry remainder
+            # first; any still-owned protection remains eligible on this quote.
+            v = self._expire(db, ctx, v, stamp.received_time_ms)
             sign = 1 if o.side == "BUY" else -1
             close = q.bid_ticks if sign > 0 else q.ask_ticks
             stop = v.stop is not None and (v.triggered or (close - v.stop) * sign <= 0)
@@ -500,12 +600,6 @@ class Lifecycle:
                 action = Action.STOP
             elif v.unknown:
                 return v
-            elif v.pending and stamp.received_time_ms >= o.expiry:
-                return self._insert(
-                    db,
-                    ctx,
-                    Report(self.token, v.watermark + 1, stamp.received_time_ms, Action.EXPIRED),
-                )
             elif (
                 v.pending
                 and v.phase in ("WORKING", "PARTIAL")
