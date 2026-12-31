@@ -232,7 +232,7 @@ class _FrozenS1:
 def open_s1_replay(
     registry: Registry, attempt: str, *, expected_tip: str, root: Path,
     max_bytes: int, source: Manifest, sessions: tuple[SessionWindow, ...],
-    first_postclose_delay_ms: int,
+    first_postclose_delay_ms: int, on_duplicate=None,
 ) -> Iterator[tuple[Epoch, Iterator[S1Step]]]:
     """Read a registered synthetic S1 attempt through the verified B1 replay boundary.
 
@@ -246,7 +246,7 @@ def open_s1_replay(
         raise ValueError("active frozen S1 attempt required")
     with open_epoch_replay(
         registry, attempt, expected_tip=expected_tip, root=root, max_bytes=max_bytes,
-        source=source, sessions=sessions,
+        source=source, sessions=sessions, on_duplicate=on_duplicate,
     ) as (epoch, quotes):
         adapter = _FrozenS1(source, epoch.scope, epoch.window, epoch.sessions,
                             first_postclose_delay_ms)

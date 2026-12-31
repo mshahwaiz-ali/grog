@@ -178,3 +178,5 @@ Synthetic financial bridge and decision counts from ae94183 passed 64 focused te
 Checked inventory from 5cf3f5a passed 18 focused tests. See [31](31-b3a.md) for partition-digest veto and reporting scope.
 
 Frozen S1 order boundary from 2021734 passed 113 related tests. See [31](31-b3a.md). Registered S1 controller still open.
+
+First registered S1 cycle from f4c9f7a verified separately plus 63 related tests. No repeat or ranking claim. See [31](31-b3a.md).

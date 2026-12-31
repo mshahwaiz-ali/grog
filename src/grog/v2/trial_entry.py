@@ -14,13 +14,17 @@ from grog.v2.lifecycle import Lifecycle
 from grog.v2.management import supervise
 from grog.v2.marked_statement import MarkedStatement
 from grog.v2.risk import Request, Snapshot, _require, capacity, reconcile
+from grog.v2.s1_order import freeze_order
 from grog.v2.strategy import Action, Strategy, decide
 
 
-def simulator_pin(friction, short_allowed, *, checked=False):
+def simulator_pin(friction, short_allowed, *, checked=False, s1=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
     model = "checked-h1-v4" if checked else "first-h1-v1"
+    if s1:
+        _require(checked, "S1 requires checked execution")
+        model = "checked-s1-first-v1"
     return _digest([model, asdict(friction), short_allowed])
 
 
@@ -72,7 +76,8 @@ def _duplicate(life, source, q):
 class _Schedule:
     """Advance only through observed receipt time. No synthetic tail at EOF."""
 
-    def __init__(self, age, trigger, expiry, statement, flatten, strategy):
+    def __init__(self, age, trigger, expiry, statement, flatten, strategy, bracket):
+        self.bracket = bracket
         self.strategy = strategy
         self.flatten = flatten if statement else None
         self.statement = statement
@@ -199,15 +204,17 @@ class _Remaining:
         life = self._active()
         q = step.observation
         try:
-            expected = self.statement.observe(q)
-            actual = life.quote(self._source, q)
+            expected = self.statement.observe(q, bracket=self._schedule.bracket,
+                                              comparator=step.comparator)
+            actual = life.quote(self._source, q, comparator=step.comparator)
             self._marks.observe(self.statement, expected, q)
             _require(not actual.unknown and not actual.breach, "unresolved fixture")
             if expected.proof.watermark:
                 life.reconcile(expected.proof)
             else:
                 _require(actual.phase == "SUBMITTED" and not actual.watermark, "early ACK")
-            if (step.frame and expected.proof.position and not expected.triggered
+            if (self._schedule.bracket is None and step.frame
+                    and expected.proof.position and not expected.triggered
                     and expected.reduce_at is None):
                 managed = supervise(life, expected.proof, self._schedule.strategy,
                                     scope=step.frame.bar.scope, deadline=self._schedule.flatten,
@@ -246,22 +253,26 @@ class _Remaining:
 
 @contextmanager
 def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
-                strategy: Strategy, friction: Friction, short_allowed: bool, gate, ledger,
+                strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
+                first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, _trace=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
-    _require(len(matches) == 1 and type(strategy) is Strategy, "active H1 trial")
+    s1 = strategy is None
+    _require(len(matches) == 1 and (s1 or type(strategy) is Strategy), "active trial")
     manifest = matches[0]
     pins = dict(manifest.pins)
+    simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1)
     _require(pins["policy"] == gate.policy.key
-             and pins["simulator"] == simulator_pin(friction, short_allowed, checked=checked),
+             and pins["simulator"] == simulator,
              "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
     life = None
 
     def rotate(step, proof, account, archive_tip):
         nonlocal life
+        _require(not s1, "single S1 cycle only")
         registry.view(expected_tip)
         intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
                         entries_allowed=step.before_cutoff)
@@ -290,21 +301,37 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
 
     with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
                         max_bytes=max_bytes, source=source, sessions=sessions,
-                        strategy=strategy, on_duplicate=on_duplicate) as steps:
+                        strategy=strategy, first_postclose_delay_ms=first_postclose_delay_ms,
+                        on_duplicate=on_duplicate) as steps:
         for step in steps:
-            if step.frame is None:
-                continue
-            intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
-                            entries_allowed=step.before_cutoff)
-            if _trace is not None:
-                _trace(intent)
-            if intent.action is not Action.ENTER:
-                continue
             q = step.observation
             stamp = q.stamp
             now = stamp.received_time_ms
-            profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
-            order = _open_order(gate.policy, profile, intent, step, snapshot)
+            if s1:
+                current = step.comparator
+                if not current.ready or not step.before_cutoff:
+                    continue
+                _require(len(current.ready) == 1 and current.ready[0] in current.unblocked,
+                         "ambiguous or blocked READY")
+                bracket = freeze_order(current.ready[0], friction, short_allowed=short_allowed)
+                profile = ExecutionProfile(friction, window, stamp.arrival_sequence, bracket)
+                stressed = replace(snapshot, liquidity=friction.depth(snapshot.liquidity))
+                minimum = gate.policy.book.contract.min_steps
+                proposal = bracket.request(gate.policy, minimum)
+                qty = capacity(gate.policy, proposal, stressed, now)
+                _require(qty > 0, "insufficient S1 capacity")
+                order = bracket.request(gate.policy, qty)
+            else:
+                if step.frame is None:
+                    continue
+                intent = decide(strategy, step.frame, occupied=False, short_allowed=short_allowed,
+                                entries_allowed=step.before_cutoff)
+                if _trace is not None:
+                    _trace(intent)
+                if intent.action is not Action.ENTER:
+                    continue
+                profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
+                order = _open_order(gate.policy, profile, intent, step, snapshot)
             bound = reconcile(gate.policy, order, snapshot, source, q, ledger,
                               gate.policy.book.scope, now, opening=True)
             bound = replace(bound, evidence=_digest([attempt, profile.key, bound.evidence]))
@@ -319,13 +346,14 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                                        now, stream),
                                   (q.event_id, q.payload_hash, stamp.source_sequence,
                                    stamp.event_time_ms))
-                gate._audit(db, canonical_json(["trial-v1", attempt, intent.identity, token]), now)
+                gate._audit(db, canonical_json(["trial-v1", attempt, order.intent, token]), now)
             gate.dispatch(token, order, bound, now)
             life = Lifecycle(gate, token)
             age = min(friction.max_age_ms, gate.policy.max_age)
             statement = (FixtureStatement.submitted(gate.policy, friction, order, token, q)
                          if checked else None)
-            schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy)
+            schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy,
+                                 profile.s1)
             remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
                                    source)
             try:

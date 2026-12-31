@@ -240,6 +240,7 @@ def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifa
     with gate._transaction() as db:
         _require(not db.execute("SELECT 1 FROM audit").fetchone()
                  and not db.execute("SELECT 1 FROM intents").fetchone(), "fresh trial required")
+    _require(options["strategy"] is not None, "H1 report required")
     _require(type(options["snapshot"]) is Snapshot, "opening fixture")
     claim = _claim(registry, attempt, expected_tip, gate, options["snapshot"], accounts)
     manifest = record.manifest

@@ -123,7 +123,7 @@ class FixtureStatement:
             "WORKING", "PARTIAL", "CANCEL_PENDING"), "expiry not due")
         return replace(self._report(Action.EXPIRED, at, phase="EXPIRED")[0], cancel_at=None)
 
-    def observe(self, q):
+    def observe(self, q, *, bracket=None, comparator=None):
         """Price an accepted observation independently of the lifecycle matcher."""
         p, f, o = self.proof, self.friction, self.order
         s = q.stamp
@@ -145,7 +145,22 @@ class FixtureStatement:
         stopping = self.triggered or (bid <= level if direction == 1 else ask >= level)
         reducing = (self.reduce_at is not None and p.phase in ("FILLED", "CANCELLED", "EXPIRED")
                     and s.event_time_ms > self.reduce_at + f.latency_ms)
-        if (stopping or reducing) and p.position:
+        target = False
+        if bracket is not None:
+            target = bool(p.position and
+                          (bid - f.residual_ticks >= bracket.target if direction == 1
+                           else ask + f.residual_ticks <= bracket.target))
+            if p.phase in ("WORKING", "PARTIAL"):
+                active, eligible = bracket.eligibility(comparator, q, f)
+                if not active or target:
+                    current, _ = current._report(Action.CANCEL_REQUEST, now,
+                                                 phase="CANCEL_PENDING")
+                    current = replace(current, cancel_at=now + f.latency_ms)
+                if not stopping and (not eligible or target):
+                    return current
+            if current.proof.phase == "CANCEL_PENDING":
+                target = False
+        if (stopping or reducing or target) and p.position:
             side, remaining = -direction, abs(p.position)
         elif (not stopping and (not p.filled or p.position)
               and p.phase in ("WORKING", "PARTIAL")
@@ -160,9 +175,11 @@ class FixtureStatement:
                 return replace(current._report(Action.TRIGGER, now)[0], triggered=True)
             return current
         price = f.price(q.bid_ticks, q.ask_ticks, side)
-        if not (stopping or reducing) and (price - o.adverse_entry) * side > 0:
+        if target and not stopping:
+            price = bracket.target
+        if not (stopping or reducing or target) and (price - o.adverse_entry) * side > 0:
             return current
-        action = Action.STOP if stopping else Action.EXIT if reducing else Action.ENTRY
+        action = Action.STOP if stopping else Action.EXIT if reducing or target else Action.ENTRY
         return current._fill(q, min(remaining, depth) * side, price, action)
 
     def _fill(self, q, qty, price, action):

@@ -60,15 +60,19 @@ def wire(q):
     return (canonical_json([q.canonical_record(), RAW.hex(), q.payload_hash]) + "\n").encode()
 
 
-def registered(tmp_path, events, *, sessions, window, strategy=None):
+def registered(tmp_path, events, *, sessions, window, strategy=None, execution=None):
     data = b"".join(map(wire, events))
     source = source_for(sessions, data=data)
+    if execution:
+        source = replace(source, contract=execution[0].book.contract)
     root = tmp_path / "development"
     root.mkdir()
     (root / source.input_sha256).write_bytes(data)
     pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
     pins.update(calendar=calendar_pin(source, sessions), contract=contract_pin(source),
                 strategy=strategy if strategy is not None else strategy_pin(DELAY))
+    if execution:
+        pins.update(policy=execution[0].key, simulator=execution[1])
     part = r.Partition(window, source.input_sha256)
     fold = r.Fold(part, r.Partition(r.Window(window.end + H, window.end + 2 * H), "1" * 64))
     holdout = r.Partition(r.Window(window.end + 3 * H, window.end + 4 * H), "2" * 64)

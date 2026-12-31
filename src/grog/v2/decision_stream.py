@@ -55,11 +55,9 @@ def open_decisions(registry, attempt, *, expected_tip, root, max_bytes, source, 
     options = dict(expected_tip=expected_tip, root=root, max_bytes=max_bytes,
                    source=source, sessions=sessions)
     if strategy is None:
-        if on_duplicate is not None:
-            raise ValueError("S1 comparator accepts observations only")
         replay = open_s1_replay(registry, attempt,
                                 first_postclose_delay_ms=first_postclose_delay_ms,
-                                **options)
+                                on_duplicate=on_duplicate, **options)
     else:
         if type(strategy) is not Strategy or first_postclose_delay_ms is not None:
             raise ValueError("ambiguous strategy")
