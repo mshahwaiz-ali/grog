@@ -2,17 +2,26 @@
 
 Date: 2026-12-31. B2d accepted at acaae9d3. See [31](31-b3a.md) for the partial B3a offline research candidate, native 1,264-test regression evidence and remaining integration gates. Eight of 15 cards remain accepted. Earlier entries below are historical.
 
-## Current continuation — predicted stressed S1 reduction
+## Current continuation — ordered multi-segment epochs
+
+Parent b04f63667fe5dbd35f7f94580efae22d9237fbae. **8/15 accepted
+(53.3%). B3a partial. G01 draft.** read_epoch accepts an ordered segment
+tuple. One file still uses its historical digest and open_development.
+Two files keep their own digests, combine only through segment-set-v1, and
+reconstruct the same bars. A changed contract is rejected. development_cells
+lists train then forward and excludes the holdout. It does not execute
+trials. A session gap is omitted from the schedule. The small two-segment
+read is bounded below one second. Contract changes, trial execution,
+combined regression and B3a acceptance remain open. Preserve five stashes.
+
+## Prior continuation — predicted stressed S1 reduction
 
 Parent 40f025373ac964d754da6ae973793237ad2df34e. **8/15 accepted
 (53.3%). B3a partial. G01 draft.** The checked fixture now applies the same
 stressed-floor reduction as the lifecycle, using the reserved account
 baselines. The registered spike reconciles and finishes REJECT with reason
-halted. It is not qualified. input_pin preserves a one-file digest and assigns segment-set-v1 only to
-more than one segment. The epoch loader still accepts the one-file form.
-A multi-segment reader is not implemented.
-Multi-segment inputs, walk-forward orchestration, measured replay and
-combined regression remain open. Continue those items. Preserve five stashes.
+halted. It is not qualified. A one-file digest stays unchanged. Preserve five
+stashes.
 
 ## Prior continuation — stressed S1 disagreement
 

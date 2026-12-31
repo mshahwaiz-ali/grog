@@ -389,6 +389,46 @@ class Registry:
         return self._append(["FINISH", [attempt, outcome.value, artifact, reason]], expected_tip)
 
 
+def development_cells(plan):
+    """Ordered train and forward cells. The sealed holdout is not executable."""
+    if type(plan) is not Plan:
+        raise ValueError("development plan")
+    cells = tuple((fold, phase, partition)
+                  for fold, item in enumerate(plan.folds)
+                  for phase, partition in ((Phase.TRAIN, item.train),
+                                           (Phase.FORWARD, item.forward)))
+    if any(partition.digest == plan.holdout.digest for _, _, partition in cells):
+        raise ValueError("holdout in development")
+    return cells
+
+
+def copy_verified(root: Path, digest: str, max_bytes: int, destination: Path) -> int:
+    """Copy one content-addressed development file before its bytes are parsed."""
+    _pin(digest)
+    _uint(max_bytes, 1)
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(digest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= max_bytes:
+                raise ValueError("invalid development partition file")
+            size = 0
+            actual = sha256()
+            with destination.open("xb") as verified:
+                while chunk := source.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise ValueError("development partition too large")
+                    actual.update(chunk)
+                    verified.write(chunk)
+            if size != info.st_size or actual.hexdigest() != digest:
+                raise ValueError("development partition digest mismatch")
+            return size
+    finally:
+        os.close(directory)
+
+
 @contextmanager
 def open_development(registry: Registry, attempt: str, *, expected_tip: str,
                      root: Path, max_bytes: int) -> Iterator[BinaryIO]:

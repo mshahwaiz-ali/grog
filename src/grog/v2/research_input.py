@@ -9,7 +9,14 @@ from tempfile import TemporaryDirectory
 from grog.v2.boundary import Manifest as B1Manifest
 from grog.v2.domain import QuoteEvent, _digest, _wire_decimal
 from grog.v2.ingest import MAX_LINE, _decode, ingest, open_verified_replay, verify_bars
-from grog.v2.research import Evidence, Registry, Window, input_pin, open_development
+from grog.v2.research import (
+    Evidence,
+    Registry,
+    Window,
+    copy_verified,
+    input_pin,
+    open_development,
+)
 from grog.v2.strategy import HOUR, MAX_BARS, Bar, DecisionFeatures, DecisionFrame, SessionWindow
 
 
@@ -98,7 +105,8 @@ class Epoch:
 
 def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Path,
                max_bytes: int, source: B1Manifest,
-               sessions: tuple[SessionWindow, ...]) -> Epoch:
+               sessions: tuple[SessionWindow, ...],
+               segments: tuple[B1Manifest, ...] | None = None) -> Epoch:
     """Read one bounded, registered synthetic development segment; no holdout route.
 
     This deliberately supports one B1 segment/dated contract per partition. The
@@ -107,7 +115,7 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
     """
     with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
                      max_bytes=max_bytes, source=source, sessions=sessions,
-                     replay=False) as (epoch, _):
+                     replay=False, segments=segments) as (epoch, _):
         return epoch
 
 
@@ -115,7 +123,7 @@ def read_epoch(registry: Registry, attempt: str, *, expected_tip: str, root: Pat
 def open_epoch_replay(
     registry: Registry, attempt: str, *, expected_tip: str, root: Path,
     max_bytes: int, source: B1Manifest, sessions: tuple[SessionWindow, ...],
-    on_duplicate=None,
+    on_duplicate=None, segments: tuple[B1Manifest, ...] | None = None,
 ) -> Iterator[tuple[Epoch, Iterator[QuoteEvent]]]:
     """Verified epoch plus its accepted bid/ask observations, in B1 arrival order.
 
@@ -125,13 +133,28 @@ def open_epoch_replay(
     """
     with _open_epoch(registry, attempt, expected_tip=expected_tip, root=root,
                      max_bytes=max_bytes, source=source, sessions=sessions,
-                     replay=True, on_duplicate=on_duplicate) as (epoch, quotes):
+                     replay=True, on_duplicate=on_duplicate, segments=segments) as (
+        epoch, quotes,
+    ):
         yield epoch, quotes
+
+
+def _segment_sources(source, segments):
+    """One manifest keeps the historical call. A set must share its contract."""
+    if segments is None:
+        return (source,)
+    if (type(segments) is not tuple or len(segments) < 2 or segments[0] != source
+            or any(type(item) is not B1Manifest for item in segments)):
+        raise ValueError("segment set")
+    identity = scope_pin(source), contract_pin(source)
+    if any((scope_pin(item), contract_pin(item)) != identity for item in segments):
+        raise ValueError("segment contract changed")
+    return segments
 
 
 @contextmanager
 def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
-                replay, on_duplicate=None):
+                replay, on_duplicate=None, segments=None):
     policy = scope_pin(source)
     calendar = calendar_pin(source, sessions)
     plan = registry.plan
@@ -143,36 +166,47 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
     registered.check(plan)
     partition = plan.partition(registered.phase, registered.fold)
     window = partition.window
+    manifests = _segment_sources(source, segments)
     c = source.contract
     if (registered.evidence is not Evidence.SYNTHETIC
             or policy != plan.scope or calendar != plan.calendar
             or dict(registered.pins)["contract"] != contract_pin(source)
-            or input_pin((source.input_sha256,)) != partition.digest):
+            or input_pin(tuple(item.input_sha256 for item in manifests)) != partition.digest):
         raise ValueError("B1 input differs from registered synthetic scope")
     if not max(c.valid_from, c.known_at) <= window.start < window.end <= c.valid_until:
         raise ValueError("partition crosses contract validity or known-at boundary")
     selected, expected = _schedule(window, sessions)
-    with (open_development(registry, attempt, expected_tip=expected_tip, root=root,
-                           max_bytes=max_bytes) as data,
-          TemporaryDirectory() as temp, ExitStack() as stack):
+    with TemporaryDirectory() as temp, ExitStack() as stack:
+        if len(manifests) == 1:
+            files = [stack.enter_context(open_development(
+                registry, attempt, expected_tip=expected_tip, root=root, max_bytes=max_bytes))]
+        else:
+            files, used = [], 0
+            for item in manifests:
+                dest = Path(temp) / item.input_sha256
+                used += copy_verified(root, item.input_sha256, max_bytes - used, dest)
+                files.append(stack.enter_context(dest.open("rb")))
         # Check EVERY delivered observation, including duplicates and quarantines.
         # A canonical file with a valid hash is not necessarily in the allowed window.
-        for line in iter(lambda: data.readline(MAX_LINE + 1), b""):
-            if len(line) > MAX_LINE:
-                raise ValueError("invalid frame size")
-            quote, _, _ = _decode(line)
-            stamp = quote.stamp
-            window.check_observation(stamp.event_time_ms, stamp.available_at_ms)
-        data.seek(0)
+        for handle in files:
+            while line := handle.readline(MAX_LINE + 1):
+                if len(line) > MAX_LINE:
+                    raise ValueError("invalid frame size")
+                quote, _, _ = _decode(line)
+                stamp = quote.stamp
+                window.check_observation(stamp.event_time_ms, stamp.available_at_ms)
+            handle.seek(0)
         path = Path(temp) / "epoch.grog2"
-        initial = ingest(path, source, data)
+        initial = None
+        for item, handle in zip(manifests, files, strict=True):
+            initial = ingest(path, item, handle)
         quotes = None
         if replay:
             state, rows, quotes = stack.enter_context(open_verified_replay(
-                path, (source,), max_bars=MAX_BARS, max_bytes=max_bytes,
+                path, manifests, max_bars=MAX_BARS, max_bytes=max_bytes,
                 on_duplicate=on_duplicate))
         else:
-            state, rows = verify_bars(path, (source,), max_bars=MAX_BARS)
+            state, rows = verify_bars(path, manifests, max_bars=MAX_BARS)
         if state != initial or state["blocked"]:
             raise ValueError("blocked or changed B1 epoch")
         # Row materialization above is from the verified transaction, not a later SELECT.
@@ -186,7 +220,9 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
         if remaining and (len(remaining) != 1 or state["bar"] is None
                           or state["bar"][0] != remaining[0]):
             raise ValueError("missing unobserved scheduled tail")
-        epoch = Epoch(attempt, expected_tip, partition.digest, source.fingerprint, state["chain"],
+        fingerprint = (source.fingerprint if len(manifests) == 1 else _digest([
+            "segment-manifests-v1", [item.fingerprint for item in manifests]]))
+        epoch = Epoch(attempt, expected_tip, partition.digest, fingerprint, state["chain"],
                      scope, window, selected, expected[0], len(expected),
                      remaining[0] if remaining else None, state["time"], state["receipt"], bars)
         yield epoch, quotes

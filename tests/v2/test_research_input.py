@@ -1,6 +1,7 @@
 """Synthetic cross-boundary checks using real B1 ingestion and research registry."""
 
 import sqlite3
+from time import perf_counter
 from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
@@ -21,7 +22,7 @@ from grog.v2.domain import (
     StreamRole,
 )
 from grog.v2.ingest import ingest, verify, verify_bars
-from grog.v2.research_input import calendar_pin, contract_pin, read_epoch, scope_pin
+from grog.v2.research_input import _schedule, calendar_pin, contract_pin, read_epoch, scope_pin
 from grog.v2.strategy import HOUR, Features, Rule, SessionWindow, Strategy
 
 H = HOUR
@@ -120,6 +121,50 @@ def test_verified_ohlc_availability_and_provenance(tmp_path):
         with pytest.raises(ValueError):
             result.check_label(decision, resolved)
     assert case.registry.view(case.tip).attempts[0].outcome is None
+
+
+def test_two_segments_match_one_file_and_skip_the_gap(tmp_path):
+    events = full()
+    left, right = events[:3], events[3:]
+    files = [b"".join(map(wire, part)) for part in (left, right)]
+    sources = [source_for(files[0])]
+    sources.append(replace(sources[0], input_sha256=digest(files[1])))
+    root = tmp_path / "development"
+    root.mkdir()
+    for blob in files:
+        (root / digest(blob)).write_bytes(blob)
+    pin = r.input_pin(tuple(digest(blob) for blob in files))
+    part = r.Partition(W, pin)
+    fold = r.Fold(part, r.Partition(r.Window(W.end + H, W.end + 2 * H), "1" * 64))
+    holdout = r.Partition(r.Window(fold.forward.window.end + H,
+                                   fold.forward.window.end + 2 * H), digest(b"sealed"))
+    strategy = Strategy(Rule.S2).key
+    pins = dict.fromkeys(r.PIN_NAMES, "a" * 64)
+    pins.update(calendar=calendar_pin(sources[0], DEFAULT), strategy=strategy,
+                contract=contract_pin(sources[0]))
+    manifest = r.Manifest("b" * 64, "segments", r.Phase.TRAIN, 0, pin, r.Evidence.SYNTHETIC,
+                          "c" * 40, tuple((key, pins[key]) for key in r.PIN_NAMES), 4201)
+    plan = r.Plan("d" * 64, scope_pin(sources[0]), pins["calendar"], H, (fold,), holdout,
+                  (strategy,), (manifest.profile,), strategy)
+    manifest = replace(manifest, plan=plan.key)
+    registry = r.Registry.create(tmp_path / "registry.grogresearch", plan)
+    tip = registry.begin(manifest, expected_tip=plan.key)
+    started = perf_counter()
+    result = read_epoch(registry, manifest.key, expected_tip=tip, root=root,
+                        max_bytes=sum(map(len, files)) + 1, source=sources[0], sessions=DEFAULT,
+                        segments=tuple(sources))
+    assert perf_counter() - started < 1
+    assert result.input_digest == pin != digest(files[0])
+    assert [bar.start for bar in result.bars] == [0, H, 2 * H]
+    changed = replace(sources[1], contract=replace(sources[1].contract, account="B"))
+    with pytest.raises(ValueError, match="segment contract changed"):
+        read_epoch(registry, manifest.key, expected_tip=tip, root=root,
+                   max_bytes=sum(map(len, files)) + 1, source=sources[0], sessions=DEFAULT,
+                   segments=(sources[0], changed))
+    sessions = (SessionWindow(0, 2 * H, 2 * H - 1), SessionWindow(4 * H, 6 * H, 6 * H - 1))
+    selected, starts = _schedule(r.Window(0, 6 * H), sessions)
+    assert [item.start for item in selected] == [0, 4 * H]
+    assert starts == (0, H, 4 * H, 5 * H)
 
 
 def test_no_eof_flush_and_unobserved_tail_rejected(tmp_path):

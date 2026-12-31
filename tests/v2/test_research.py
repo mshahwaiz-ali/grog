@@ -37,6 +37,13 @@ def registry(tmp_path):
     return r.Registry.create(tmp_path / "registry.grogresearch", PLAN)
 
 
+def test_development_cells_are_ordered_and_exclude_holdout():
+    cells = r.development_cells(PLAN)
+    assert [(fold, phase) for fold, phase, _ in cells] == [(0, r.Phase.TRAIN), (0, r.Phase.FORWARD)]
+    assert all(partition.digest != PLAN.holdout.digest for _, _, partition in cells)
+    assert cells[0][2].window.start < cells[1][2].window.start
+
+
 def test_one_segment_keeps_its_historical_digest():
     one = digest(TRAIN)
     assert r.input_pin((one,)) == one
