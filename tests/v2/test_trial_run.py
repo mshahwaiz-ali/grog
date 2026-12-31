@@ -5,7 +5,7 @@ import pytest
 from test_trial_entry import H, setup
 
 from grog.v2.research import Outcome
-from grog.v2.trial_run import read_receipt, run_trial
+from grog.v2.trial_run import commit_trial, prepare_trial, read_receipt, run_trial
 
 
 def args_for(tmp_path, **changes):
@@ -52,3 +52,46 @@ def test_two_cycles_open_suffix_and_modified_artifact(tmp_path):
     with pytest.raises(ValueError, match="artifact mismatch"):
         read_receipt(args["registry"], args["attempt"], expected_tip=result.tip,
                      artifacts=args["artifacts"])
+
+
+def test_interrupted_finish_and_lost_reply(tmp_path, monkeypatch):
+    args = args_for(tmp_path, closeout=True)
+    registry, folder = args["registry"], args["artifacts"]
+    prepared = prepare_trial(**args)
+    assert registry.view(prepared.before).attempts[0].outcome is None
+    original = registry.finish
+
+    def lose_reply(*values, **kwargs):
+        original(*values, **kwargs)
+        raise TimeoutError("simulated")
+
+    monkeypatch.setattr(registry, "finish", lose_reply)
+    with pytest.raises(TimeoutError):
+        commit_trial(registry, prepared, artifacts=folder)
+    assert commit_trial(registry, prepared, artifacts=folder) == prepared.receipt
+    assert args["gate"].status().attempts == 1
+    assert registry.view(prepared.receipt.tip).attempts[0].outcome is Outcome.COMPLETE
+
+
+def test_damaged_preparation_never_appends(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    registry, folder = args["registry"], args["artifacts"]
+    prepared = prepare_trial(**args)
+    wrong = replace(prepared, receipt=replace(prepared.receipt, tip="0" * 64))
+    with pytest.raises(ValueError, match="incorrect terminal tip"):
+        commit_trial(registry, wrong, artifacts=folder)
+    (folder / prepared.receipt.artifact).write_bytes(b"bad")
+    with pytest.raises(ValueError, match="artifact mismatch"):
+        commit_trial(registry, prepared, artifacts=folder)
+    assert registry.view(prepared.before).attempts[0].outcome is None
+
+
+def test_conflicting_finish_never_replaced(tmp_path):
+    args = args_for(tmp_path, closeout=True)
+    registry = args["registry"]
+    prepared = prepare_trial(**args)
+    other = registry.finish(prepared.attempt, Outcome.ABORTED, "a" * 64, "operator",
+                            expected_tip=prepared.before)
+    with pytest.raises(ValueError, match="tip mismatch"):
+        commit_trial(registry, prepared, artifacts=args["artifacts"])
+    assert registry.view(other).attempts[0].outcome is Outcome.ABORTED

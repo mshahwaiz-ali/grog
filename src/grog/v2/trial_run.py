@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from grog.domain.ids import canonical_json
 from grog.v2.cycle_history import archive_cycle, genesis
 from grog.v2.cycle_statement import reconcile_archive
+from grog.v2.domain import _digest
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.recovery_pin import recovery_pin
 from grog.v2.research import Evidence, Outcome, Registry
@@ -25,6 +26,15 @@ class Receipt:
     artifact: str
     outcome: Outcome
     reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """Retain independently before FINISH when crash recovery is required."""
+
+    attempt: str
+    before: str
+    receipt: Receipt
 
 
 def _publish(root, body):
@@ -50,19 +60,26 @@ def _registered(registry, tip, key):
     return matches[0]
 
 
+def _verify_artifact(artifacts, attempt, receipt):
+    _require(len(receipt.artifact) == 64 and set(receipt.artifact) <= set("0123456789abcdef"),
+             "artifact digest")
+    path = artifacts / receipt.artifact
+    _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 2**20,
+             "invalid trial artifact")
+    data = path.read_bytes()
+    _require(sha256(data).hexdigest() == receipt.artifact, "trial artifact mismatch")
+    body = json.loads(data)
+    _require(body["schema"] == "checked-h1-result-v1" and body["attempt"] == attempt
+             and body["outcome"] == receipt.outcome and body["reason"] == receipt.reason,
+             "terminal binding")
+    return body
+
+
 def read_receipt(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path):
     """Resolve a lost FINISH reply without submitting another trial or terminal event."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is not None, "unfinished attempt")
-    path = artifacts / record.artifact
-    _require(path.is_file() and not path.is_symlink() and path.stat().st_size < 2**20,
-             "invalid trial artifact")
-    data = path.read_bytes()
-    _require(sha256(data).hexdigest() == record.artifact, "trial artifact mismatch")
-    body = json.loads(data)
-    _require(body["schema"] == "checked-h1-result-v1" and body["attempt"] == attempt
-             and body["outcome"] == record.outcome and body["reason"] == record.reason,
-             "terminal binding")
+    _verify_artifact(artifacts, attempt, record)
     return Receipt(expected_tip, record.artifact, record.outcome, record.reason)
 
 
@@ -127,8 +144,15 @@ def _replay(registry, attempt, expected_tip, accounts, options, body):
         return Outcome.COMPLETE, "reconciled synthetic replay"
 
 
-def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
-              accounts: tuple[Snapshot, ...] = (), **options) -> Receipt:
+def _terminal_tip(view, attempt, outcome, digest, reason):
+    # Each BEGIN contributes one row and each completed attempt one FINISH.
+    seq = 1 + sum(1 + int(a.outcome is not None) for a in view.attempts)
+    event = canonical_json(["FINISH", [attempt, outcome.value, digest, reason]])
+    return _digest([view.tip, seq, event])
+
+
+def prepare_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
+                  accounts: tuple[Snapshot, ...] = (), **options) -> Prepared:
     """Consume a fresh isolated fixture once. Caller retains registry and artifact tips."""
     record = _registered(registry, expected_tip, attempt)
     _require(record.outcome is None, "terminal attempt")
@@ -156,5 +180,32 @@ def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts:
                 body["store"] = None
     body.update(outcome=outcome, reason=reason)
     digest = _publish(artifacts, body)
-    tip = registry.finish(attempt, outcome, digest, reason, expected_tip=expected_tip)
-    return Receipt(tip, digest, outcome, reason)
+    tip = _terminal_tip(registry.view(expected_tip), attempt, outcome, digest, reason)
+    return Prepared(attempt, expected_tip, Receipt(tip, digest, outcome, reason))
+
+
+def commit_trial(registry: Registry, prepared: Prepared, *, artifacts: Path) -> Receipt:
+    """Retry only the exact terminal write. Refuse changed or advanced history."""
+    key, before, receipt = prepared.attempt, prepared.before, prepared.receipt
+    body = _verify_artifact(artifacts, key, receipt)
+    _require(body["registry"] == before, "wrong preparation")
+    try:
+        view = registry.view(before)
+    except ValueError:
+        observed = read_receipt(registry, key, expected_tip=receipt.tip, artifacts=artifacts)
+        _require(observed == receipt, "terminal conflict")
+        return observed
+    _require(_registered(registry, before, key).outcome is None, "already terminal")
+    predicted = _terminal_tip(view, key, receipt.outcome, receipt.artifact, receipt.reason)
+    _require(predicted == receipt.tip, "incorrect terminal tip")
+    tip = registry.finish(key, receipt.outcome, receipt.artifact, receipt.reason,
+                          expected_tip=before)
+    _require(tip == receipt.tip, "terminal divergence")
+    return receipt
+
+
+def run_trial(registry: Registry, attempt: str, *, expected_tip: str, artifacts: Path,
+              accounts: tuple[Snapshot, ...] = (), **options) -> Receipt:
+    prepared = prepare_trial(registry, attempt, expected_tip=expected_tip, artifacts=artifacts,
+                             accounts=accounts, **options)
+    return commit_trial(registry, prepared, artifacts=artifacts)
