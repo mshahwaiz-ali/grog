@@ -7,7 +7,7 @@ import sqlite3
 import stat
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
 from math import ceil
@@ -217,10 +217,19 @@ def _validate_terminal(body, manifest, plan):
         else:
             _require("calendar" not in body, "incomplete calendar evidence")
         scoring = "common_scoring" in body
+        linked = body.get("linked_scoring")
+        if linked is not None:
+            _require(type(linked) is dict and set(linked) == {"path", "cell"}
+                     and scoring and manifest.phase.value == "FORWARD"
+                     and "capacity" in body, "terminal linked scoring")
+            for pin in linked.values():
+                _hex64(pin, "terminal linked scoring")
+        else:
+            _require("linked_scoring" not in body, "terminal linked scoring")
         if scoring:
             _require(body["common_scoring"] == plan.protocol and (not s1 or model == allowed[1])
-                     and body.get("opening_carry") == _digest(["trial-carry-v1", None]),
-                     "terminal common scoring")
+                     and (linked is not None or body.get("opening_carry")
+                          == _digest(["trial-carry-v1", None])), "terminal common scoring")
             from grog.v2.s1_scored import validate_scored_terminal
 
             validate_scored_terminal(body, part.window, complete=complete)
@@ -560,9 +569,14 @@ def _replay_s1(registry, attempt, expected_tip, accounts, options, body):
     reasons = Counter()
     body["decisions"] = reasons
     repeat = options["repeat"]
-    stream = {key: value for key, value in options.items() if key != "repeat"}
+    causal = options.pop("causal_rotations", False)
+    _require(type(causal) is bool and (not causal or (repeat and not accounts)),
+             "causal S1 rotations")
+    stream = {key: value for key, value in options.items() if key not in ("repeat", "strategy")}
     with open_first(registry, attempt, expected_tip=expected_tip, strategy=None,
-                    checked=True, repeat=repeat, **stream) as (life, steps):
+                    checked=True, repeat=repeat,
+                    archive_limit=body.get("capacity", {}).get("archive_bytes"),
+                    **stream) as (life, steps):
         if life is None:
             _require(not accounts, "unused account snapshots")
             reasons["no-signal"] += 1
@@ -573,12 +587,22 @@ def _replay_s1(registry, attempt, expected_tip, accounts, options, body):
             state = life.view()
             flat = not (state.position or state.pending or state.unknown or state.breach)
             if ready and flat and repeat:
-                if cursor >= len(accounts):
-                    reasons["missing-account"] += 1
-                    raise ValueError("missing account snapshot")
-                life, history = steps.rotate(
-                    steps.statement.proof, accounts[cursor], archive_tip=tip)
-                cursor += 1
+                if "capacity" in body:
+                    _require(gate.status().attempts < body["capacity"]["cycles"],
+                             "explicit capacity stop")
+                proof = steps.statement.proof
+                if causal:
+                    account = rotation_snapshot(
+                        gate.policy, read_history(gate, expected_tip=tip), step.observation,
+                        step.observation.stamp.received_time_ms,
+                        side=ready.signal.side.value, gate=gate, proof=proof)
+                else:
+                    if cursor >= len(accounts):
+                        reasons["missing-account"] += 1
+                        raise ValueError("missing account snapshot")
+                    account = accounts[cursor]
+                    cursor += 1
+                life, history = steps.rotate(proof, account, archive_tip=tip)
                 tip = history.tip
                 reasons["signal"] += 1
                 continue
@@ -671,7 +695,8 @@ def _prepare(registry, *args):
         return _prepare_locked(registry, *args)
 
 
-def _trial_header(registry, attempt, expected_tip, record, gate, schema, options):
+def _trial_header(registry, attempt, expected_tip, record, gate, schema, options, *,
+                  preflight=False):
     manifest = record.manifest
     part = registry.plan.partition(manifest.phase, manifest.fold)
     check_epoch_window(gate, part.window)
@@ -687,17 +712,27 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
     s1 = schema == "checked-s1-result-v1"
     repeat = s1 and options["repeat"]
     scoring = options.get("scoring_design")
+    linked = options.get("_linked_scoring")
     _require("_alignment" not in options, "caller supplied alignment tracker")
+    _require(linked is None or scoring is not None, "unbound linked scoring")
     if scoring is not None:
         from grog.v2.s1_scored import checked_design
 
-        checked_design(scoring, registry, expected_tip, attempt, gate,
-                       strategy=options.get("strategy"), friction=options["friction"],
-                       short_allowed=options["short_allowed"],
-                       delay_ms=options.get("first_postclose_delay_ms"),
-                       event_bound=event_calendar is not None)
+        validated = checked_design(
+            scoring, registry, expected_tip, attempt, gate,
+            strategy=options.get("strategy"), friction=options["friction"],
+            short_allowed=options["short_allowed"],
+            delay_ms=options.get("first_postclose_delay_ms"),
+            event_bound=event_calendar is not None, linked=linked, preflight=preflight)
         _require(not s1 or repeat, "common scoring requires repeated S1")
         body["common_scoring"] = scoring.key
+        if validated is not None:
+            cell, binding = validated
+            _require("capacity" in options, "linked scoring capacity")
+            if not preflight:
+                _require(options.get("_expected_claim") == binding["trial_claim"],
+                         "scored claim binding")
+            body["linked_scoring"] = {"path": scoring.path_protocol, "cell": cell}
     else:
         scored_pin = simulator_pin(options["friction"], options["short_allowed"], checked=True,
                                    s1=s1, repeat=s1, event_bound=event_calendar is not None,
@@ -726,7 +761,7 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
     if "capacity" in options:
         from grog.v2.path_exercise import window_capacity
 
-        _require(schema == "checked-h1-result-v1", "capacity model")
+        _require(not s1 or (repeat and linked is not None), "capacity model")
         body["capacity"] = window_capacity(options.pop("capacity"))
         _require(len(registry.view(expected_tip).attempts) <= body["capacity"]["attempts"],
                  "explicit capacity stop")
@@ -764,7 +799,12 @@ def _preflight_envelope(args, snapshot):
     registry, attempt, tip = args["registry"], args["attempt"], args["expected_tip"]
     record = _registered(registry, tip, attempt)
     gate = args["gate"]
-    header = _trial_header(registry, attempt, tip, record, gate, "checked-h1-result-v1", dict(args))
+    options = dict(args)
+    s1 = options.get("strategy") is None
+    if s1:
+        options["repeat"] = True
+    schema = "checked-s1-result-v1" if s1 else "checked-h1-result-v1"
+    header = _trial_header(registry, attempt, tip, record, gate, schema, options, preflight=True)
     claim = _claim_data(registry, attempt, tip, gate, snapshot, args.get("accounts", ()),
                         args["artifacts"], header)
     _check_envelope(claim)
@@ -1330,6 +1370,17 @@ def _chain_marks(gate, book, cash, start, end, *, body, history):
     return ((start, opening), *found, (end - 1, cash))
 
 
+def _linked_body(body, binding, window):
+    """The frozen linked cell, if present, is mandatory for both model schemas."""
+    cell = window.get("scoring_cell")
+    linked = body.get("linked_scoring")
+    if cell is None:
+        return (linked is None and binding.get("scoring_cell") is None
+                and body["schema"] == "checked-h1-result-v1")
+    return (type(linked) is dict and linked.get("cell") == cell == binding.get("scoring_cell")
+            and body["schema"] in _RESULT_SCHEMAS)
+
+
 def _incident_receipt(registry, attempt, expected_tip, artifacts, gate, *, binding, key, window):
     """Verify the original failed receipt; this does not establish closing financial state."""
     receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
@@ -1338,7 +1389,7 @@ def _incident_receipt(registry, attempt, expected_tip, artifacts, gate, *, bindi
     _require(receipt.outcome is Outcome.FAILED and body.get("unresolved") is True
              and body.get("halted") is True, "unresolved failed receipt required")
     book = gate.policy.book
-    _require(body["schema"] == "checked-h1-result-v1" and body["phase"] == "FORWARD"
+    _require(_linked_body(body, binding, window) and body["phase"] == "FORWARD"
              and body["strategy"] == key[0] and body["stress"] == key[1]
              and book.contract.account == key[2]
              and book.contract.grid.identity.contract_id == binding["contract"]
@@ -1391,9 +1442,19 @@ def record_linked_incident(chain, spec, *, chain_tip, registry, attempt, expecte
 
 
 def _finish_link(chain, spec, trial, book, chain_tip):
-    raw = (trial["artifacts"] / trial["artifact"]).read_bytes()
-    _require(sha256(raw).hexdigest() == trial["artifact"], "linked artifact")
-    body = json.loads(raw)
+    registry = trial["registry"]
+    receipt = read_receipt(registry, trial["attempt"], expected_tip=trial["result_tip"],
+                           artifacts=trial["artifacts"])
+    _require(receipt.artifact == trial["artifact"], "linked artifact")
+    body = _verify_artifact(trial["artifacts"], trial["attempt"], receipt, registry.plan)
+    if "scoring_cell" in spec:
+        state, _ = chain.verified_trace(chain_tip)
+        row = state["chains"][spec["strategy"], spec["scenario"], spec["account"]]
+        binding = row["open"]
+        _require(binding is not None and body["claim"] == binding["trial_claim"]
+                 and _linked_body(body, binding, row["windows"][row["index"]]),
+                 "linked scored terminal")
+        _verify_claim(registry, trial["attempt"], body)
     history = None
     if body["outcome"] == Outcome.FAILED and body.get("unresolved") is True:
         record_linked_incident(
@@ -1416,11 +1477,13 @@ def _finish_link(chain, spec, trial, book, chain_tip):
                          body=body, history=history)
     return chain.finish(
         {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
-        expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted)
+        expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted,
+        authenticated=trial["gate"].carried() if "scoring_cell" in spec else None)
 
 
 def _linked_snapshot(spec, trial, book, quote, now, side):
-    if "snapshot" in trial or "accounts" in trial or "causal_rotations" in trial:
+    if any(k in trial for k in ("snapshot", "accounts", "causal_rotations", "_linked_scoring",
+                                 "_expected_claim", "repeat")):
         raise ValueError("fixture account")
     registry, attempt = trial["registry"], trial["attempt"]
     record = _registered(registry, trial["expected_tip"], attempt)
@@ -1550,6 +1613,24 @@ def _require_linked_carry(state, trace, spec, gate, previous_evidence):
     return carry
 
 
+def _scored_link(chain, spec, tip, previous, quote, now, side, trial):
+    design = trial.get("scoring_design")
+    if design is None or design.path_protocol is None:
+        _require(trial.get("strategy") is not None and "scoring_cell" not in spec,
+                 "linked S1 requires a paired scored cell")
+        return
+    from grog.v2.linked_scoring import ScoredLink
+
+    trial["_linked_scoring"] = ScoredLink(chain, tip, dict(spec), previous, quote, side, now)
+
+
+def _execute_linked(trial, snapshot):
+    if trial.get("strategy") is not None:
+        return run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
+    prepared = prepare_s1_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
+    return commit_trial(trial["registry"], prepared, artifacts=trial["artifacts"])
+
+
 def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
                        previous_evidence=None, **trial):
     """Bind the forward window, derive its opening, run the registered trial, then carry cash."""
@@ -1562,6 +1643,7 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
     _require(state["chains"][key]["open"] is None, "open binding")
     carry = _require_linked_carry(state, trace, spec, trial["gate"], previous_evidence)
     snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    _scored_link(chain, spec, chain_tip, previous_evidence, quote, now, side, trial)
     trial["_expected_claim"] = _preflight_envelope(trial, snapshot)
     _require(trial["gate"].carried() == carry, "linked carry changed")
     bound = chain.bind(
@@ -1570,7 +1652,9 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
         expected_tip=chain_tip, book=book, quote={
             "available": quote.stamp.available_at_ms, "bid": quote.bid_ticks,
             "ask": quote.ask_ticks}, previous=spec.get("previous"))
-    receipt = run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
+    if "_linked_scoring" in trial:
+        trial["_linked_scoring"] = replace(trial["_linked_scoring"], tip=bound)
+    receipt = _execute_linked(trial, snapshot)
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}
     link = _finish_link(chain, spec, trial, book, bound)
@@ -1597,13 +1681,14 @@ def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY",
     with trial["gate"]._transaction() as db:
         _require(not db.execute("SELECT 1 FROM intents").fetchone(), "interrupted execution")
     snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
+    _scored_link(chain, spec, tip, previous_evidence, quote, now, side, trial)
     trial["_expected_claim"] = _preflight_envelope(trial, snapshot)
     _require(binding.get("trial_claim") == trial["_expected_claim"]
              and binding.get("opening_quote") == _digest([side, quote.canonical_record()])
              and binding["observed"] == now and binding["predecessor"] == spec["predecessor"],
              "opening binding")
     _require_linked_carry(state, trace, spec, trial["gate"], previous_evidence)
-    receipt = run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
+    receipt = _execute_linked(trial, snapshot)
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}
     link = _finish_link(chain, spec, trial, book, tip)
@@ -1653,7 +1738,7 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
             registry, attempt, expected_tip=expected_tip, artifacts=artifacts, gate=gate,
             source=source, sessions=sessions, event_calendar=event_calendar, segments=segments)
         body, claim = proof["body"], proof["claim"]
-        _require(body["schema"] == "checked-h1-result-v1"
+        _require(_linked_body(body, binding, window)
                  and body["strategy"] == key[0] and body["stress"] == key[1]
                  and body["phase"] == "FORWARD" and body["profile"] == spec["profile"]
                  and body["window"] == {"start": window["start"], "end": window["end"]}
@@ -1676,7 +1761,8 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
         _require(opening == Fraction(book.initial) == row["cash"], "terminal opening cash")
         tip = chain.finish(
             {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
-            expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted)
+            expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted,
+            authenticated=proof["carry"] if "scoring_cell" in window else None)
     return receipt, tip
 
 

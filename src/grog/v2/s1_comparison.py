@@ -23,6 +23,7 @@ class S1ComparisonDesign:
     event_bound: bool = False
     alignment: bool = False
     scored: bool = False
+    path_protocol: str | None = None
 
     def __post_init__(self):
         from grog.v2.evaluation import Friction
@@ -41,6 +42,11 @@ class S1ComparisonDesign:
                  and type(self.event_bound) is bool and type(self.alignment) is bool
                  and type(self.scored) is bool and (not self.scored or self.alignment),
                  "S1 comparison execution")
+        if self.path_protocol is not None:
+            from grog.v2.research import Phase, _pin
+
+            _pin(self.path_protocol)
+            _require(self.scored and self.phase is Phase.FORWARD, "linked scoring design")
         require_study_capacity(2)
 
     @property
@@ -50,9 +56,12 @@ class S1ComparisonDesign:
         schema = "separate-s1-h1-warmup-v1" if self.alignment else "separate-s1-h1-cell-v1"
         if self.scored:
             schema = "separate-s1-h1-scored-v1"
-        return _digest([schema, self.base.key, self.phase, self.fold,
-                        self.s1_profile, self.delay_ms, asdict(self.friction),
-                        self.short_allowed, self.event_bound])
+        payload = [schema, self.base.key, self.phase, self.fold,
+                   self.s1_profile, self.delay_ms, asdict(self.friction),
+                   self.short_allowed, self.event_bound]
+        if self.path_protocol is not None:
+            return _digest(["linked-scored-cell-v1", self.path_protocol, payload])
+        return _digest(payload)
 
     def plan(self, role):
         from grog.v2.s1_replay import strategy_pin
@@ -95,13 +104,15 @@ def _record(registry, tip, design, role):
     return record
 
 
-def _controls(left, right):
+def _controls(left, right, *, linked=False):
     a, b = left.manifest, right.manifest
     _require(all(getattr(a, k) == getattr(b, k) for k in (
         "phase", "fold", "input_digest", "code_tree", "seed", "evidence")),
         "S1 comparison cell confound")
-    _require([k for k, value in a.pins if value != dict(b.pins)[k]]
-             == ["simulator", "strategy"], "S1 comparison economic confound")
+    differences = [k for k, value in a.pins if value != dict(b.pins)[k]]
+    _require(differences == ["simulator", "strategy"]
+             or (linked and differences == ["policy", "simulator", "strategy"]),
+             "S1 comparison economic confound")
 
 
 def _side(registry, tip, record, item, design, role, stores):
@@ -137,10 +148,19 @@ def _side(registry, tip, record, item, design, role, stores):
              and body.get("friction") == asdict(design.friction)
              and body.get("short_allowed") is design.short_allowed
              and body.get("common_scoring") == (design.key if design.scored else None)
-             and body.get("opening_carry") == _digest(["trial-carry-v1", None])
+             and (design.path_protocol is not None
+                  or body.get("opening_carry") == _digest(["trial-carry-v1", None]))
              and ("event_calendar" in body) == design.event_bound
              and claim.get("schema") == "trial-claim-v2"
              and claim["gate"] == _identity(item.gate.path), "S1 comparison original claim")
+    if design.path_protocol is not None:
+        from grog.v2.linked_scoring import scoring_cell_pin
+
+        cell = scoring_cell_pin(design, record.manifest, item.gate.policy)
+        _require(body.get("linked_scoring") == {"path": design.path_protocol, "cell": cell},
+                 "linked comparison original cell")
+    else:
+        _require("linked_scoring" not in body, "unbound linked comparison")
     row.update(coverage=report["coverage"], performance=report["performance"],
                currency=report.get("currency"), decisions=body.get("decisions"),
                opening=None if "opening" not in proof else str(proof["opening"]),
@@ -148,14 +168,15 @@ def _side(registry, tip, record, item, design, role, stores):
     return row, body
 
 
-def _describe(left, right):
+def _describe(left, right, *, linked=False):
     """Keep realized results but never infer equal opportunity from equal dates."""
     complete = all(row["outcome"] == "COMPLETE" and row["performance"] is not None
                    for row in (left, right))
     net = exposure = None
     if complete:
         a, b = left["performance"], right["performance"]
-        _require(left["opening"] == right["opening"] and left["currency"] == right["currency"],
+        _require((linked or left["opening"] == right["opening"])
+                 and left["currency"] == right["currency"],
                  "S1 comparison opening economics")
         net = str(Fraction(a["totals"]["net"]) - Fraction(b["totals"]["net"]))
         exposure = a["totals"]["exposure_ms"] - b["totals"]["exposure_ms"]
@@ -179,13 +200,16 @@ def s1_comparison_report(design, *, registries, expected_tips, evidence):
         registry = registries[role]
         records[role] = _record(registry, expected_tips[role], design, role)
         _original(registry.path, stores)
-    _controls(records["H1"], records["S1"])
+    linked = design.path_protocol is not None
+    _controls(records["H1"], records["S1"], linked=linked)
     rows, bodies = {}, {}
     for role in roles:
         rows[role], bodies[role] = _side(registries[role], expected_tips[role], records[role],
                                         evidence.get(role), design, role, stores)
     if all(bodies.values()):
         a, b = bodies["H1"], bodies["S1"]
+        _require(a.get("linked_scoring") == b.get("linked_scoring"),
+                 "paired scoring cell mismatch")
         _require(all(a.get(k) == b.get(k) for k in (
             "contract_expiry_ms", "event_calendar", "cost_schema", "mark_schema", "capacity")),
             "S1 comparison report confound")
@@ -201,4 +225,4 @@ def s1_comparison_report(design, *, registries, expected_tips, evidence):
                             "H1 channel/ATR entry and trailing/time exits"),
                 continuity_verified=False, holdout_access_authorized=False,
                 verdict="REJECT" if incident else "INSUFFICIENT",
-                **_describe(rows["H1"], rows["S1"]))
+                **_describe(rows["H1"], rows["S1"], linked=linked))

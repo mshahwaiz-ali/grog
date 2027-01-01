@@ -118,7 +118,7 @@ def _events(trace, key):
 
 
 def _bind_window(window, binding, proof, evidence, key, previous_tip):
-    from grog.v2.trial_run import _identity
+    from grog.v2.trial_run import _identity, _linked_body
 
     body, claim, manifest = (proof[k] for k in ("body", "claim", "manifest"))
     book = evidence.gate.policy.book
@@ -134,6 +134,7 @@ def _bind_window(window, binding, proof, evidence, key, previous_tip):
              and binding["book_scope"] == book.scope
              and binding["policy_key"] == evidence.gate.policy.key
              and binding.get("capacity") == body.get("capacity")
+             and _linked_body(body, binding, window)
              and binding.get("trial_claim") == body["claim"]
              and claim.get("schema") == "trial-claim-v2"
              and not evidence.artifacts.is_symlink() and not evidence.gate.path.is_symlink()
@@ -167,9 +168,10 @@ def _verify_carry(evidence, proof, previous, opening, window):
     )), "continuous risk policy")
 
 
-def _signature(manifest, plan):
-    # Contract, calendar and book/policy identities can legitimately change at a roll.
-    return (plan.protocol, manifest.code_tree, manifest.seed, tuple(
+def _signature(manifest, plan, *, linked=None):
+    # Linked scored cells resolve a fresh profile and plan after prior cash is known.
+    protocol = ("linked-scoring", linked["path"]) if linked else plan.protocol
+    return (protocol, manifest.code_tree, manifest.seed, tuple(
         pair for pair in manifest.pins if pair[0] not in ("calendar", "contract", "policy")
     ))
 
@@ -257,7 +259,12 @@ def continuous_report(chain, *, expected_tip, strategy, scenario, evidence):
             gate=item.gate, source=item.source, sessions=item.sessions,
             event_calendar=item.event_calendar, segments=item.segments)
         _bind_window(window, binding[1], proof, item, key, previous_tip)
-        current_signature = _signature(proof["manifest"], item.registry.plan)
+        linked_scoring = proof["body"].get("linked_scoring")
+        if linked_scoring is not None:
+            _require(linked_scoring["path"] == chain.template()["protocol"],
+                     "continuous scoring protocol")
+        current_signature = _signature(proof["manifest"], item.registry.plan,
+                                       linked=linked_scoring)
         if signature is None:
             signature = current_signature
         _require(current_signature == signature, "continuous experiment configuration")
@@ -302,6 +309,17 @@ def continuous_report(chain, *, expected_tip, strategy, scenario, evidence):
             stopped = True
             continue
         tip, final = terminal
+        if linked_scoring is not None:
+            carry = proof["carry"]
+            expected = None if carry is None else {
+                "source": "gate-carry", "cash": str(carry.cash), "peak": str(carry.peak),
+                "daily_base": str(carry.daily_base), "weekly_base": str(carry.weekly_base),
+                "halted": carry.halted, "rewarm": carry.rewarm,
+            }
+            _require(final.get("authenticated_risk") == expected
+                     and final.get("risk_basis") == ("template" if carry is None
+                                                     else "authenticated"),
+                     "continuous scored carry record")
         _require(final["phase"] == "FORWARD" and final["cash"] == str(cash)
                  and final["peak"] == str(peak) and final["peak_at"] == peak_at
                  and final["underwater_ms"] == underwater and final["mark_clock"] == "longest-v2"

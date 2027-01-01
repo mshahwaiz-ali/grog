@@ -372,7 +372,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
                 segments=None, _trace=None, archive_limit=None, event_calendar=None,
-                scoring_design=None, _alignment=None):
+                scoring_design=None, _alignment=None, _linked_scoring=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -398,18 +398,32 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
         from grog.v2.s1_warmup import AlignmentTracker
 
         _require(checked and (not s1 or repeat), "common scoring execution")
-        checked_design(scoring_design, registry, expected_tip, attempt, gate,
-                       strategy=strategy, friction=friction, short_allowed=short_allowed,
-                       delay_ms=first_postclose_delay_ms, event_bound=event_calendar is not None)
+        validated = checked_design(
+            scoring_design, registry, expected_tip, attempt, gate,
+            strategy=strategy, friction=friction, short_allowed=short_allowed,
+            delay_ms=first_postclose_delay_ms, event_bound=event_calendar is not None,
+            linked=_linked_scoring)
+        if validated is not None:
+            from grog.v2.linked_scoring import validate_execution_claim
+
+            validate_execution_claim(registry, attempt, expected_tip, gate, validated)
         tracker = AlignmentTracker() if _alignment is None else _alignment
         _require(type(tracker) is AlignmentTracker and tracker.last_seq is None
                  and tracker.report() == AlignmentTracker().report(),
                  "fresh common scoring tracker")
         decisions = open_scored_decisions
-        scoring = dict(design=scoring_design, tracker=tracker, policy=gate.policy)
+        scoring = dict(design=scoring_design, tracker=tracker, policy=gate.policy,
+                       linked=_linked_scoring)
     else:
-        _require(_alignment is None, "unbound common scoring tracker")
+        _require(_alignment is None and _linked_scoring is None, "unbound common scoring tracker")
     life = None
+
+    def first_account(q, now, side):
+        if _linked_scoring is None:
+            return _first_snapshot(gate.policy, carried, snapshot, now)
+        from grog.v2.trial_run import opening_snapshot
+
+        return opening_snapshot(gate.policy, ledger, q, now, side=side, carried=carried)
 
     def rotate(step, proof, account, archive_tip):
         nonlocal life
@@ -470,7 +484,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 current = step.comparator
                 if not current.ready or not step.before_cutoff:
                     continue
-                snapshot = _first_snapshot(gate.policy, carried, snapshot, now)
+                snapshot = first_account(q, now, current.ready[0].signal.side.value)
                 bracket, order = _s1_order(gate.policy, step, friction, short_allowed, snapshot)
                 ready = current.ready[0]
                 config = (ready.strategy, ready.scope, short_allowed,
@@ -486,7 +500,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                     _trace(intent)
                 if intent.action is not Action.ENTER:
                     continue
-                snapshot = _first_snapshot(gate.policy, carried, snapshot, now)
+                snapshot = first_account(q, now, "BUY" if intent.side == 1 else "SELL")
                 profile = ExecutionProfile(friction, window, stamp.arrival_sequence)
                 order = _open_order(gate.policy, profile, intent, step, snapshot)
             _require(gate.carried() == carried, "opening carry changed")

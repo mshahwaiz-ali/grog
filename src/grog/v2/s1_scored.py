@@ -15,7 +15,7 @@ def _require(ok, reason):
 
 
 def checked_design(design, registry, tip, attempt, gate, *, strategy, friction,
-                   short_allowed, delay_ms, event_bound):
+                   short_allowed, delay_ms, event_bound, linked=None, preflight=False):
     """Validate the precommitted design before a claim or raw checked entry."""
     from grog.v2.s1_comparison import S1ComparisonDesign, _record
     from grog.v2.strategy import Rule, Strategy
@@ -25,12 +25,18 @@ def checked_design(design, registry, tip, attempt, gate, *, strategy, friction,
              and (s1 or strategy == Strategy(Rule.S2))
              and design.friction == friction and design.short_allowed is short_allowed
              and design.event_bound is event_bound
-             and delay_ms == (design.delay_ms if s1 else None)
-             and gate.carried() is None, "uncommitted common scoring design")
+             and delay_ms == (design.delay_ms if s1 else None),
+             "uncommitted common scoring design")
     record = _record(registry, tip, design, "S1" if s1 else "H1")
     _require(record.outcome is None and record.manifest.key == attempt
              and dict(record.manifest.pins)["policy"] == gate.policy.key,
              "common scoring attempt")
+    if design.path_protocol is None:
+        _require(linked is None and gate.carried() is None, "uncommitted common scoring design")
+        return None
+    from grog.v2.linked_scoring import validate_link
+
+    return validate_link(design, record.manifest, gate, linked, bound=not preflight)
 
 
 def _scored_steps(annotated, tracker, *, s1):
@@ -44,7 +50,7 @@ def _scored_steps(annotated, tracker, *, s1):
 @contextmanager
 def open_scored_decisions(registry, attempt, *, expected_tip, root, max_bytes, source,
                           sessions, strategy, first_postclose_delay_ms, on_duplicate,
-                          segments, event_calendar, design, tracker, policy):
+                          segments, event_calendar, design, tracker, policy, linked=None):
     """Internal alternative to open_decisions for the checked scored profile."""
     from grog.v2.research_input import _open_epoch
 
@@ -55,6 +61,10 @@ def open_scored_decisions(registry, attempt, *, expected_tip, root, max_bytes, s
                      on_duplicate=on_duplicate, segments=segments,
                      event_calendar=event_calendar) as (epoch, quotes):
         _require(epoch.rewarm_at is None, "unsupported scored rewarm")
+        if linked is not None:
+            from grog.v2.linked_scoring import bound_quotes
+
+            quotes = bound_quotes(quotes, linked)
         stream = _scored_steps(_annotated_steps(epoch, quotes, source, policy, design),
                                tracker, s1=strategy is None)
         try:
@@ -267,7 +277,8 @@ def common_scored_report(design, *, registries, expected_tips, evidence):
             sessions=item.sessions, segments=item.segments, event_calendar=item.event_calendar)
         _require(proof["body"]["common_scoring"] == design.key
                  and actual["performance"] == comparison["paths"][role]["performance"]
-                 and proof["carry"] is None, "scored replay evidence mismatch")
+                 and (design.path_protocol is not None or proof["carry"] is None),
+                 "scored replay evidence mismatch")
         bodies[role] = proof["body"]
         entries[role] = proof["scored_entries"]
         first[role] = proof["first_entry"]

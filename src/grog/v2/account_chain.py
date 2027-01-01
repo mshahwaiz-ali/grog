@@ -31,7 +31,11 @@ def _money(value):
 
 def _window(item):
     fields = {"id", "phase", "start", "end", "contract"}
-    _require(set(item) in (fields, fields | {"capacity"}), "chain window")
+    _require(set(item) in (fields, fields | {"capacity"},
+                           fields | {"capacity", "scoring_cell"}), "chain window")
+    if "scoring_cell" in item:
+        _pin(item["scoring_cell"])
+        _require(item["phase"] == "FORWARD", "linked scoring window")
     start, end = item["start"], item["end"]
     _require(type(start) is int and type(end) is int and 0 <= start < end, "chain window")
     _require(item["phase"] in ("TRAIN", "FORWARD"), "chain phase")
@@ -279,8 +283,10 @@ class ChainLog:
         snapshot = derive_snapshot(book, (), quote, spec["policy_key"], 0, observed)
         if supplied is not None:
             _require(supplied == snapshot, "snapshot oracle")
+        _require(spec.get("scoring_cell") == window.get("scoring_cell"),
+                 "scoring cell binding")
         provenance = {}
-        for field in ("trial_claim", "opening_quote"):
+        for field in ("trial_claim", "opening_quote", "scoring_cell"):
             if field in spec:
                 _pin(spec[field])
                 provenance[field] = spec[field]
@@ -377,6 +383,8 @@ def _apply(state, event, tip):
         _require(chain["open"] is None, "open binding")
         window = chain["windows"][chain["index"]]
         _require(event.get("capacity") == window.get("capacity"), "capacity binding")
+        _require(event.get("scoring_cell") == window.get("scoring_cell"),
+                 "scoring cell binding")
         chain["open"] = event
         return
     if kind == "study-terminal-v1":
