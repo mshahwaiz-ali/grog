@@ -64,6 +64,33 @@ def _tighten(db, life, ctx, v, intent, quote, now):
                                        Action.REPLACE_REQUEST, stop=intent.stop))
 
 
+def _record_exit_benchmark(db, life, v, quote, now):
+    """Record a contemporaneous accepted quote, or leave attribution unknown."""
+    if type(quote) is not QuoteEvent:
+        return
+    profile = read_profile(db)
+    stamp = quote.stamp
+    if (profile is None or stamp.received_time_ms != now or stamp.available_at_ms != now
+            or not 0 <= now - stamp.event_time_ms <= min(life.gate.policy.max_age,
+                                                         profile.friction.max_age_ms)):
+        return
+    seq = stamp.arrival_sequence
+    latest = db.execute("SELECT seq,digest,at FROM quotes ORDER BY seq DESC LIMIT 1").fetchone()
+    if latest != (seq, _digest(quote.canonical_record()), now):
+        return
+    bid, ask = profile.friction.spread(quote.bid_ticks, quote.ask_ticks)
+    marks = db.execute(
+        "SELECT reason FROM audit WHERE at=? AND reason LIKE ?",
+        (now, f'["mark-v1","{life.token}",{seq},"before",%'),
+    ).fetchall()
+    if len(marks) != 1 or json.loads(marks[0][0])[6:8] != [bid, ask]:
+        return
+    life.gate._audit(db, canonical_json([
+        "exit-benchmark-v1", life.token, v.watermark, "management", seq,
+        stamp.event_time_ms, now, bid, ask,
+    ]), now)
+
+
 def supervise(life: Lifecycle, proof: Proof, strategy: st.Strategy, *, scope: str,
               deadline: int, now: int, frame: st.Frame | st.DecisionFrame | None = None,
               quote: QuoteEvent | None = None, clock_seq=None, clock_tip=None) -> Managed:
@@ -94,6 +121,8 @@ def supervise(life: Lifecycle, proof: Proof, strategy: st.Strategy, *, scope: st
                                          exit_pending=exiting)
         if intent and intent.action is st.Action.EXIT:
             v = life._reduce(db, ctx, v, now)
+            if frame is not None and not exiting and v.reduce_at == now:
+                _record_exit_benchmark(db, life, v, quote, now)
         elif intent and intent.action is st.Action.TIGHTEN:
             v = _tighten(db, life, ctx, v, intent, quote, now)
         body = canonical_json(asdict(position))

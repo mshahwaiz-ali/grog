@@ -30,11 +30,13 @@ from grog.v2.domain import _digest, exact_units
 from grog.v2.evaluation import Friction, RoundTrip, Stress, loss_excess, summarize
 from grog.v2.execution_cost import (
     COST_SCHEMA,
-    EXIT_COST_SCHEMA,
+    COST_SCHEMAS,
+    MANAGEMENT_COST_SCHEMA,
     attribute_execution,
     collect_execution,
 )
 from grog.v2.lifecycle import Lifecycle
+from grog.v2.missed_execution import archived_missed_entries, missed_entries, verify_missed_entries
 from grog.v2.recovery_pin import idle_pin, recovery_pin
 from grog.v2.research import (
     ARTIFACT_BYTES,
@@ -241,9 +243,14 @@ def _validate_terminal(body, manifest, plan):
         _require(body["reason"] == "reconciled synthetic replay" and body.get("halted") is False
                  and body["execution"]["closed"] == len(body["trips"]), "terminal execution")
     if "cost_schema" in body:
-        _require(body["cost_schema"] in (COST_SCHEMA, EXIT_COST_SCHEMA), "cost schema")
+        _require(body["cost_schema"] in COST_SCHEMAS, "cost schema")
         if "economics" in body:
             _require("cost_explanation" in body, "missing cost explanation")
+        elif body["cost_schema"] == MANAGEMENT_COST_SCHEMA:
+            if complete and body["reason"] == "no signal":
+                _require(body.get("missed_execution") == missed_entries(()), "idle missed entries")
+            else:
+                _require("missed_execution" not in body, "unreconciled missed entries")
     if "economics" in body:
         _reconcile_economics(body)
         if "cost_explanation" in body:
@@ -429,6 +436,18 @@ def _summarize(body, gate, history, result):
             _execution_evidence(db, gate, history, schema=schema), schema=schema)
     _require(attributed["gross"] == str(metrics.gross)
              and attributed["turnover"] == str(metrics.turnover), "cost flow reconciliation")
+    cycles = [row.closed for row in history.cycles]
+    execution = dict(
+        submitted=len(cycles), unfilled=result.unfilled,
+        partial=sum(0 < c.proof.filled < c.request.quantity for c in cycles),
+        full=sum(c.proof.filled == c.request.quantity for c in cycles),
+        closed=metrics.trips, long=sum(trip.side == 1 for trip in result.trips),
+        short=sum(trip.side == -1 for trip in result.trips),
+    )
+    missed = None
+    if schema == MANAGEMENT_COST_SCHEMA:
+        missed = archived_missed_entries(history)
+        verify_missed_entries(missed, execution, attributed["rows"])
     body["economics"] = dict(
         currency=gate.policy.book.contract.account_currency, opening=str(opening),
         closing=str(result.cash), gross=str(metrics.gross), fees=str(metrics.costs),
@@ -456,14 +475,9 @@ def _summarize(body, gate, history, result):
         "coverage": attributed["coverage"], "known_components": attributed["known_components"],
         "fx_basis": attributed["fx_basis"], "qualified": False,
     }
-    cycles = [row.closed for row in history.cycles]
-    body["execution"] = dict(
-        submitted=len(cycles), unfilled=result.unfilled,
-        partial=sum(0 < c.proof.filled < c.request.quantity for c in cycles),
-        full=sum(c.proof.filled == c.request.quantity for c in cycles),
-        closed=metrics.trips, long=sum(trip.side == 1 for trip in result.trips),
-        short=sum(trip.side == -1 for trip in result.trips),
-    )
+    body["execution"] = execution
+    if missed is not None:
+        body["missed_execution"] = missed
 
 
 def _finish_replay(gate, life, steps, tip, body):
@@ -511,6 +525,8 @@ def _no_signal(gate, body):
                     expiry_state=dict(position=0, pending=0, unknown=False, reduce_at=None))
     with gate._transaction() as db:
         body["store"] = idle_pin(db, gate.policy.key)
+    if body.get("cost_schema") == MANAGEMENT_COST_SCHEMA:
+        body["missed_execution"] = missed_entries(())
     return Outcome.COMPLETE, "no signal"
 
 
@@ -654,7 +670,8 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
                 strategy=dict(manifest.pins)["strategy"], stress=options["friction"].case,
                 friction=asdict(options["friction"]), short_allowed=options["short_allowed"],
                 policy=gate.policy.key, opening_carry=_carry_digest(gate),
-                qualified=False, trips=[], mark_schema="mark-v2", cost_schema=EXIT_COST_SCHEMA)
+                qualified=False, trips=[], mark_schema="mark-v2",
+                cost_schema=MANAGEMENT_COST_SCHEMA)
     event_calendar = options.get("event_calendar")
     s1 = schema == "checked-s1-result-v1"
     repeat = s1 and options["repeat"]
@@ -797,12 +814,15 @@ def _require_cost_explanation(body):
         _require("cost_schema" not in body and shown.get("shortfall") == "unknown",
                  "cost explanation")
         return
-    if body.get("cost_schema") in (COST_SCHEMA, EXIT_COST_SCHEMA):
+    if body.get("cost_schema") in COST_SCHEMAS:
         recomputed = attribute_execution(shown["attribution"], schema=body["cost_schema"])
         _require(recomputed["gross"] == econ["gross"] and recomputed["turnover"] == econ["turnover"]
                  and all(shown.get(k) == recomputed[k]
                          for k in ("coverage", "known_components", "fx_basis")),
                  "cost flow reconciliation")
+        if body["cost_schema"] == MANAGEMENT_COST_SCHEMA:
+            verify_missed_entries(body.get("missed_execution"), body["execution"],
+                                  recomputed["rows"])
     else:
         recomputed = attribute_fills(shown["attribution"])
     opening = Fraction(econ["opening"])
@@ -1443,7 +1463,7 @@ def _check_prepared_store(db, gate, body):
     rows = db.execute("SELECT token FROM outbox").fetchall()
     _require(len(rows) == 1 and body.get("store") == _checkpoint(
         Lifecycle(gate, rows[0][0]), db), "prepared store")
-    if body.get("cost_schema") in (COST_SCHEMA, EXIT_COST_SCHEMA) and "economics" in body:
+    if body.get("cost_schema") in COST_SCHEMAS and "economics" in body:
         from grog.v2.cycle_history import _load
 
         history = _load(db, gate, body["archive"])
@@ -1452,6 +1472,9 @@ def _check_prepared_store(db, gate, body):
             _execution_evidence(db, gate, history, schema=schema), schema=schema)
         _require(body["cost_explanation"]["attribution"] == attributed["rows"],
                  "prepared cost evidence")
+        if schema == MANAGEMENT_COST_SCHEMA:
+            _require(body["missed_execution"] == archived_missed_entries(history),
+                     "prepared missed entry evidence")
 
 
 def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):

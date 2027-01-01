@@ -415,6 +415,20 @@ def test_checked_expiry_wins_equal_cancel_then_archive(tmp_path):
         assert statement.trips[0].net * 100 == -390
 
 
+def _assert_management_cost(life, archived):
+    from grog.v2.execution_cost import MANAGEMENT_COST_SCHEMA, attribute_execution
+    from grog.v2.trial_run import _execution_evidence
+
+    with life.gate._transaction() as db:
+        rows = _execution_evidence(db, life.gate, archived, schema=MANAGEMENT_COST_SCHEMA)
+    costs = attribute_execution(rows, schema=MANAGEMENT_COST_SCHEMA)
+    exits = [row for row in costs["rows"] if row["action"] == "EXIT"]
+    assert exits and all(row["decision_kind"] == "management"
+                         and row["decision_seq"] < row["arrival_seq"]
+                         and row["decision_at"] < row["fill_at"] for row in exits)
+    assert costs["coverage"]["complete"] == costs["coverage"]["fills"]
+
+
 def test_checked_twelve_bar_hold_exits_on_time_stop(tmp_path):
     import json
     import sqlite3
@@ -434,6 +448,7 @@ def test_checked_twelve_bar_hold_exits_on_time_stop(tmp_path):
              if row.startswith('["management-v1"') and len(json.loads(row)) > 4]
     assert "time-stop" in exits
     assert args["gate"].status().attempts == 1
+    _assert_management_cost(life, archived)
 
 
 def _management_exits(gate):
@@ -459,6 +474,7 @@ def test_checked_short_hold_sells_and_exits_on_time_stop(tmp_path):
     assert sold and sold[0].deal.steps < 0
     assert "time-stop" in _management_exits(args["gate"])
     assert args["gate"].status().attempts == 1
+    _assert_management_cost(life, archived)
 
 
 def test_checked_reversal_stops_out_before_the_time_stop(tmp_path):

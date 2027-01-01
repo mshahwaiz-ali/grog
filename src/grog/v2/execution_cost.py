@@ -5,6 +5,8 @@ from fractions import Fraction
 
 COST_SCHEMA = "cost-attribution-v2"
 EXIT_COST_SCHEMA = "cost-attribution-v3"
+MANAGEMENT_COST_SCHEMA = "cost-attribution-v4"
+COST_SCHEMAS = (COST_SCHEMA, EXIT_COST_SCHEMA, MANAGEMENT_COST_SCHEMA)
 _FIELDS = (
     "token", "identity", "action", "report_seq", "report_at", "fill_at", "side", "quantity",
     "fill", "multiplier", "conversion", "decision_at", "decision_quote_at", "decision_bid",
@@ -43,13 +45,16 @@ def attribute_execution(rows, *, schema=COST_SCHEMA):
     Gross and turnover are independently reconstructed from actual signed fills.
     Charges and opportunity cost are not part of execution shortfall.
     """
-    _check(schema in (COST_SCHEMA, EXIT_COST_SCHEMA), "cost schema")
-    fields = _FIELDS + (("decision_kind", "decision_seq") if schema == EXIT_COST_SCHEMA else ())
+    _check(schema in COST_SCHEMAS, "cost schema")
+    new = schema != COST_SCHEMA
+    management = schema == MANAGEMENT_COST_SCHEMA
+    fields = _FIELDS + (("decision_kind", "decision_seq") if new else ())
     _check(type(rows) in (tuple, list), "cost rows")
     result = []
     seen = set()
     positions = {}
     stop_decisions = {}
+    reduction_decisions = {}
     last = {}
     gross = turnover = Fraction(0)
     known = dict(spread=Fraction(0), delay=Fraction(0), execution=Fraction(0))
@@ -90,23 +95,30 @@ def attribute_execution(rows, *, schema=COST_SCHEMA):
         arrival = tuple(item[k] for k in ("arrival_seq", "arrival_at",
                                           "arrival_bid", "arrival_ask"))
         components = dict(spread=None, delay=None, execution=None)
-        kind = item.get("decision_kind") if schema == EXIT_COST_SCHEMA else None
+        kind = item.get("decision_kind") if new else None
         decision_seq = item.get("decision_seq")
-        if schema == EXIT_COST_SCHEMA:
+        if new:
             if action == "ENTRY":
                 _check(kind == "entry" and decision_seq is None, "cost decision kind")
             elif kind is not None:
-                _check((action, kind) in (("STOP", "stop"), ("EXIT", "target")),
-                       "cost decision kind")
+                allowed = (("STOP", "stop"), ("EXIT", "target"))
+                if management:
+                    allowed += (("EXIT", "management"),)
+                _check((action, kind) in allowed, "cost decision kind")
                 _integer(decision_seq, 1)
             else:
                 _check(decision_seq is None, "unbound exit decision")
-        if schema == EXIT_COST_SCHEMA and action == "STOP":
+        if new and action == "STOP":
             stop_identity = (kind, decision_seq, decision)
             _check(stop_decisions.setdefault(token, stop_identity) == stop_identity,
                    "changed stop benchmark")
+        if management and action == "EXIT" and kind != "target":
+            reduction_identity = (kind, decision_seq, decision)
+            _check(reduction_decisions.setdefault(token, reduction_identity) == reduction_identity,
+                   "changed reduction benchmark")
         if not next_position:
             stop_decisions.pop(token, None)
+            reduction_decisions.pop(token, None)
         bound = action == "ENTRY" or kind is not None
         if bound:
             at, observed, bid, ask = decision
@@ -114,7 +126,8 @@ def attribute_execution(rows, *, schema=COST_SCHEMA):
             _integer(observed)
             _quote(bid, ask)
             _check(observed <= at <= item["fill_at"]
-                   and (action != "ENTRY" or at < item["fill_at"]), "cost decision chronology")
+                   and (action != "ENTRY" and kind != "management" or at < item["fill_at"]),
+                   "cost decision chronology")
             midpoint = Fraction(bid + ask, 2)
             q = ask if sign == 1 else bid
             components["spread"] = sign * (q - midpoint) * unit
@@ -129,7 +142,8 @@ def attribute_execution(rows, *, schema=COST_SCHEMA):
             a = ask if sign == 1 else bid
             components["execution"] = sign * (item["fill"] - a) * unit
             if decision_seq is not None:
-                _check(decision_seq <= seq, "cost decision sequence")
+                _check(decision_seq <= seq and (kind != "management" or decision_seq < seq),
+                       "cost decision sequence")
                 if decision_seq == seq:
                     _check(decision[0] == at and decision[2:] == (bid, ask),
                            "cost same-quote decision")
@@ -158,7 +172,7 @@ def attribute_execution(rows, *, schema=COST_SCHEMA):
             "fx_basis": "single-currency", "qualified": False}
 
 
-def _exit_benchmarks(db, marks, quotes):
+def _exit_benchmarks(db, marks, quotes, *, management=False):
     """Audit events name the exact trigger report and its observed pre-fill quote."""
     receipts = {seq: at for seq, at in quotes.values()}
     found = {}
@@ -168,8 +182,8 @@ def _exit_benchmarks(db, marks, quotes):
         row = json.loads(raw)
         _check(type(row) is list and len(row) == 9, "exit benchmark format")
         _, token, report_seq, kind, seq, observed, received, bid, ask = row
-        _check(type(token) is str and token and kind in ("stop", "target"),
-               "exit benchmark identity")
+        kinds = ("stop", "target", "management") if management else ("stop", "target")
+        _check(type(token) is str and token and kind in kinds, "exit benchmark identity")
         for value in (report_seq, seq):
             _integer(value, 1)
         for value in (at, observed, received):
@@ -201,9 +215,10 @@ def collect_execution(db, history, multiplier, spread, decode, *, schema=COST_SC
         if row[3] == "before":
             _check(row[2] not in marks, "duplicate cost mark")
             marks[row[2]] = (row[1], at, row[6], row[7])
-    _check(schema in (COST_SCHEMA, EXIT_COST_SCHEMA), "cost schema")
-    new = schema == EXIT_COST_SCHEMA
-    benchmarks = _exit_benchmarks(db, marks, quotes) if new else {}
+    _check(schema in COST_SCHEMAS, "cost schema")
+    new = schema != COST_SCHEMA
+    management = schema == MANAGEMENT_COST_SCHEMA
+    benchmarks = _exit_benchmarks(db, marks, quotes, management=management) if new else {}
     evidence = []
     for archived in history.cycles:
         cycle = archived.closed
@@ -213,6 +228,8 @@ def collect_execution(db, history, multiplier, spread, decode, *, schema=COST_SC
         position = 0
         triggered = False
         stop_benchmark = None
+        reduction_benchmark = None
+        reduction_seen = False
         for n, raw in archived.reports:
             report = decode(raw)
             fact = report.deal
@@ -223,11 +240,16 @@ def collect_execution(db, history, multiplier, spread, decode, *, schema=COST_SC
                 _check(report.token == token and report.seq == n and report.at == benchmark[2]
                        and position and not triggered
                        and (kind, action) in (("stop", "TRIGGER"), ("stop", "STOP"),
-                                              ("target", "EXIT")), "exit benchmark report")
+                                              ("target", "EXIT"), ("management", "REDUCE")),
+                       "exit benchmark report")
             if new and action == "TRIGGER" and not triggered:
                 triggered, stop_benchmark = True, benchmark
+            if management and action == "REDUCE":
+                _check(not reduction_seen, "duplicate reduction report")
+                reduction_seen, reduction_benchmark = True, benchmark
             if fact is None or fact.kind != "FILL":
-                _check(benchmark is None or action == "TRIGGER", "exit benchmark fill")
+                _check(benchmark is None or action in ("TRIGGER", "REDUCE"),
+                       "exit benchmark fill")
                 continue
             _check(report.token == token and report.seq == n and fills.get(fact.identity) == fact
                    and fact.fx is None, "archived cost fill")
@@ -247,6 +269,8 @@ def collect_execution(db, history, multiplier, spread, decode, *, schema=COST_SC
                 if not triggered:
                     triggered, stop_benchmark = True, benchmark
                 benchmark = stop_benchmark
+            if management and action == "EXIT" and benchmark is None:
+                benchmark = reduction_benchmark
             entry = action == "ENTRY"
             snap = cycle.snapshot
             decision_bid, decision_ask = spread(snap.bid, snap.ask) if entry else (None, None)
@@ -270,6 +294,7 @@ def collect_execution(db, history, multiplier, spread, decode, *, schema=COST_SC
             position += fact.steps
             if not position:
                 triggered, stop_benchmark = False, None
+                reduction_seen, reduction_benchmark = False, None
         _check(used == fills.keys(), "missing archived cost fill")
     _check(not benchmarks, "orphan exit benchmark")
     return tuple(evidence)

@@ -105,6 +105,8 @@ def _report_cell(row, body, window, calendar):
         _require(body.get("loss_over_initial_risk", excess) == excess, "loss excess mismatch")
         row.update(economics=body["economics"], marks=body["marks"], execution=body["execution"],
                    breaches=body["breached_mark_counts"], loss_over_initial_risk=excess)
+    if "missed_execution" in body:
+        row["missed_execution"] = body["missed_execution"]
     sessions = _sessions(window, calendar, trips)
     row["sessions"] = [dict(start=s.session_start, trips=s.trips, net=str(s.net))
                        for s in sessions]

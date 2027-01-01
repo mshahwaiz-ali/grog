@@ -35,11 +35,21 @@ def test_two_fold_financial_report(tmp_path):
             assert [i["block"] for i in fold["intervals"]] == [5, 10, 20]
             assert all(i["lower"] is None and i["undefined"] == 10000 for i in fold["intervals"])
     for row in report["cells"]:
+        missed = row["missed_execution"]
+        assert missed["missed_steps"] == 0 and missed["opportunity_net"] == "0"
+        assert missed["opportunity_in_cash"] is False
         if row["strategy"] == Strategy(Rule.FLAT).key:
             assert "economics" not in row and row["sessions"][0]["trips"] == 0
+            assert missed["submitted"] == 0
         else:
             assert row["sessions"][0]["net"] == row["economics"]["net"] == "-39/5"
             assert row["holding_ms"] == [9]
+            assert missed["submitted"] == missed["full"] == 1
+            assert missed["filled_steps"] == missed["requested_steps"]
+    cells = [json.loads(line) for line in options["inventory"].read_text().splitlines()[1:]]
+    stored = {attempt["key"]: attempt["result"]["missed_execution"]
+              for cell in cells for attempt in cell["attempts"]}
+    assert stored == {row["attempt"]: row["missed_execution"] for row in report["cells"]}
     changed = replace(calendar[0], flatten_at=calendar[0].flatten_at - 1)
     with pytest.raises(ValueError, match="calendar mismatch"):
         study_report(registry, tip, **(args | {"calendar": (changed, *calendar[1:])}))
