@@ -287,8 +287,8 @@ def test_preflight_checks_storage_before_writes(tmp_path, monkeypatch):
     assert not path.exists()
     for blocks, inodes in ((0, 1), (1, 0)):
         with monkeypatch.context() as patch:
-            patch.setattr(session.os, "statvfs", lambda _: SimpleNamespace(
-                f_bavail=blocks, f_frsize=4096, f_favail=inodes))
+            storage = SimpleNamespace(f_bavail=blocks, f_frsize=4096, f_favail=inodes)
+            patch.setattr(session.os, "statvfs", lambda _, storage=storage: storage)
             with pytest.raises(ValueError, match="storage exhausted"):
                 session.run(path, "gap")
         assert not path.exists()
