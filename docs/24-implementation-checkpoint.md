@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · O4 focused verification complete; R3 consolidation next
+
+Owner-local [00db678](https://github.com/mshahwaiz-ali/grog/commit/00db678a0d28148fea1dd76e7417b1ea32c75869): touched-file Ruff PASS; corrected `test_unfinished_filled_claim_recovery_contains_original_exposure`: **1 passed in 10.15 s**. Evidence directory `~/data_drive/grog-o4fix.3rmUVBDQ`. Together with four passing cases at c791c19, all five selected O4 cases have passing split-run evidence. Retain the original failure log as well. The owner wrapper compared five ordered stash IDs; the supplied output contains no diff. Local evidence files were not independently accessed.
+
+- O1–O4 engineering increments have owner-local focused verification. No further operator feature expansion before the integrated acceptance review unless a concrete regression or required missing invariant is demonstrated.
+- R3: run full repository regression once on the pinned final tree, with full Ruff, exact source/lock/interpreter identity, elapsed time, peak RSS, disk/inode observations, skip reasons and retained original logs. Prior split-run checks need not run separately again.
+- Independent reviewer must verify original evidence and cash/fee/carry arithmetic, attempt and exclusion counts, synthetic cold restart and seal refusal, and the unchanged 672 logical-cell / 72-cell execution boundary. The consolidated suite is a prerequisite, not itself independent acceptance.
+- Formal acceptance remains 8/15, B3a partial, G01 draft, V0 open. No holdout access, external feed, venue or order authority. Frozen parameters and risk limits remain unchanged.
+
+
 ## 2 January 2027 · O4 focused run and protected-fill test correction
 
 Owner-local [c791c19](https://github.com/mshahwaiz-ali/grog/commit/c791c19ef0f561e229eed94afdba5d38de8b38b7): Ruff PASS; **4 passed, 1 failed, 28 deselected in 52.67 s**. Evidence directory `~/data_drive/grog-o4.Yws8aCcf`. Failure: `test_unfinished_filled_claim_recovery_contains_original_exposure` did not raise its injected interruption. Source inspection shows synthetic quote execution commits the fill using Lifecycle._insert inside Lifecycle._quote, bypassing the public Lifecycle.apply hook. The test now interrupts after the committed Lifecycle.quote result, requiring a real protected synthetic position and preserving the original recovery assertions. It additionally compares original durable dispatch facts and reservation/notional/margin before and after recovery. No runtime or risk-control changes. Retest this failed case only with touched-file Ruff; preserve the four previous passing cases as split-run evidence. The corrected test is pending execution; O4 and R3 are not accepted.
