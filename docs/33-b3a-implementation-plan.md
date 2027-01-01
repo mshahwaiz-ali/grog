@@ -1,5 +1,96 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+## 1 January 2027 · Execution order for Milo
+
+This sequence supersedes the order of the December batches below. Retain their technical checks as references. Start at the first unverified gate in [24](24-implementation-checkpoint.md). Use [32](32-v2-reassessment.md) for product scope and [18](18-research-findings.md) for strategy priorities. No new cards. Offline synthetic work only until a separate gate opens. No automatic permission to publish.
+
+**Verification convention.** Paths are relative to src/grog/v2 and tests/v2. For each row, run the named tests as a single focused invocation in the isolated environment from [31](31-b3a.md). Add the proposed tests before relying on a behavior. Use Bash brace expansion as shown. Keep a fresh base per invocation. Include touched-file Ruff and diff checks, original input/output hashes, failure traces and remaining blockers in the handoff. Repeat a full suite at integrated acceptance or after cross-cutting changes. Never run live operations from these commands.
+
+⚠️ Local checks write disposable state. Define this function only inside the provisioned shell in 31 after the environment exports. Each call uses a new directory.
+
+```bash
+grog_verify_batch() {
+    local batch
+    batch=$(mktemp -d "$run/batch.XXXXXXXX") || return 1
+    .venv/bin/python -m pytest -q -ra --tb=short -o cache_dir="$batch/cache" \
+        --basetemp="$batch/tests" "$@"
+}
+```
+
+### R0 · P0 restore the baseline (verified at 8cda906)
+
+From the exact failed tree and documentation delta, inspect all failure groups in 24. Align only the linked interruption hook with trial_run, keep paired_forward incident retention intact. Verify the storage preflight and run the focused and consolidated commands in 31. No deletion, skip expansion, changed exception handling or risk edits. Require zero failures, explained skips, stable stash IDs and a clean publication boundary. Investigate residual failures before advancing to R1.
+
+### R1 · P0 prove the paired engine trades and resumes (next)
+
+Requires R0. Reuse paired_forward, linked_scoring, account_chain, trial_entry, trial_run, recovery_pin and the native filled builders in test_linked_scoring and test_s1_repeat. Drive freeze_paired_forward and run_paired_forward directly. Do not assemble a successful report by invoking each cell manually.
+
+1. Precommit a bounded synthetic pair with sufficient common warm-up. Produce a filled H1 and idle S1 epoch, a later repeated S1 fill path and at least one net loss with fees. Exercise a permitted transition and explicit gap. Match independent expected ticks, quantities, fees, closing cash, peak, day/week bases and next risk size per role. Reject adjacent same-contract splits while unsupported.
+2. Start a fresh process with original stores and pinned metadata. Reconstruct only verified evidence, compare against uninterrupted chronology and economic results, and verify report-only reinspection leaves originals intact. Inject failures before claim, after binding, after terminal commit before link and after link. Recover only proven terminals through existing recovery. Quarantine open or uncertain work. Never discard a directory or replay a possible fill.
+3. Fail one role only after divergence. Check the blocked suffix, retained loss and healthy role's continuation. Reject substituted receipts, missing predecessors, stale tips, changed seal and extra cells. If a test already passes, retain the evidence and avoid a new abstraction. No strategy, capacity or eligibility changes.
+
+⚠️ `grog_verify_batch tests/v2/test_{paired_forward,linked_scoring,linked_forward,linked_recovery,linked_incident,s1_repeat,epoch_continuity}.py`
+
+Exit to R2 only on exact reconciliation, no duplicates and deterministic refusal of uncertain state. A quiet run or symmetric bad input alone is insufficient.
+
+### R2 · P0 assemble the B3a evidence and stop expanding diagnostics
+
+Requires R1. Reuse strategy, s1_replay, management, research, research_input, trial_study, trial_inventory, study_roster, eligibility_report, missed_opportunity, continuous_performance, paired_inference and study_criteria. Map each [22](22-chat-build.md) requirement to a test and a retained artifact. Close only demonstrated gaps.
+
+- Exercise flat, EMA, momentum, S2 and pinned S1 on causal synthetic prefixes. Append future extremes, corrupt a sequence, change a pin and attempt a forbidden partition read. Require identical preceding decisions, no direct order path and a complete attempt inventory including failed, idle and blocked work. Compare like-for-like friction separately from stress.
+- Tie decisions to admissions, submitted quantities, partials, fills, charges and marks. Compare one winning and one losing path against independent statements. Explain missed fills separately from unsubmitted observations. Keep hypothetical monetary estimates outside the ledger. Refuse inference on incomplete or non-comparable coverage. Reuse the cost and economic checks below.
+- Trace the nine unresolved study_criteria checks listed in [32](32-v2-reassessment.md) to same-run evidence or explicit exclusions. Keep synthetic outputs unqualified.
+- Produce a versioned synthetic freeze record and list every unresolved [21](21-first-study.md) field. Verify complete 672-cell visibility and rejection against 72 **before execution**. Smaller independent fixtures are engineering checks only. No splitting, truncation, seal access, ceiling change or substitution for the planned study.
+
+⚠️ `grog_verify_batch tests/v2/test_{strategy,management,research,research_input,trial_study,trial_inventory,study_roster,s1_scored_report,opportunity_report,opportunity_valuation,continuous_report,paired_inference,study_criteria,economic_oracle_integration}.py`
+
+Exit to R3 with a reproducible synthetic dossier or name the exact missing invariant. Do not build another valuation model to fill unknowns.
+
+### R3 · P0 independent B3a decision
+
+Requires R2. A reviewer independent of implementation uses the pinned tree, original artifacts and existing 19/22 acceptance tests. Recompute cash, stress, carry, exclusion counts and ledger identity independently. Repeat one cold restart and one attempted seal violation on synthetic fixtures. Measure wall time, memory, disk and inodes. Run the consolidated procedure in 31 once. Compare the attempted roster with the registered one. No self-certification.
+
+Separate proof of strategy mechanics from the requirement for a frozen study. If the required freeze or feasible scope is missing, record B3a as partial and escalate the specific decision. Do not redefine the card. Only dated independent evidence and owner acceptance change 8/15. Proceed to historical work only with R3, V0 and an approved feasible protocol. Internal operator rehearsal can proceed separately within authorized synthetic scope.
+
+### O · P1 one headless workflow, offline only
+
+After R1, reuse session.run/status/halt/recover with the paired controller, risk.Gate, lifecycle, ledger and management. Retain scripted scenarios. Add the smallest entry point needed to select a pinned synthetic plan, preflight storage, mode and identity, start once, inspect health, halt entries, reconcile and export a checked statement. Avoid a parallel OMS, dashboard or network client. Use [02](02-workflows-and-ux.md) as operator contract.
+
+⚠️ `grog_verify_batch tests/v2/test_{session,watchdog,lifecycle,management,trial_crash,paired_forward}.py`
+
+Require cold-start to closed statement without hand-edited state, readable halt reason, one writer, stale quote refusal, gap exit, failed stop replacement, disk fault and restart disarmed. Unknown outcomes block exposure. No acceptance credit for an untested CLI. Feed this evidence into B4 preparation.
+
+### V0 · P0 feasibility in parallel, external work blocked
+
+Review [16](16-execution-and-venues.md) and [20](20-market-decision.md) against economic_feasibility, economic_statement and accounting. Offline, demonstrate a zero-size veto and exact long/short statement with fee minima, settlement and FX. No contact or acquisition. Later require separately authorized documentary verification of rules, rights, instrument, account, margin, automation permissions, session calendar, protection, costs and sample statement. Record issuer, scope, effective dates and reviewer. Never infer consent from a login.
+
+⚠️ `grog_verify_batch tests/v2/test_{economic_feasibility,economic_statement,economic_oracle_integration,accounting,risk}.py`
+
+A PASS here covers only fixtures. Stop the pairing on infeasible minimum size or unsupported currency. Missing external evidence keeps the affected gate closed.
+
+### Remaining gates in order
+
+Commands below cover local regression only. Future integration test filenames are proposals to create in tests/v2. Actual external validation needs a separately approved runbook, permissions and independent evidence. Do not invent adapter commands.
+
+| Batch and dependencies | Changes and exclusions | Required evidence and next decision |
+|---|---|---|
+| B3b P1 after R3, V0 data/economics, feasible capacity decision and distinct history authorization | Bind approved historical ingestion to ingest, research_input, trial_study, trial_report, stress_pairs and fold_inference. Freeze G01 dates, embargo, code, all costs and comparisons before evaluation. No proxy qualification or retuning. | Reproduce manifests, reconcile all trials and apply 21 forward gates. Only separately released one-time seal after forward success. Record reject, insufficient or eligible for shadow review. No substituted winner. |
+| B4 P1 after O, eligible result, approved feed and read-only scope | Connect a read-only boundary to ingest, decision_stream and session with simulated lifecycle only. Exclude send capability. | Replay captures and compare timestamps, decisions, virtual fills, latency, gaps, alerts and restart against frozen tolerances. Any drift or order route blocks B5. |
+| B5 P1 after B4 and written exchange/broker permission for exact isolated demo | Add one adapter behind risk, lifecycle and ledger. Verify identity and mode at dispatch, explicit arming, durable intent, server protection and reconciliation. No V1 bridge or funded fallback. | Separately authorized minimum-size demo lifecycle, wrong-account refusal, unknown acknowledgement, partial/cancel race, disconnect, protection and statement proof. No unresolved discrepancy into B6. |
+| B6 P1 after B5 and separate autonomous demo approval | Freeze session, policy and adapter. Retain independent statements, alerts, execution deviation and restore evidence. No tuning during sample. | Both 60 actual trading days and 100 reconciled trips plus all 08 gates, no unresolved safety issue, independent review. If insufficient, wait or reject. Requalify changes. |
+| B7 decision only after B6 | Review 07, 08, 16 and 17, funded-specific authority, controls and legal evidence. No activation or credentials. | Dated go/no-go memo with hashes, rollback and owner decision. Default disarmed. Any future funded release is separate. |
+
+⚠️ Run the corresponding line locally after implementing its proposed tests. B7 has no execution test that can confer permission.
+
+```bash
+grog_verify_batch tests/v2/test_{historical_study,trial_report,stress_pairs,fold_inference,study_criteria}.py
+grog_verify_batch tests/v2/test_{shadow,ingest,decision_stream,session}.py
+grog_verify_batch tests/v2/test_{demo_adapter,risk,lifecycle,accounting}.py
+grog_verify_batch tests/v2/test_{demo_reconciliation,watchdog,session,trial_crash}.py
+```
+
+## December technical reference · historical sequence
+
 Planning proposal, 31 December 2026. Source baseline [1812018](https://github.com/mshahwaiz-ali/grog/tree/181201891568371d950cf7102d9bc577c2f37dfe). Read [32](32-v2-reassessment.md) for findings, sources and trade-offs. This document grants no permissions and changes no strategy, acceptance, risk ceiling or runtime. Use [07](07-risk-and-monitoring.md), [08](08-validation.md), [16](16-execution-and-venues.md), [19](19-module-disposition.md), [21](21-first-study.md) and [22](22-chat-build.md) as the governing contracts. The work below subdivides existing cards. It adds no acceptance points.
 
 **First deliverable.** A reviewer should be able to trace one forward position from the precommitted study plan to its actual closing cash, reproduce the next opening and reject a changed input, omitted losing window, repeated event or lost halt. A second reviewer should be able to tell exactly how much of its return came from movement, spread, timing and explicit charges. Do this synthetically before exploring new signals.

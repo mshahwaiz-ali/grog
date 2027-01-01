@@ -2,7 +2,9 @@
 
 Functionality precedes presentation. Existing desktop and terminal signal tools remain legacy, unchanged during the reset. Future interfaces must read engine state, not own trading decisions.
 
-## Intended workflow (not implemented)
+## Intended workflow and present limits
+
+The scripted offline session already supports run, status, halt and disarmed recovery. The paired research API is separate. See the [journey matrix](32-v2-reassessment.md) for outstanding operator, strategy and venue integrations. The complete workflow below remains a target.
 
 1. Inspect configuration, code version, mode, account identity, contract, data health and storage; do not connect for order placement yet.
 2. Ingest/version data; generate a reproducible research manifest; simulate with the same risk and event semantics as demo.

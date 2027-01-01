@@ -4,6 +4,10 @@ Date: 2026-12-31. Source inventory pinned to [V1 reset baseline](https://github.
 
 Read [architecture](09-architecture.md), [roadmap](10-roadmap.md), [audit](15-repository-audit.md), [validation](08-validation.md) and [venue gate](16-execution-and-venues.md) before implementation. The specialized contracts remain authoritative; this map does not authorize live trading or change risk/strategy parameters.
 
+## Current implementation overlay
+
+For the later V2 modules use the [capability matrix](32-v2-reassessment.md), [evidence](31-b3a.md) and [acceptance sequence](33-b3a-implementation-plan.md). The path groups below retain their original baseline. A NEW designation alone says nothing about current coverage.
+
 ## Disposition semantics
 
 | Decision | Meaning |

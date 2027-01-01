@@ -22,13 +22,7 @@ At each milestone: inspect current source, define tests and scope; implement min
 
 ## Next offline work
 
-Follow the proposed [implementation plan](33-b3a-implementation-plan.md) and [research rationale](32-v2-reassessment.md). These are subdivisions of the current work and a separate V0 feasibility exercise. They do not add cards or change release criteria.
-
-1. Separate strategy comparisons from friction changes. Validate the evidence behind terminal results and every planned control.
-2. Bind a single causal forward account per strategy and stress path. Keep training separate and prove continuity even with interleaved terminal writes.
-3. Exercise genuine multi-session holds, repeated rolls, incidents, recovery and bounded resources.
-4. Explain all costs, marked daily risk, adverse losses and uncertainty over verified paths.
-5. Independently check synthetic contract affordability and FX accounting off the order path. Start the V0 evidence checklist in parallel. Keep unresolved facts explicitly unknown.
+Use [33](33-b3a-implementation-plan.md) for execution order and [24](24-implementation-checkpoint.md) for the first incomplete gate. Restore regression, prove filled paired execution and restart, close the card evidence, then seek independent B3a review. Rehearse operator controls synthetically. V0 feasibility can proceed in parallel within authorization. Keep the full 672-cell roster blocked at 72. No sharding or unapproved increase. These subdivisions add no acceptance points.
 
 Continue to require qualified economics and a frozen protocol for B3b. Synthetic runs, vendor claims and public price charts confer no rights to data, holdout or account access.
 

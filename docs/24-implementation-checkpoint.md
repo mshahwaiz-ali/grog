@@ -1,5 +1,34 @@
 # Implementation checkpoint — GROG V2
 
+## 1 January 2027 · Independent review and failed regression
+
+GitHub main `1f5896978f20732830018f2d8151530769f1fe2c` differs from the tested `2ad650446264ae4996c323fb6147253aa734bcf5` only in [BM research](13-competitor-research.md). **8/15 accepted through B2d. B3a partial.** Use the [capability matrix](32-v2-reassessment.md) and [Milo sequence](33-b3a-implementation-plan.md). Earlier pending notes describe their own revisions.
+
+Owner reported successful fast-forward, diff checks and Ruff, then **1,838 passed, 179 failed, 19 skipped in 777.94 s** (2,036 outcomes). The original shell stopped on pytest under `set -e` before final stash comparison. Five stashes present at review cannot prove that earlier comparison. Independent transcript SHA-256 is `776900ab5965613b95c0504769a760e3d94eb3d4087b3e4611cef0fae7e00c8f`. The command sequence and fast-forward output agree with the stated baseline.
+
+| Reported class | Count | Independent assessment |
+|---|---:|---|
+| Direct disk quota | 152 | Unique FAILED summaries with OSError errno 122 (EDQUOT). |
+| SQLite disk I/O | 21 | OperationalError in the same run. No proof of a common underlying errno. |
+| Recovery hook TypeError | 4 | All four tracebacks name retain_incident. |
+| Wrapped quota error | 1 | test_no_network_or_optional_packages explicitly embeds errno 122. |
+| Unexpected child exit | 1 | test_simulated_process_exit saw 120 instead of 71. No decisive cause in the captured output. |
+| Optional PySide6 | 19 skips | 15 grouped SKIPPED lines, all missing PySide6. |
+
+All 179 failures reconcile. 153 explicitly show quota exhaustion including the wrapped error. The local lastfailed cache contains all 179 IDs plus five others. The first quota traceback reaches ingest._verify while writing replay_spool. SQLite failures span verified replay (10), S1 repeat (4), watchdog (4), inventory (2) and session (1). Use the original summary for counts. A later pass can show non-reproduction on healthy storage without proving why each earlier I/O or child process failed.
+
+In `src/grog/v2/trial_run.py`, the linked caller now passes keyword-only `retain_incident` even when false. The replacement for `_finish_link` in `tests/v2/test_linked_recovery.py::_interrupt_finish` rejects it before recording either tip or raising InterruptedError. The fix changes only the nested signature to `def interrupt(_chain, _spec, trial, _book, bound, *, retain_incident=False):` and asserts `retain_incident is False` before the unchanged capture and raise. Keep both idle variants, changed-store refusal and restart=True flat halt, including original byte, tip, fill and suffix checks. Avoid a catch-all or production fallback. `paired_forward.py` explicitly requests True to retain incidents. Preserve that behavior and the dedicated bad-input test.
+
+### R0 verified · next R1
+
+Test-only commit `8cda906406a40eb0eb6fe98bb9ece0f6fa8274b7` on the reviewed main. Verified its working tree before commit with CPython 3.11.16, disk-backed ext4, fresh bases and the [31 commands](31-b3a.md). Diff check and Ruff over src and tests passed. Focused linked recovery, paired forward and session tests passed **30/30 in 9.28 s**. Consolidated **2,017 passed, 0 failed, 19 skipped in 1,514.83 s**. All 179 original failed node IDs occur in the new cache of 2,028 collected IDs. All 15 grouped skip lines match exactly, exclusively optional desktop imports. The count difference between collected IDs and total outcomes includes collection skips. The five ordered stash hashes matched before and after. No runtime edit or new skip.
+
+The two runs together retained about 1.4 GiB and 13,219 filesystem entries at completion. This excludes transient peaks. No original files were cleared. SHA-256 of focused output `f2b548f64079344051191099191aae34ab2f7f39c6815a89733c630fbbd939c9`, consolidated output `448e1981435912abdbb155e13ee78c3fb592f72bc18cc28b5be26c2ecb859d5e`. The new run verifies the compatibility repair and non-recurrence under isolated storage. Historical root causes of the 21 SQLite errors and exit 120 remain unproven.
+
+**Milo continuation.** From current GitHub main in ~/data_drive/grog, read AGENTS.md and docs 00, 19, 24, 31–33. Complete R1 only under the owner's offline implementation scope. Drive filled paired epochs, changed cash and sizing, fresh-process recovery and a one-role incident through the frozen controller. Preserve all five stashes, seals, risk limits and 72-cell ceiling. Use focused checks in 33 and update the checkpoint. No history, holdout, broker access, sharding, acceptance change or publication without separate authority.
+
+## Historical checkpoint
+
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
 ## 1 January 2027 — Autonomous paired forward controller (source candidate)

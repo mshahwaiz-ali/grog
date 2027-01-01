@@ -1,9 +1,11 @@
 # GROG V2 — Autonomous quantitative gold trading
 
-Status: **B0 accepted; T0 published at e8ab3e3. Offline B1 verified. [B2a accounting](docs/27-b2a.md) and [B2b entry risk](docs/28-b2b.md) feed the [B2c offline simulator](docs/29-b2c.md). The [B2d offline runner](docs/30-b2d.md) supports scripted sessions, read-only status, halt and disarmed recovery. No external order route exists.** See the [T0 evidence and decision](docs/25-t0-evaluation.md).
+Status: **8/15 cards accepted through B2d. B3a remains partial.** See the [review](docs/32-v2-reassessment.md), [regression record](docs/24-implementation-checkpoint.md) and [next batches](docs/33-b3a-implementation-plan.md). G01 remains a draft. There is no qualified strategy.
+
+B0 accepted. T0 published at e8ab3e3. Offline B1 verified. [B2a accounting](docs/27-b2a.md) and [B2b entry risk](docs/28-b2b.md) feed the [B2c offline simulator](docs/29-b2c.md). The [B2d offline runner](docs/30-b2d.md) supports scripted sessions, read-only status, halt and disarmed recovery. No external order route exists. See the [T0 evidence and decision](docs/25-t0-evaluation.md).
 GROG's purpose is to research, qualify and operate an autonomous gold trading engine that can enter, manage and exit positions without per-trade human intervention, within explicit risk and venue constraints. Profitability is an empirical question; no strategy is guaranteed to profit or avoid losses.
 
-The [B3a research candidate](docs/31-b3a.md) adds offline causal strategy primitives, experiment registration and evaluation diagnostics. It is not an accepted milestone, integrated backtester or evidence of strategy profitability.
+The [B3a research candidate](docs/31-b3a.md) includes causal decisions, registered synthetic replay, linked S1/H1 comparisons and paired forward orchestration. Full-study execution and strategy qualification remain open.
 
 Start with the [owner decision](docs/20-market-decision.md), [first study](docs/21-first-study.md), [one-chat build cards](docs/22-chat-build.md) and [technology comparison](docs/23-technology.md). The [implementation checkpoint](docs/24-implementation-checkpoint.md) records the current gate and evidence.
 
@@ -30,7 +32,7 @@ The [repository audit](docs/15-repository-audit.md), [research findings](docs/18
 
 ## Development
 
-GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use disposable state, never production systems. Preserve the locked V1 environment and B1.1 candidate. Owner evidence: 883 legacy tests and 39 focused native V2 tests passed, clean Ruff; current verification is tracked in [26](docs/26-b1.md). T0 was completed in a separate trial without adopting framework dependencies. No V2 CLI or execution functionality should be inferred from these specifications.
+GitHub main is the source of truth. Local target: Ubuntu, Core i5, 16 GB RAM. Use disposable state, never production systems. Preserve the locked V1 environment and B1.1 candidate. Owner evidence: 883 legacy tests and 39 focused native V2 tests passed, clean Ruff; these historical results predate the [current checkpoint](docs/24-implementation-checkpoint.md). T0 was completed in a separate trial without adopting framework dependencies. The V2 session module supports scripted offline commands. The synthetic paired controller is a Python research interface. Neither provides a broker connection.
 
 See [roadmap](docs/10-roadmap.md) for gates and [AGENTS.md](AGENTS.md) for engineering rules. No real-account access, credentials, funding, orders or production changes are authorized by this design.
 

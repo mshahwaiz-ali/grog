@@ -4,6 +4,8 @@
 
 Build an autonomous quantitative gold trading system that, after explicit mode/account arming, independently observes qualified data, evaluates a versioned strategy, sizes risk, enters, protects, manages, exits and reconciles positions. Success is durable, measurable risk-adjusted performance net of realistic costs plus operational integrity. Inactivity is a valid decision. No minimum daily trades, guaranteed return, zero-loss target or income promise.
 
+See the [current journey and evidence matrix](32-v2-reassessment.md) for implementation status against these requirements.
+
 ## Required capabilities
 
 | ID | Requirement | Acceptance |

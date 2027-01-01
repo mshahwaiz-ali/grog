@@ -16,6 +16,8 @@ Before running, assign an experiment ID and record immutable versions for code, 
 
 ### Open design questions before freeze
 
+The expanded synthetic roster requires 672 cells against a global ceiling of 72. Keep the full plan blocked. No sharding, reduction, automatic capacity change or holdout access. A bounded pair cannot substitute for this study. Resolve feasibility independently before execution. The [session breakout proposal](18-research-findings.md) is a separate hypothesis and changes none of the following rules.
+
 The [review](32-v2-reassessment.md) and [proposed evidence plan](33-b3a-implementation-plan.md) leave the central rule and thresholds unchanged. Resolve the following in the versioned freeze sheet before scoring.
 
 - Map each nominal month boundary below to disjoint fit, purge, embargo and evaluation intervals in actual session time. Specify which side supplies the embargo, the maximum holding and exit latency horizon, and which earlier observations are available solely for warm-up. Do not double count intervals or use an evaluation outcome to fit its own assumptions.

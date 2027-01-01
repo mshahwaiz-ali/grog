@@ -1,10 +1,10 @@
 # GROG engineering instructions (V2)
 
-Effective 2026-12-31. The owner explicitly superseded previous manual-signal-only, S1-only, scalping and mandatory UI requirements. V2 is an autonomous quantitative gold engine. Follow the canonical specifications in [docs/00-index.md](docs/00-index.md). Existing implementation remains V1 until verified changes land.
+Effective 2026-12-31. The owner explicitly superseded previous manual-signal-only, S1-only, scalping and mandatory UI requirements. V2 is an autonomous quantitative gold engine. Follow the canonical specifications in [docs/00-index.md](docs/00-index.md). Preserve legacy V1 alongside the offline V2 core. Consult [24](docs/24-implementation-checkpoint.md) for current acceptance.
 
 ## Authority and boundaries
 
-- Work from current GitHub main, inspect the tree and relevant behavior before changes; use explicit baseline SHA and maintain Git history. Follow [24](docs/24-implementation-checkpoint.md) and [25](docs/25-t0-evaluation.md). T0 experiments are complete; record the reviewed decision and obtain owner publication approval before resuming B1. Preserve the B1.1 prototype without treating it as accepted architecture.
+- Work from current GitHub main, inspect the tree and relevant behavior before changes; use explicit baseline SHA and maintain Git history. Follow [24](docs/24-implementation-checkpoint.md) and [25](docs/25-t0-evaluation.md). T0 was published and B1 through B2d accepted offline. Follow [33](docs/33-b3a-implementation-plan.md) for remaining gates and [31](docs/31-b3a.md) for isolated verification. Historical prompts do not reopen completed phases.
 - No real-money account connections, deposits, credentials or orders without independently verified lawful venue/account eligibility, successful qualification and separate explicit owner approval. Demo mode may be built and tested only within the approved isolated demo boundary; explicitly arm a verified demo account before sending any orders.
 - Never bypass Pakistan restrictions, broker terms, KYC, account mode or risk limits. No assumption that a foreign broker accepting registration is lawful. No account credentials in Git, chat output, fixtures or logs.
 - No work on erp.omchouse.com, other production systems or unrelated repositories. Local Ubuntu and approved isolated demo environments only. Never use destructive commands on production. Mark terminal inspection commands with a green label and state-changing commands with a warning label outside copyable blocks.

@@ -1,5 +1,45 @@
 # GROG V2 · What is worth building next?
 
+## 1 January 2027 · Product assessment at 1f58969
+
+**Finish the offline workflow before widening research.** The engine can exercise independent pieces of a trading day. The unresolved question is whether a frozen plan can run from cold start through a real simulated loss, carry its consequences across rolls, restart safely and produce the same accountable result without test-fixture intervention. A second question is whether any permissible minimum trade can earn its costs. Only the first can be answered synthetically. Stop adding reports unless a missing fact changes a gate decision.
+
+Static inventory by tracked path at this revision gives 89 entries under src/grog outside v2, 58 under src/grog/v2 and 105 under tests/v2. [19](19-module-disposition.md) maps the reset baseline. V1 cli, desktop, signals, journal, live/reference adapters and replay remain isolated. Keep its no-trading tests. V2 module stems below refer to src/grog/v2. This is a contract and focused source review, supplemented by the [R0 regression](24-implementation-checkpoint.md), without line-by-line certification.
+
+### Capability and acceptance matrix
+
+A = accepted and verified at the historical offline gate in [26–30 via index](00-index.md). T = implemented and tested on the stated earlier subset. I = implemented but incompletely verified. P = partial. M = missing. X = externally blocked. D = deferred or unnecessary. R0 is green for the available environment. The classifications below distinguish fixture coverage from workflow verification. Only B0, T0, B1a/b and B2a–d count as accepted.
+
+| Journey | Evidence and status | Remaining proof or dependency |
+|---|---|---|
+| 1 Install and configure | A B0 baseline and T0 choice. A session scripted runner. P operator setup | Reproduce locked V1 environment and isolated V2 startup on clean Linux. Reject invalid config before state creation. No assumption of 3.13 qualification. |
+| 2 Select instrument/account | A domain identity, accounting Book and scoped risk Policy. X actual account | V0 evidence and explicit mode, account and contract match. Reject changed identity or foreign positions. |
+| 3 Validate inputs | A ingest, boundary and causal bars. T synthetic economics fixtures. X licensed quotes, calendar, depth, fees, FX and margin | Independently price minimum step through settlement, gap and roll against actual specification. Reject unknown or unaffordable costs. |
+| 4 Select strategy | P strategy, decision_stream, S1 replay, controls, research Registry, trial_entry/run/study and inventory. M qualified selection | Independent B3a freeze and attempt audit, then V0 and B3b evidence. Disarmed if no eligible version. |
+| 5 Start unattended | A session scenario. I paired_forward freeze and resume. M sustained qualified operating loop | Resolve original stores after process exit from a pinned plan. Prove one writer, deterministic run and refusal of stale state. |
+| 6 Reject opportunities | A risk veto. T matched S1/H1 execution (68 focused at 4b45266). T scored eligibility at 5c1183a, covered by R0 | Reconcile every decision including warm-up, idle, stale, occupied, veto and miss. Separate incompatible windows. |
+| 7 Enter | A Gate reservation, lifecycle simulation. P repeated paired fills. X external routing | Verify actual changed cash drives next size. Exercise partial, lost acknowledgement and duplicate delivery through controller. |
+| 8 Protect | A simulated lifecycle. P management integration | Prove protection through modification failure, late fills and halt. X server semantics require a permitted adapter. |
+| 9 Exit | T synthetic rotation and closeout paths in [31](31-b3a.md). P full paired path | Verify gap stop, trailing, time and calendar exits, exact residual and flat-before-roll. Never discard an open leg. |
+| 10 Reconcile | A ledger and accounting. T matched multi-cycle valuation (75 focused at a31dd02). P continuous paired inference. X independent broker statement | Tie gross to net, marks, fees and missed quantities across epochs. Block incomplete totals. |
+| 11 Restart | A disarmed session recovery. T prior halt cuts (36 focused at f3a8af6). T linked interruption cases restored in R0. P cold paired restart | Restore from original artifacts, refuse changed or ambiguous outcomes. No blind retry. |
+| 12 Monitor and halt | A session status and halt. P unattended supervision | Prove operator visibility of stale feed, halt reason, protection and remaining exposure during faults. Restore disarmed. |
+| 13 Promote | P B3a, X V0/B3b, M B4 feed integration and B5 adapter, X B6/B7 decisions | Separate permissions and gates in [10](10-roadmap.md). D desktop expansion, cloud, ML services and second engine. |
+
+### Why the full study cannot run
+
+study_roster.logical_roster creates eight folds × two phases × three cost scenarios = 48 groups. Each group contains nine S2 configurations, EMA, momentum, flat and S1. That gives 624 nominal cells. The distinct common-boundary H1 companion for S1 adds 48, so the plan exceeds 72 by 600. Rows describe commitments, not completed attempts. A paired prefix cannot validate the remaining schedule.
+
+study_criteria._assessment deliberately returns only REJECT or INSUFFICIENT. It leaves nine checks unresolved, including S1 comparability, causal fee replay, venue calibration, combined faults, monetary opportunity, economic feasibility, safety review, protocol and seal. Some have separate synthetic modules. Cross-reference evidence by immutable run identity before attributing coverage. Keep venue, independent review and seal gates external. Never turn a module's existence into a positive gate.
+
+### What the reports actually establish
+
+The matrix callback in trial_study and a chain of forward accounts solve different problems. Keep independent cell results separate from continuous equity. In linked_scoring, completed paired terminals pass through common_scored_report. Even “insufficient warmup” counts towards common_coverage_verified. The success case in test_paired_forward asserts zero attempts in all six stores and a zero observed difference. That is an idle continuity test. The report deliberately leaves paired_net_difference and ranking unset and qualified false. Its incident fixture fails both roles. Neither establishes asymmetric continuation after a single-role incident or independent performance inference.
+
+Eligibility counts do not price rejected trades. missed_execution identifies missed execution and missed_opportunity supports precommitted matched valuation. Do not project those amounts onto unsubmitted signals or across unmatched accounts. Keep missing value unknown. Extend only if required by the frozen estimand. Full economic attribution for every hypothetical rejection is unnecessary to prove safe execution.
+
+## Historical assessment
+
 31 December 2026 · Review of [1812018](https://github.com/mshahwaiz-ali/grog/tree/181201891568371d950cf7102d9bc577c2f37dfe) · Research and planning only
 
 **Keep the engine and test the cost of one trade first.** Can the smallest permitted gold position fit the risk budget, enter and exit at executable prices, and earn enough to cover costs? Then ask whether the result holds across one continuous account history. Adding indicators first would give us more ways to fit the same data.

@@ -59,3 +59,7 @@ Proposal, 2026-12-31. [32](32-v2-reassessment.md) finds that a short generated e
 Selected, 2026-12-31. `through_floor` treats `units * 100 <= percent * base` as a breach. Equity at exactly 95 percent of the retained peak is halted, and a stressed reservation that lands on the 1 percent daily floor, the 2 percent weekly floor, or the 5 percent hard floor is rejected. The ceilings themselves are unchanged. A result strictly above a floor stays eligible. Rebasing the peak remains a separate control and is not the continuous account.
 
 The implementation plan's isolated gate example said a 10-unit stress that lands on 9,690 was allowed. That sentence describes the earlier strict inequality, and the checkpoint at `2d9c70f` keeps it. From `b24cb69` the reservation gate uses the same equality predicate as the mark latch. This does not accept B3a, qualify G01, or move a risk ceiling.
+
+## 2027-01-01 · Review recommendation
+
+Prioritize direct controller tests and operator integration over additional diagnostic modules. A successful idle pair cannot establish cost-bearing continuity. Keep the [single-strategy research order](18-research-findings.md), formal card count and all external gates unchanged. The [current execution sequence](33-b3a-implementation-plan.md) supersedes earlier ordering proposals. No architecture migration or new permission follows.

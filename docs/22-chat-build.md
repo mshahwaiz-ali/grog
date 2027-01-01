@@ -1,6 +1,6 @@
 # 22 · Build GROG one chat at a time
 
-**Current handoff.** Read [24](24-implementation-checkpoint.md) and [31](31-b3a.md) first. B2d passed its offline gate. B3a remains partial. Use [32](32-v2-reassessment.md) for the review and [33](33-b3a-implementation-plan.md) for the proposed next implementation batches within the authorized card. Begin with isolated comparisons and terminal evidence. The main dependency is one verified forward account per path. Preserve unrelated work and stashes. No external access, qualified edge, demo authority or funded release.
+**Current handoff.** Read [24](24-implementation-checkpoint.md) and [31](31-b3a.md) first. B2d passed its offline gate. B3a remains partial. Use [32](32-v2-reassessment.md) for the review and [33](33-b3a-implementation-plan.md) for the proposed next implementation batches within the authorized card. Start at the first incomplete gate in 24. R1 must exercise filled paired paths, original-store restart and asymmetric incident handling. Current checkout is ~/data_drive/grog. Older prompts below retain historical paths. Preserve unrelated work and stashes. No external access, qualified edge, demo authority or funded release.
 
 ## Historical B0 prompt (already completed; repeat only if baseline changes or evidence is invalidated)
 

@@ -17,3 +17,7 @@ A risk rejection has stable reason codes and audit values. Reevaluate only under
 ## Scoring
 
 No arbitrary indicator voting/confidence score is an order authorization. Rank candidate research by net out-of-sample results, risk, costs and robustness. Initial runtime decisions are deterministic rules plus binary gates. If a future calibrated statistical model emits probabilities or expected returns, verify calibration, uncertainty, cost-adjusted expected value and OOS improvement. A score never bypasses risk. No human override to force an entry outside policy.
+
+## Interpretation of linked coverage
+
+A checked window can have insufficient warm-up and zero decisions. Display that reason alongside coverage. Distinguish candidate observations, authorized submissions, missed execution and precommitted counterfactual value. Missing money stays unknown. Never turn a descriptive H1 minus S1 account difference into a rank, confidence score or dispatch authority.
