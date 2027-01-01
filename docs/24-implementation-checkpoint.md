@@ -2,7 +2,16 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## 1 January 2027 — B3a follow-through: combined cancellation, gap and exit-depth faults (candidate)
+## 1 January 2027 — B3a follow-through: separate S1/H1 comparison cells (candidate)
+
+Parent `d2614ea068c4dc7a7c68198502c69b464be1bdad`. Combined faults are owner verified (22 passed in 3.45s). B3a partial; eight of 15 cards accepted (53.3%), G01 draft, V0 unresolved.
+
+- Add read-only `s1_comparison.py`: precommit a single logical comparison cell through two separate registries, one for the primary S2 H1 path and one for repeated frozen S1 diagnostics. Bind the identical partition, phase, fold, code, seed, calendar, input, policy and economic assumptions. Permit only strategy and simulator pin differences; validate the registered execution identity, friction, short permission, S1 delay and original store identity. Refuse duplicate stores, changed designs and mismatched claims. This is a local committed design, not independent timestamp proof.
+- Preserve each path's original reconciled window report, including actual net, exposure and terminal failure where evidence is available. Show exact observed H1-minus-S1 cash and exposure differences only for two verified complete paths with equal opening economics; never treat these as paired inference or a ranking. Explicitly distinguish frozen S1 entry-band/M5-expiry/stop/target behavior from H1 channel/ATR/trailing/time rules. Withhold the common scored start and paired comparison until shared causal warm-up is established; equal dates and idle zero P&L alone are not equal scored opportunity. Missing or unfinished evidence stays unavailable. No execution, risk, holdout or strategy parameter changes.
+- Isolated Python 3.13.5: **8 passed in 0.06s** using `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m pytest -q tests/v2/test_s1_comparison_arithmetic.py --tb=short`. All three candidate files compile, lines <=100 characters and their Git blob hashes match. Two native integration candidates exercise a shared quiet window, changed design and reused-store refusal, and an actual frozen S1 trade against a separately executed H1 path on the same input. Native repository execution remains unavailable here (GitHub DNS resolution failure); integration and Ruff pending owner verification.
+- The common scored start (including frozen S1's 250-H1-bar warm-up and multitimeframe prerequisites), aligned opportunity evidence, full multi-phase/strategy roster and cross-session inference remain open. S1 remains diagnostic, not a replacement primary. Other outstanding B3a coverage, G01, V0 and real venue economics remain open. Offline synthetic only; no qualification or permissions change.
+
+## 1 January 2027 — B3a follow-through: combined cancellation, gap and exit-depth faults (owner verified)
 
 Parent `7a2ab7d930a851722731ab03fc779dd5a739e5f6`. The monetary missed-opportunity benchmark is owner verified (27 passed in 3.27s). B3a partial; eight of 15 cards accepted (53.3%), G01 draft, V0 unresolved.
 
@@ -11,6 +20,8 @@ Parent `7a2ab7d930a851722731ab03fc779dd5a739e5f6`. The monetary missed-opportuni
 - Cross-check the original terminal receipt, fault episodes, displayed depth and authenticated window performance, including no reader writes, no extra cash adjustment, and refusal of terminal reruns. These are explicit mechanical synthetic faults, not historical or venue qualification.
 - Candidate file compiled under Python 3.13.5, all lines <=100 characters; independent Fraction arithmetic reproduced the two expected losses; uploaded Git blob matches `aeb14359c6d94a1db25e550a7e6ae2a80e9f54a0`. Native repository execution is unavailable here (GitHub DNS resolution failure); all four integration cases and Ruff remain pending owner verification. No repository pytest pass claimed for this candidate.
 - Broader fault combinations remain an open coverage requirement, including independent acknowledgement/unknown-state, restart and contract-boundary interactions not exercised by this fixture. S1 comparability, complete risk-day and strategy roster evidence, real venue economics, G01 and V0 remain open. Preserve risk limits, capacity, all historical evidence and permissions. Offline synthetic only.
+
+- Owner verification at `d2614ea068c4dc7a7c68198502c69b464be1bdad`: **22 passed in 3.45s** using `.venv/bin/python -m pytest -q tests/v2/test_{combined_faults,fault_report,calendar_execution}.py --tb=short`. Ruff and `git diff --check 7a2ab7d9..HEAD` passed; all five stashes retained. Verified the four combined cancellation, gap and exit-depth cases. Broader restart, unknown-state and contract-boundary interactions remain open.
 
 ## 1 January 2027 — B3a follow-through: monetary missed-opportunity benchmark (owner verified)
 
