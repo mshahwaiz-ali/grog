@@ -81,7 +81,8 @@ def test_native_fee_replay_changes_size_and_carries_actual_cash(tmp_path, monkey
                           initial=Decimal(balance.numerator) / Decimal(balance.denominator),
                           carried_from=carry)
         later_body, tips[fee], later, _ = _run(chain, following, "second", predecessor=tip,
-                                             previous=prepared[2].contract)
+                                             previous=prepared[2].contract,
+                                             previous_evidence=original)
         _terminal(later_body, fee, balance)
         evidence[fee] = {"first": original, "second": later}
     options = dict(chains=chains, expected_tips=tips)

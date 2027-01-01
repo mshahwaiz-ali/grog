@@ -82,7 +82,8 @@ def test_registered_multicycle_stress_preserves_each_path(tmp_path, monkeypatch)
                           initial=Decimal(balance.numerator) / Decimal(balance.denominator),
                           carried_from=carry)
         later_body, _, later, _ = _run(log, following, "second", predecessor=tip,
-                                      previous=prepared[2].contract)
+                                      previous=prepared[2].contract,
+                                      previous_evidence=original)
         _assert_terminal(later_body, case, balance)
         evidence[strategy, case.value] = {"first": original, "second": later}
         bodies[case] = body, later_body

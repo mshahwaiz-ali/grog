@@ -66,7 +66,8 @@ def test_authenticated_two_fold_report_preserves_losses_and_flat_control(tmp_pat
         if strategy == control:
             following = _flat(following)
         _, _, later, _ = _run(chain, following, "second", predecessor=tip,
-                              previous=prepared[2].contract)
+                              previous=prepared[2].contract,
+                              previous_evidence=original)
         evidence[strategy] = {"first": original, "second": later}
     options = dict(expected_tip=chain.tip(), design=design)
     result = multi_fold_report(chain, **options, evidence=evidence)

@@ -114,7 +114,8 @@ def test_native_paired_risk_days_across_registered_contracts(tmp_path):
         if strategy == flat:
             following = _flat(following)
         idle, _, later, _ = _run(log, following, "second", predecessor=tip,
-                                 previous=prepared[2].contract)
+                                 previous=prepared[2].contract,
+                                 previous_evidence=original)
         assert idle["outcome"] == "COMPLETE" and idle["reason"] == "no signal"
         evidence[strategy, case] = {"first": original, "second": later}
     options = dict(expected_tip=log.tip(), design=design)

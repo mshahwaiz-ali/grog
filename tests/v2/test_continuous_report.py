@@ -18,7 +18,7 @@ def _window(name, part, contract):
                 contract=contract, capacity=CAPACITY)
 
 
-def _run(log, prepared, name, *, predecessor=None, previous=None):
+def _run(log, prepared, name, *, predecessor=None, previous=None, previous_evidence=None):
     quote, args, book, manifest, part = prepared
     spec = _spec(args, book, manifest, part, window=name)
     spec["predecessor"] = predecessor
@@ -26,7 +26,8 @@ def _run(log, prepared, name, *, predecessor=None, previous=None):
         spec["previous"] = previous
     receipt, tip = run_linked_forward(log, spec, book=book, quote=quote,
                                      now=quote.stamp.received_time_ms,
-                                     chain_tip=log.tip(), **args)
+                                     chain_tip=log.tip(), previous_evidence=previous_evidence,
+                                     **args)
     body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
     evidence = WindowEvidence(args["registry"], args["attempt"], receipt.tip, args["artifacts"],
                               args["gate"], args["source"], args["sessions"],
@@ -57,7 +58,7 @@ def test_original_linked_path_carries_loss_and_observes_idle(tmp_path):
                       initial=Decimal(cash.numerator) / Decimal(cash.denominator),
                       carried_from=carry)
     idle, _, following, _ = _run(log, second, "idle", predecessor=tip,
-                                 previous=book.contract)
+                                 previous=book.contract, previous_evidence=original)
     assert idle["reason"] == "no signal"
     options = dict(expected_tip=log.tip(), strategy=strategy, scenario="BASE")
     report = continuous_report(log, **options, evidence={"loss": original, "idle": following})

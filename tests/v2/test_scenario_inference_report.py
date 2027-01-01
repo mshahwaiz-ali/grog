@@ -20,7 +20,7 @@ from grog.v2.study_criteria import study_criteria_report
 from grog.v2.trial_run import run_linked_forward
 
 
-def _run(log, prepared, name, *, predecessor=None, previous=None):
+def _run(log, prepared, name, *, predecessor=None, previous=None, previous_evidence=None):
     quote, args, book, manifest, part = prepared
     spec = _spec(args, book, manifest, part, scenario=args["friction"].case.value, window=name)
     spec["predecessor"] = predecessor
@@ -28,7 +28,8 @@ def _run(log, prepared, name, *, predecessor=None, previous=None):
         spec["previous"] = previous
     receipt, tip = run_linked_forward(log, spec, book=book, quote=quote,
                                      now=quote.stamp.received_time_ms,
-                                     chain_tip=log.tip(), **args)
+                                     chain_tip=log.tip(), previous_evidence=previous_evidence,
+                                     **args)
     body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
     evidence = WindowEvidence(args["registry"], args["attempt"], receipt.tip, args["artifacts"],
                               args["gate"], args["source"], args["sessions"],
@@ -67,7 +68,7 @@ def test_registered_continuous_stress_keeps_each_accounts_actual_cash(tmp_path):
                              initial=Decimal(balance.numerator) / Decimal(balance.denominator),
                              carried_from=carry)
         _, _, later, _ = _run(log, following, "second", predecessor=tip,
-                              previous=prepared[2].contract)
+                              previous=prepared[2].contract, previous_evidence=original)
         evidence[strategy, case.value] = {"first": original, "second": later}
     options = dict(expected_tip=log.tip(), design=design)
     assessment = study_criteria_report(log, **options, evidence=evidence)

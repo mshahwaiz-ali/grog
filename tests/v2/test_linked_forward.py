@@ -12,6 +12,7 @@ from test_trial_entry import setup
 
 from grog.domain.ids import canonical_json
 from grog.v2.account_chain import ChainLog
+from grog.v2.continuous_performance import WindowEvidence
 from grog.v2.cycle_history import read_history
 from grog.v2.evaluation import Stress
 from grog.v2.marked_statement import verify_bound_marks
@@ -353,10 +354,14 @@ def test_forward_paths_keep_independent_risk_history(tmp_path):
             spec["previous"] = previous
         receipt, link = run_linked_forward(
             log, spec, book=book, quote=quote, now=quote.stamp.received_time_ms,
-            chain_tip=log.tip(), **args)
+            chain_tip=log.tip(),
+            previous_evidence=None if carried is None else carried["evidence"], **args)
         body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+        original = WindowEvidence(args["registry"], args["attempt"], receipt.tip,
+                                  args["artifacts"], args["gate"], args["source"], args["sessions"])
         carried_next = dict(registry=args["registry"], attempt=args["attempt"], receipt=receipt,
-                            artifacts=args["artifacts"], gate=args["gate"], now=part.window.end)
+                            artifacts=args["artifacts"], gate=args["gate"], now=part.window.end,
+                            evidence=original)
         return body, link, carried_next, book
 
     base_quote, base_args, base_book, base_manifest, base_part = prepare(

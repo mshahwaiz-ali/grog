@@ -1413,14 +1413,87 @@ def _linked_capacity(state, spec, trial):
     return _forecast_window(window, spec, trial, part)
 
 
-def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip, **trial):
+def _require_linked_carry(state, trace, spec, gate, previous_evidence):
+    """Authenticate the actual immediate predecessor before any new exposure."""
+    from grog.v2.account_chain import _marks
+    from grog.v2.continuous_performance import WindowEvidence, _bind_window, _events
+    from grog.v2.window_performance import _performance_evidence
+
+    key = (spec["strategy"], spec["scenario"], spec["account"])
+    row = state["chains"][key]
+    _require(spec["phase"] == "FORWARD" and not row["halted"] and not row["blocked"],
+             "halted or nonforward path")
+    parent = row["last_forward"]
+    _require(spec["predecessor"] == parent, "stale parent")
+    carry = gate.carried()
+    if parent is None:
+        _require(carry is None and previous_evidence is None, "linked genesis carry")
+        return None
+    _require(type(previous_evidence) is WindowEvidence, "original predecessor evidence required")
+    _require(carry is not None, "missing linked carry")
+    item = previous_evidence
+    completed = [(tip, event) for tip, event in trace
+                 if tuple(event["chain"]) == key and event["schema"] == "study-terminal-v1"
+                 and event["phase"] == "FORWARD"]
+    _require(completed and completed[-1][0] == parent, "linked predecessor terminal")
+    final = completed[-1][1]
+    prior_parent, prior = completed[-2] if len(completed) > 1 else (None, None)
+    window = next(w for w in row["windows"] if w["id"] == final["window"])
+    _require(spec["start"] >= window["end"], "overlapping forward evidence")
+    binding = _events(trace, key)[window["id"]].get("study-child-v1")
+    _require(binding is not None and not final["halted"]
+             and _identity(gate.path) != _identity(item.gate.path), "linked predecessor store")
+    report, proof = _performance_evidence(
+        item.registry, item.attempt, expected_tip=item.expected_tip, artifacts=item.artifacts,
+        gate=item.gate, source=item.source, sessions=item.sessions,
+        event_calendar=item.event_calendar, segments=item.segments)
+    _bind_window(window, binding[1], proof, item, key, prior_parent)
+    _require(report["outcome"] == Outcome.COMPLETE
+             and report["coverage"] == "verified flat terminal", "linked predecessor not flat")
+    opening, cash = proof["opening"], proof["cash"]
+    _require(opening == (state["genesis"] if prior is None else Fraction(prior["cash"])),
+             "predecessor opening cash")
+    timed = ((window["start"], opening), *proof["marks"], (window["end"] - 1, cash))
+    peak, peak_at, underwater = _marks(
+        state["genesis"] if prior is None else Fraction(prior["peak"]),
+        None if prior is None else prior["peak_at"],
+        0 if prior is None else prior["underwater_ms"],
+        window["start"], timed, cash, opening=opening)
+    _require(final["cash"] == str(cash) and row["cash"] == cash
+             and final["peak"] == str(peak) and row["peak"] == peak
+             and final["peak_at"] == peak_at and final["underwater_ms"] == underwater
+             and final["mark_clock"] == "longest-v2" and final["external_flow"] == "0"
+             and final["reason"] == report["reason"] and final["contract"] == window["contract"],
+             "linked predecessor financial mismatch")
+    book = gate.policy.book
+    if window["contract"] != spec["contract"]:
+        _require(spec.get("previous") == item.gate.policy.book.contract, "linked roll predecessor")
+    expected = authenticate_opening(
+        item.registry, item.attempt, expected_tip=item.expected_tip, artifacts=item.artifacts,
+        book=book, prior_gate=item.gate, now=spec["start"])
+    _require(carry == expected and not carry.halted
+             and carry.peak == ceil(peak / Fraction(book.quantum)),
+             "linked carry mismatch")
+    _require(all(getattr(gate.policy, field) == getattr(carry, field) for field in (
+        "max_age", "gap_ticks", "round_trip_fee", "buffer", "max_spread", "risk_periods",
+    )), "linked carry policy")
+    return carry
+
+
+def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
+                       previous_evidence=None, **trial):
     """Bind the forward window, derive its opening, run the registered trial, then carry cash."""
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog, "linked chain")
-    trial["capacity"] = _linked_capacity(chain.verify(), spec, trial)
+    state, trace = chain.verified_trace(chain_tip)
+    trial["capacity"] = _linked_capacity(state, spec, trial)
+    key = (spec["strategy"], spec["scenario"], spec["account"])
+    _require(state["chains"][key]["open"] is None, "open binding")
+    carry = _require_linked_carry(state, trace, spec, trial["gate"], previous_evidence)
     snapshot = _linked_snapshot(spec, trial, book, quote, now, side)
     trial["_expected_claim"] = _preflight_envelope(trial, snapshot)
+    _require(trial["gate"].carried() == carry, "linked carry changed")
     bound = chain.bind(
         {**spec, "observed": now, "trial_claim": trial["_expected_claim"],
          "opening_quote": _digest([side, quote.canonical_record()])},
@@ -1434,14 +1507,14 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip, 
     return receipt, link
 
 
-def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY", **trial):
+def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY",
+                           previous_evidence=None, **trial):
     """Reuse one open binding. A started gate is not sent again."""
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog, "linked chain")
     tip = chain.tip()
-    state = chain.verify()
-    _require(chain.tip() == tip, "stale chain tip")
+    state, trace = chain.verified_trace(tip)
     key = (spec["strategy"], spec["scenario"], spec["account"])
     binding = state["chains"][key]["open"]
     _require(binding is not None and binding["window"] == spec["window"]
@@ -1459,6 +1532,7 @@ def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY", **trial
              and binding.get("opening_quote") == _digest([side, quote.canonical_record()])
              and binding["observed"] == now and binding["predecessor"] == spec["predecessor"],
              "opening binding")
+    _require_linked_carry(state, trace, spec, trial["gate"], previous_evidence)
     receipt = run_trial(**trial, snapshot=snapshot, accounts=(), causal_rotations=True)
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}

@@ -80,13 +80,13 @@ def test_recover_committed_terminal_then_fill_after_gap_and_roll(tmp_path, monke
     following = _prepare(tmp_path, "roll", closeout=True, origin=start,
                          contract_id="C2", contract_until=end, initial=cash, carried_from=carry)
     assert following[1]["gate"].carried().rewarm
-    body, tip, later, _ = _run(chain, following, "roll", predecessor=link,
-                               previous=book.contract)
-    assert body["outcome"] == "COMPLETE"
-    assert Fraction(body["cash"]) == Fraction(cash) - Fraction(39, 5)
     original = WindowEvidence(args["registry"], args["attempt"], receipt.tip,
                               args["artifacts"], args["gate"], args["source"], args["sessions"],
                               root=args["root"], max_bytes=args["max_bytes"])
+    body, tip, later, _ = _run(chain, following, "roll", predecessor=link,
+                               previous=book.contract, previous_evidence=original)
+    assert body["outcome"] == "COMPLETE"
+    assert Fraction(body["cash"]) == Fraction(cash) - Fraction(39, 5)
     report = continuous_report(chain, expected_tip=tip, strategy=spec["strategy"],
                                scenario="BASE", evidence={"first": original, "roll": later})
     assert report["continuity_verified"] and not report["incident"]
