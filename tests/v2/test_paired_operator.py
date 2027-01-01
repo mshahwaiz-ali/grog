@@ -16,6 +16,7 @@ from execution_evidence import assert_no_new_dispatch, read_execution, refuse_an
 from test_linked_scoring import _h1_loss_events, _quiet
 from test_paired_forward import _configuration, _later_h1, _tree_bytes
 
+from grog.domain.ids import canonical_json
 from grog.v2 import paired_forward, paired_operator, trial_run
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
 from grog.v2.lifecycle import Action, Lifecycle, Report
@@ -815,7 +816,9 @@ def test_combined_operational_recovery_preserves_carried_risk(tmp_path, monkeypa
     assert not health["entry_enabled"] and not health["integrity_verified"]
     before = _tree_bytes(work)
     found, _ = _cli("inspect", work, target, "--sha256", repaired["checkpoint"]["sha256"])
-    assert found == repaired["report"]
+    # The matched comparison includes tuples (e.g. deviations); CLI JSON has arrays.
+    # Compare the complete canonical wire report, not Python container types.
+    assert canonical_json(found) == canonical_json(repaired["report"])
     with pytest.raises(FileExistsError):
         paired_operator.start(plan, expected_sha256=pin, work_root=work)
     assert _tree_bytes(work) == before
