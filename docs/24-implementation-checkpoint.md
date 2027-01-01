@@ -2,7 +2,17 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
-## 1 January 2027 — B3a follow-through: common-boundary synthetic replay (candidate)
+## 1 January 2027 — B3a follow-through: full logical study roster (candidate)
+
+Parent `d7354b55499d66a1967cf806a4e20fb38169e15b`. Common-boundary synthetic replay is owner verified (76 passed in 46.24s). B3a partial; eight of 15 cards accepted (53.3%), G01 draft, V0 unresolved.
+
+- Add read-only `study_roster.py`: a versioned planning identity commits the complete H1 strategy set, ordered development partitions, declared frictions, short permission, frozen S1 delay and simulator calendar mode. Derive cell identities from the committed schedule, fold, phase, scenario, strategy and execution model. Preserve one designated H1 primary in every group; S1 is diagnostic, not another confirmatory primary. Use existing strategy and simulator pins, not invented executable configurations.
+- Eight folds times two phases times three scenarios give 48 comparison groups: 576 ordinary H1 cells and 48 S1 diagnostics (624 nominal). Under the current separate common-scored S1 implementation, an additional aligned primary H1 companion per group is needed unless a future design establishes a reusable matched account. The expanded planning count is therefore 672, not a new authorized roster size or additional confirmatory hypotheses. Keep companions distinct from ordinary H1 paths; preserve unsupported unaligned S1 partitions rather than silently dropping them.
+- Logical cells are not registered attempts, resolved account profiles, scored results or a new execution controller. Report the existing 72-cell unqualified study limit and refuse to imply capacity authorization; even a full single-fold nominal matrix has 78 cells. No chunking, resource limit change or holdout access. Actual session alignment, per-contract resolution, causal carry, resource forecasts, complete execution evidence and report integration remain open. This is a planning estimate for the present comparison architecture, not an amendment of the frozen primary or a promise that the proposed 48-month calendar is feasible.
+- Both candidate Python files compile under Python 3.13.5, all lines <=100 characters, and the uploaded Git blob hashes match the local candidate. Four focused repository tests cover the full enumeration, uniqueness, matching primary/companion identities, unsupported cells, capacity refusal, changed assumptions and invalid roster. Native pytest and Ruff remain pending owner verification; no native pass claimed for this batch.
+- Continue with complete native paired risk-day evidence and the remaining acceptance audit. Keep broader gap/roll and recovery coverage, full roster execution, real venue economics, G01 and V0 open. Offline synthetic only.
+
+## 1 January 2027 — B3a follow-through: common-boundary synthetic replay (owner verified)
 
 Parent `ebefcd1769d63f2db7271ba39cd58bb1749224a1`. Causal common-readiness diagnostics are owner verified (24 passed in 65.71s). B3a partial; eight of 15 cards accepted (53.3%), G01 draft, V0 unresolved.
 
@@ -11,6 +21,8 @@ Parent `ebefcd1769d63f2db7271ba39cd58bb1749224a1`. Causal common-readiness diagn
 - The three native candidate cases cover a short window with no dispatch, a dense 250-hour window with an early H1 breakout suppressed and one expected actual post-boundary round trip (independent expected net -10.40 USD from two steps at 400120/400000 and four USD fees per step), and an actual frozen S1 trade after the common boundary. The draft tree initially rejected a blob reference; rebuilt the unpublished tree and verified all nine expected Python paths against the parent before publication.
 - Isolated Python 3.13.5: **28 passed in 0.18s** via `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m pytest -q tests/v2/test_s1_{comparison,warmup,scored}_arithmetic.py --tb=short` (eight new tests plus twenty existing arithmetic cases). The exact local `s1_warmup.py`, `s1_scored.py` and `test_s1_scored_arithmetic.py` match their candidate Git blob hashes. Native checked execution, reader integration, related regressions and Ruff remain pending owner verification.
 - This is a single-window synthetic engineering candidate, not complete common scored opportunity coverage across gaps, rolls and risk days; no statistical paired inference or historical qualification. Later readiness changes are disclosed and native strategy-specific gates continue. Keep the complete strategy roster, remaining fault combinations, actual venue economics, G01 and V0 open. Preserve legacy behavior, risk limits and permissions. Offline synthetic only.
+
+- Owner verification at `d7354b55499d66a1967cf806a4e20fb38169e15b`: **76 passed in 46.24s** using `.venv/bin/python -m pytest -q tests/v2/test_s1_scored*.py tests/v2/test_s1_{comparison,warmup}_arithmetic.py tests/v2/test_trial_run.py tests/v2/test_window_report.py --tb=short`. Ruff and `git diff --check ebefcd1..HEAD` passed; all five stashes retained. Verified the single-window common-boundary synthetic replay, including pre-boundary suppression and actual H1/S1 fills. Not historical qualification, complete cross-roll coverage or paired statistical inference.
 
 ## 1 January 2027 — B3a follow-through: causal common-readiness alignment (owner verified)
 
