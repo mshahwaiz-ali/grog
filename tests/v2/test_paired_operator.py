@@ -9,6 +9,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
+from execution_evidence import assert_no_new_dispatch, read_execution
 from test_linked_scoring import _h1_loss_events, _quiet
 from test_paired_forward import _configuration, _tree_bytes
 
@@ -388,17 +389,20 @@ def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, m
     _, path, work, pin = _plan(
         tmp_path, streams=(lambda _: _h1_loss_events(), _quiet, _quiet))
     observed, boundaries, original = [], [], {}
-    apply = Lifecycle.apply
+    quote = Lifecycle.quote
 
     def interrupt(self, *args, **kwargs):
-        view = apply(self, *args, **kwargs)
+        # Synthetic fills are committed inside quote(), not via public apply().
+        view = quote(self, *args, **kwargs)
         if view.position and view.protected:
-            original.update(gate=self.gate, token=self.token, view=view)
+            assert view.protected == abs(view.position) and view.filled > 0 and view.stop
+            original.update(gate=self.gate, token=self.token, view=view,
+                            execution=read_execution(self.gate.path))
             raise InterruptedError
         return view
 
     with monkeypatch.context() as patch:
-        patch.setattr(Lifecycle, "apply", interrupt)
+        patch.setattr(Lifecycle, "quote", interrupt)
         with pytest.raises(InterruptedError):
             paired_operator.start(path, expected_sha256=pin, work_root=work,
                                   announce=observed.append, announce_boundary=boundaries.append)
@@ -437,6 +441,10 @@ def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, m
     status = gate.status()
     assert status.halted and status.state == "UNKNOWN"
     assert status.reserved > 0 and status.attempts == 1
+    recovered = read_execution(gate.path)
+    assert_no_new_dispatch(original["execution"], recovered)
+    for name in ("reserved", "notional", "margin"):
+        assert recovered[name] >= original["execution"][name]
     view = Lifecycle(gate, original["token"]).view()
     assert view.position == original["view"].position
     assert view.protected == original["view"].protected
@@ -447,6 +455,7 @@ def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, m
     assert contained["state"] == "RECOVERED_STOPPED" and contained["report"]["incident"]
     assert contained["report"]["paths"]["H1"]["performance"] is None
     assert gate.status() == status and not (work / "000-S1").exists()
+    assert_no_new_dispatch(original["execution"], read_execution(gate.path))
     assert all(row["status"] == "blocked"
                for row in contained["report"]["paths"]["H1"]["windows"][1:])
     assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]

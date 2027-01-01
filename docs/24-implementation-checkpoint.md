@@ -1,5 +1,10 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · O4 focused run and protected-fill test correction
+
+Owner-local [c791c19](https://github.com/mshahwaiz-ali/grog/commit/c791c19ef0f561e229eed94afdba5d38de8b38b7): Ruff PASS; **4 passed, 1 failed, 28 deselected in 52.67 s**. Evidence directory `~/data_drive/grog-o4.Yws8aCcf`. Failure: `test_unfinished_filled_claim_recovery_contains_original_exposure` did not raise its injected interruption. Source inspection shows synthetic quote execution commits the fill using Lifecycle._insert inside Lifecycle._quote, bypassing the public Lifecycle.apply hook. The test now interrupts after the committed Lifecycle.quote result, requiring a real protected synthetic position and preserving the original recovery assertions. It additionally compares original durable dispatch facts and reservation/notional/margin before and after recovery. No runtime or risk-control changes. Retest this failed case only with touched-file Ruff; preserve the four previous passing cases as split-run evidence. The corrected test is pending execution; O4 and R3 are not accepted.
+
+
 ## 2 January 2027 · Safe admission verified; offline interrupted-claim and checkpoint repair candidate
 
 Owner-local fast-forward to [c31b245](https://github.com/mshahwaiz-ali/grog/commit/c31b245b6f48a0e44065d8819b96598e93a4a842). Touched-file Ruff PASS; **20 passed, 5 deselected in 39.92 s**. Retained evidence: `~/data_drive/grog-o3.5vnplKvi`. Owner wrapper compared the five ordered stash IDs; no diff appears in the supplied output. Local files were not independently inspected.
