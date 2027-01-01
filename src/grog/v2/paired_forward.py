@@ -226,6 +226,11 @@ def _cell_path(root, index, role):
 
 def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
     """Resume only from original completed or contained receipts, never an open claim."""
+    allowed = {_cell_path(root, index, role).name
+               for index in range(len(windows)) for role in keys}
+    _require(all(path.name in allowed for path in root.iterdir()
+                 if "-" in path.name and path.name.partition("-")[0].isdigit()),
+             "unexpected paired cell")
     for role, key in keys.items():
         row = state["chains"][key]
         _require(row["open"] is None, "explicit linked recovery required")
@@ -238,7 +243,8 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
             path = _cell_path(root, index, role)
             if name in originals:
                 item = evidence[role][name]
-                _require(type(item) is WindowEvidence and item.registry.path == (
+                _require(path.is_dir() and not path.is_symlink()
+                         and type(item) is WindowEvidence and item.registry.path == (
                     path / "cell.grogresearch") and item.gate.path == path / "cell.grogrisk"
                     and item.artifacts == path / "artifacts", "original paired cell location")
             else:
@@ -253,6 +259,19 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
                              or (item["status"] == "recorded unresolved incident"
                                  and item["original_receipt_verified"]),
                              "unverified paired prefix")
+
+    # All previously executed cells must be an ordered prefix, ignoring only
+    # descendants explicitly blocked by the original chain. Check before new exposure.
+    unstarted = False
+    for window in windows:
+        for role, key in keys.items():
+            name = window["id"]
+            if name in evidence[role]:
+                _require(not unstarted, "noncontiguous paired execution prefix")
+            elif not any(s["window"] == name and s["status"] == "blocked"
+                         for s in state["chains"][key]["slots"]):
+                unstarted = True
+    _require(chain.tip() == tip, "stale chain tip")
 
 
 def _execute_cell(chain, tip, epoch, window, key, role, design, manifest, policy,
@@ -297,13 +316,7 @@ def _execute_cell(chain, tip, epoch, window, key, role, design, manifest, policy
     return item, after
 
 
-def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None):
-    """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
-
-    Return the retained chain tip, original evidence and independently reconstructed report.
-    A durable incident blocks only its own suffix; a failed write or open claim must be
-    handled by the explicit recovery APIs before this controller may resume.
-    """
+def _verified_roster(chain, expected_tip, epochs, work_root):
     first, frozen = _static_windows(epochs)
     _require(type(chain) is ChainLog and isinstance(work_root, Path)
              and work_root.is_dir() and not work_root.is_symlink(), "paired work directory")
@@ -316,23 +329,66 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None)
         a, b = work_root.resolve(), epoch.root.resolve()
         _require(not a.is_relative_to(b) and not b.is_relative_to(a),
                  "separate development and paired work directories")
+    return state, keys, windows
+
+
+def restore_paired_prefix(chain, *, expected_tip, epochs, work_root, receipt_tips):
+    """Reconstruct original evidence from independently retained terminal registry tips.
+
+    The caller supplies the exact frozen epochs and pinned chain/receipt tips, never
+    balances. Missing pins, orphan stores and open bindings require explicit recovery.
+    Do not derive a trusted receipt tip from the registry being verified, create a
+    replacement store, replay a trial, or automatically repair a possibly sent order.
+    """
+    state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
+    _require(type(receipt_tips) is dict and set(receipt_tips) == set(_ROLES)
+             and all(type(v) is dict for v in receipt_tips.values()), "paired receipt tips")
+    slots = {}
+    for role, key in keys.items():
+        row = state["chains"][key]
+        _require(row["open"] is None, "explicit linked recovery required")
+        slots[role] = {slot["window"]: slot for slot in row["slots"]
+                       if slot["status"] in ("finished", "incident")}
+        _require(set(receipt_tips[role]) == set(slots[role]), "original paired receipt tips")
+    balances = dict.fromkeys(_ROLES, state["genesis"])
+    evidence = {role: {} for role in _ROLES}
+    for index, (epoch, window) in enumerate(zip(epochs, windows, strict=True)):
+        name = window["id"]
+        if not any(name in slots[role] for role in _ROLES):
+            continue
+        design, manifests, policies = _resolve(epoch, balances)
+        for role in _ROLES:
+            slot = slots[role].get(name)
+            if slot is None:
+                continue
+            path = _cell_path(work_root, index, role)
+            _require(path.is_dir() and not path.is_symlink(), "original paired cell location")
+            registry = Registry(path / "cell.grogresearch", design.plan(role))
+            gate = Gate(path / "cell.grogrisk", policies[role])
+            evidence[role][name] = WindowEvidence(
+                registry, manifests[role].key, receipt_tips[role][name], path / "artifacts",
+                gate, epoch.source, epoch.sessions, event_calendar=epoch.event_calendar,
+                segments=epoch.segments, root=epoch.root, max_bytes=epoch.max_bytes)
+            if slot["status"] == "finished":
+                balances[role] = Fraction(slot["cash"])
+    _existing_prefix(chain, expected_tip, state, keys, windows, work_root, evidence)
+    return evidence
+
+
+def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None):
+    """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
+
+    Return the retained chain tip, original evidence and independently reconstructed report.
+    A durable incident blocks only its own suffix; a failed write or open claim must be
+    handled by the explicit recovery APIs before this controller may resume.
+    """
+    state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     if evidence is None:
         evidence = {role: {} for role in _ROLES}
     _require(type(evidence) is dict and set(evidence) == set(_ROLES)
              and all(type(v) is dict for v in evidence.values()), "paired evidence")
     evidence = {role: items.copy() for role, items in evidence.items()}
     _existing_prefix(chain, expected_tip, state, keys, windows, work_root, evidence)
-    # All previously executed cells must be an ordered prefix, ignoring only
-    # descendants explicitly blocked by the original chain. Check before new exposure.
-    unstarted = False
-    for window in windows:
-        for role, key in keys.items():
-            name = window["id"]
-            if name in evidence[role]:
-                _require(not unstarted, "noncontiguous paired execution prefix")
-            elif not any(s["window"] == name and s["status"] == "blocked"
-                         for s in state["chains"][key]["slots"]):
-                unstarted = True
     designs = {}
     tip = expected_tip
     for index, (epoch, window) in enumerate(zip(epochs, windows, strict=True)):

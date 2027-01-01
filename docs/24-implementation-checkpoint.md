@@ -1,5 +1,22 @@
 # Implementation checkpoint — GROG V2
 
+## 1 January 2027 · R1 split-run verification; proceed to R2
+
+Baseline `175b7717ecf61ad9b714d3691b938c66d64ba9aa`. R0's independent consolidated result remains 2,017 passed, 19 optional desktop skips, zero failures. R1 modifies `src/grog/v2/paired_forward.py`, `tests/v2/test_linked_scoring.py` and `tests/v2/test_paired_forward.py` (B3a, [19](19-module-disposition.md) N08 / B3 research runner). No strategy, risk ceiling, venue, dependency or capacity changes. `restore_paired_prefix` reconstructs original evidence using retained receipt tips and the frozen roster; abandoned/open/extra cells fail closed. Existing explicit recovery APIs handle committed terminals.
+
+Owner-reported local verification (locked `.venv`, isolated disk-backed ext4 storage; retained original evidence under `~/data_drive/grog-r1.hfIiaODR`):
+
+| Run | Result | Scope |
+|---|---|---|
+| Initial R1 seven-module pytest invocation | 68 passed, 3 failed in 570.92 s | paired_forward, linked_scoring, linked_forward, linked_recovery, linked_incident, s1_repeat, epoch_continuity |
+| Corrected focused invocation | 3 passed, 7 deselected in 166.38 s | filled_pair, terminal, after-link |
+| Ruff and Git diff checks | Passed | Initial and corrected touched tests |
+| Repeated consolidated R1 invocation | Aborted by owner | No result claimed; not needed to repeat previously exercised unchanged behaviors before R2 |
+
+Two initial failures were test-only `Fraction` versus `Decimal` subtraction; the third reflected a synthetic EOF with unresolved H1 exposure. The original receipt retained the incident and blocked H1 C2 while S1 continued. Original C0 H1 cash 499948/5 (99,989.60), one completed trade; C0 S1 idle. C1 S1 cash 2499842/25 (99,993.68), two completed trades. The positive fixture now predeclares closeout and supplies later executable quotes. No runtime safety check was weakened. The corrected test checks exact fill/fee/cash/risk arithmetic, carried opening/peak/day/week bases, later filled paths, original-store fresh-process restart without writes, and substituted/missing receipt rejection. The asymmetric-incident and early-interruption cases passed in the first run. Retain the failed artifacts as well as the corrected evidence.
+
+R1 implementation can proceed to R2 on this split-run evidence at the owner's direction. **Not a single 71/71 final-tree run, not independent B3a acceptance, and not a verified historical result.** Recheck ordered stash hashes when publishing; aborted or interrupted checks do not constitute PASS. Formal acceptance remains 8/15, G01 DRAFT and V0 open. New changes need impact-based focused tests; consolidate once at R3 on the final tree. See [33](33-b3a-implementation-plan.md) for R2 and remaining restrictions.
+
 ## 1 January 2027 · Independent review and failed regression
 
 GitHub main `1f5896978f20732830018f2d8151530769f1fe2c` differs from the tested `2ad650446264ae4996c323fb6147253aa734bcf5` only in [BM research](13-competitor-research.md). **8/15 accepted through B2d. B3a partial.** Use the [capability matrix](32-v2-reassessment.md) and [Milo sequence](33-b3a-implementation-plan.md). Earlier pending notes describe their own revisions.

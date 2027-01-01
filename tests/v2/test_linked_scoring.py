@@ -42,13 +42,13 @@ GENESIS = Decimal(100000)
 BUDGET = CAPACITY | {"bars": 512, "cycles": 4, "archive_bytes": 524288}
 
 
-def _epoch(events, name):
+def _epoch(events, name, *, flatten_at=None):
     start = events[0].stamp.event_time_ms
     end = (events[-1].stamp.event_time_ms // H + 1) * H
     grid = replace(GRID, expiry_ms=end, identity=replace(GRID.identity, contract_id=name))
     events = tuple(replace(q, grid=grid) for q in events)
     data = b"".join(map(wire, events))
-    sessions = (SessionWindow(start, end, end - 1),)
+    sessions = (SessionWindow(start, end, end - 1 if flatten_at is None else flatten_at),)
     source = source_for(sessions, data=data, grid=grid)
     contract = replace(source.contract, valid_from=start, known_at=start,
                        settlement="variation-v1", fees="aggregate-half-up-v1",
@@ -160,7 +160,7 @@ def _quiet(start):
             for i in range(3)]
 
 
-def test_paired_scored_roll_carries_realized_cash_and_rewarms(tmp_path):
+def _h1_loss_events():
     minutes = 250 * 60
     events = []
     for i in range(minutes + 5):
@@ -169,7 +169,11 @@ def test_paired_scored_roll_carries_realized_cash_and_rewarms(tmp_path):
             bid = 400100
         events.append(replace(tick(i + 1, T10 + i * 60000, bid=bid, ask=bid + 20),
                               bid_size_steps=2, ask_size_steps=2))
-    first = _epoch(events, "C1")
+    return events
+
+
+def test_paired_scored_roll_carries_realized_cash_and_rewarms(tmp_path):
+    first = _epoch(_h1_loss_events(), "C1")
     second = _epoch(_quiet(first[-1].end + 2 * H), "C2")
     chain = _roster(tmp_path, (first, second))
     p1 = _registered_pair(first, dict.fromkeys(ROLES, GENESIS))
