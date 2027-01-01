@@ -1,5 +1,9 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+## R3 independent review continuation (2 January 2027)
+
+Accept the consolidated regression and independently checked synthetic arithmetic; keep R3/B3a independent acceptance pending. Use dependency order: R3-A authenticated torn-checkpoint recovery (candidate in [24](24-implementation-checkpoint.md), native tests pending); R3-B combined bounded recovery/protection/market freshness/risk continuity and single-writer halt; R3-C original evidence reconciliation with exact exclusions and reviewer decision; then eligible same-study B3a comparisons/economics only within existing authority. The 72-cell fixture is not a complete 84-cell fold or the 672-cell G01 roster. Include all 12 stressed rejections in attempt accounting. Preserve frozen parameters, nine insufficient criteria, G01 draft, V0 open and the 72-cell ceiling. Do not shard, release a holdout, connect a feed or venue, or make a qualification claim. Actual qualifying study provenance requires real source, environment, lock, configuration and input pins; illustrative fixture pins are not that evidence.
+
 ## R2 · Existing evidence crosswalk and remaining gaps (1 January 2027)
 
 Use the R0 passing baseline and R1 split-run evidence in [24](24-implementation-checkpoint.md); do not repeat unchanged checks at every editing step. Run the changed behavior and immediately affected interactions; R3 independently consolidates the complete final tree. The following is a source/test crosswalk, not a claim that every item was executed in one study or that B3a is accepted.

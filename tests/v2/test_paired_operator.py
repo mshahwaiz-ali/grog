@@ -1,8 +1,10 @@
 """Cold synthetic plan execution and independently pinned checkpoint inspection."""
 
 import json
+import stat
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
@@ -323,6 +325,126 @@ def test_cli_boundary_evidence_has_ordered_original_pins(tmp_path):
     assert result["checkpoint"] == previous
 
 
+def _interrupt_checkpoint_write(monkeypatch, target, fault):
+    """Interrupt the actual create/write/flush/sync path of one checkpoint."""
+    original = paired_operator._write_record
+    fdopen = paired_operator.os.fdopen
+    fsync = paired_operator.os.fsync
+
+    @contextmanager
+    def broken_stream(fd, mode):
+        with fdopen(fd, mode) as stream:
+            def write(raw):
+                if fault == "created":
+                    raise OSError("checkpoint fault after creation")
+                if fault in ("partial", "short"):
+                    written = stream.write(raw[:len(raw) // 2])
+                    stream.flush()
+                    if fault == "partial":
+                        raise OSError("checkpoint fault after partial write")
+                    return written
+                return stream.write(raw)
+
+            def flush():
+                stream.flush()
+                if fault == "flushed":
+                    raise OSError("checkpoint fault after flush")
+
+            yield SimpleNamespace(write=write, flush=flush, fileno=stream.fileno)
+
+    def broken_sync(fd):
+        directory = stat.S_ISDIR(paired_operator.os.fstat(fd).st_mode)
+        if fault == ("directory_sync" if directory else "file_sync"):
+            raise OSError("checkpoint fault during sync")
+        return fsync(fd)
+
+    def fail(destination, raw):
+        if destination != target:
+            return original(destination, raw)
+        with monkeypatch.context() as patch:
+            patch.setattr(paired_operator.os, "fdopen", broken_stream)
+            patch.setattr(paired_operator.os, "fsync", broken_sync)
+            return original(destination, raw)
+
+    monkeypatch.setattr(paired_operator, "_write_record", fail)
+
+
+@pytest.mark.parametrize("fault", [
+    "created", "partial", "short", "flushed", "file_sync", "directory_sync",
+])
+def test_torn_checkpoint_publication_reconciles_original_link(tmp_path, monkeypatch, fault):
+    _, path, work, pin = _plan(tmp_path)
+    observed, boundaries = [], []
+    target = work / "checkpoints/001.json"
+    with monkeypatch.context() as patch:
+        _interrupt_checkpoint_write(patch, target, fault)
+        with pytest.raises(OSError, match="checkpoint fault|short record write"):
+            paired_operator.start(path, expected_sha256=pin, work_root=work,
+                                  announce=observed.append, announce_boundary=boundaries.append)
+    prior, = observed
+    bound, receipt, linked = boundaries
+    assert bound["event"] == "bound" and linked["event"] == "linked"
+    original = target.read_bytes()
+    expected = paired_operator._bytes(dict(
+        schema="synthetic-paired-checkpoint-v1", plan_sha256=pin,
+        chain_tip=linked["chain_tip"], receipt_tips=linked["receipt_tips"], ordinal=1))
+    assert expected.startswith(original)
+    torn = fault in ("created", "partial", "short")
+    assert (original != expected) is torn
+    assert (original == b"") is (fault == "created")
+    health = paired_operator.status(work, expected_sha256=pin)
+    assert health["observed_incomplete_checkpoints"] == int(torn)
+    assert health["reconciliation_required"] is (True if torn else None)
+    assert not health["integrity_verified"] and not health["writer_active"]
+    cell = _tree_bytes(work / "000-H1")
+    chain = (work / "chain.sqlite").read_bytes()
+    checkpoint = work / "checkpoints/000.json"
+    options = dict(expected_sha256=prior["sha256"], chain_tip=linked["chain_tip"],
+                   role=receipt["role"], window=receipt["window"],
+                   terminal_tip=receipt["registry_tip"])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("checkpoint reconciliation entered execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    monkeypatch.setattr(trial_run, "_execute_linked", forbidden)
+    with pytest.raises(ValueError):
+        paired_operator.reconcile_checkpoint(
+            work, checkpoint, **(options | {"terminal_tip": "0" * 64}))
+    assert target.read_bytes() == original
+    assert not list(target.parent.glob("*.torn"))
+    retained = [original] if torn else []
+    if fault == "partial":
+        # A second failed publication must retain the first artifact and remain retryable.
+        with monkeypatch.context() as patch:
+            _interrupt_checkpoint_write(patch, target, "created")
+            with pytest.raises(OSError, match="checkpoint fault after creation"):
+                paired_operator.reconcile_checkpoint(work, checkpoint, **options)
+        retained.append(b"")
+        assert target.read_bytes() == b""
+        assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]
+        assert [p.read_bytes() for p in target.parent.glob("*.torn")] == [original]
+    repaired = paired_operator.reconcile_checkpoint(work, checkpoint, **options)
+    assert repaired["state"] == "CHECKPOINT_RECONCILED_STOPPED"
+    assert not repaired["entry_enabled"] and not repaired["qualified"]
+    assert target.read_bytes() == expected
+    assert sorted(p.read_bytes() for p in target.parent.glob("*.torn")) == sorted(retained)
+    assert _tree_bytes(work / "000-H1") == cell
+    assert (work / "chain.sqlite").read_bytes() == chain
+    assert not (work / "000-S1").exists() and not (work / "result.json").exists()
+    health = paired_operator.status(work, expected_sha256=pin)
+    assert health["halt_requested"] and not health["writer_active"]
+    assert health["observed_incomplete_checkpoints"] == 0
+    assert health["reconciliation_required"] is None and not health["integrity_verified"]
+    assert paired_operator.inspect(
+        work, target, expected_sha256=repaired["checkpoint"]["sha256"]) == repaired["report"]
+    before = _tree_bytes(tmp_path)
+    assert paired_operator.reconcile_checkpoint(work, checkpoint, **options) == repaired
+    assert _tree_bytes(tmp_path) == before
+    with pytest.raises(FileExistsError):
+        paired_operator.start(path, expected_sha256=pin, work_root=work)
+
+
 def test_checkpoint_reconciliation_after_link_and_storage_failure(tmp_path, monkeypatch):
     _, path, work, pin = _plan(tmp_path)
     original = paired_operator._write_record
@@ -385,7 +507,9 @@ def test_checkpoint_reconciliation_after_link_and_storage_failure(tmp_path, monk
     assert _tree_bytes(tmp_path) == before
 
 
-def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, monkeypatch):
+@pytest.mark.parametrize("torn_checkpoint", [False, True])
+def test_unfinished_filled_claim_recovery_contains_original_exposure(
+        tmp_path, monkeypatch, torn_checkpoint):
     _, path, work, pin = _plan(
         tmp_path, streams=(lambda _: _h1_loss_events(), _quiet, _quiet))
     observed, boundaries, original = [], [], {}
@@ -450,9 +574,33 @@ def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, m
     assert view.protected == original["view"].protected
     assert view.stop == original["view"].stop and view.unknown
     assert not (work / "000-S1").exists()
-    contained = paired_operator.recover(
-        work, checkpoint, terminal_tip=resolved["receipt_tip"], kind="incident", **options)
-    assert contained["state"] == "RECOVERED_STOPPED" and contained["report"]["incident"]
+    if torn_checkpoint:
+        target = work / "checkpoints/001.json"
+        links = []
+        with monkeypatch.context() as patch:
+            _interrupt_checkpoint_write(patch, target, "partial")
+            with pytest.raises(OSError, match="checkpoint fault after partial write"):
+                paired_operator.recover(
+                    work, checkpoint, terminal_tip=resolved["receipt_tip"], kind="incident",
+                    announce_boundary=links.append, **options)
+        linked, = links
+        torn = target.read_bytes()
+        assert torn and linked["event"] == "linked"
+        assert gate.status() == status
+        assert_no_new_dispatch(original["execution"], read_execution(gate.path))
+        original_cell = _tree_bytes(work / "000-H1")
+        contained = paired_operator.reconcile_checkpoint(
+            work, checkpoint, terminal_tip=resolved["receipt_tip"],
+            **(options | {"chain_tip": linked["chain_tip"]}))
+        assert contained["state"] == "CHECKPOINT_RECONCILED_STOPPED"
+        assert _tree_bytes(work / "000-H1") == original_cell
+        assert [p.read_bytes() for p in target.parent.glob("*.torn")] == [torn]
+        assert Lifecycle(gate, original["token"]).view() == view
+    else:
+        contained = paired_operator.recover(
+            work, checkpoint, terminal_tip=resolved["receipt_tip"], kind="incident", **options)
+        assert contained["state"] == "RECOVERED_STOPPED"
+    assert contained["report"]["incident"]
     assert contained["report"]["paths"]["H1"]["performance"] is None
     assert gate.status() == status and not (work / "000-S1").exists()
     assert_no_new_dispatch(original["execution"], read_execution(gate.path))

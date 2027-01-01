@@ -13,6 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 from grog.domain.ids import canonical_json
 from grog.v2.account_chain import ChainLog, make_template
@@ -55,34 +56,77 @@ def _bytes(body):
     return (canonical_json(body) + "\n").encode("ascii")
 
 
-def _read_record(path, expected_sha256, limit):
-    _pin(expected_sha256)
+@contextmanager
+def _record_stream(path, limit, *, allow_empty=False):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
+        minimum = 0 if allow_empty else 1
         _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-                 and 0 < info.st_size <= limit, "record file")
+                 and minimum <= info.st_size <= limit, "record file")
         raw = stream.read(limit + 1)
-    _require(len(raw) == info.st_size and sha256(raw).hexdigest() == expected_sha256,
-             "record digest mismatch")
+        _require(len(raw) == info.st_size, "record digest mismatch")
+        yield stream, raw
+
+
+def _read_record(path, expected_sha256, limit):
+    _pin(expected_sha256)
+    with _record_stream(path, limit) as (_, raw):
+        _require(sha256(raw).hexdigest() == expected_sha256, "record digest mismatch")
     body = json.loads(raw)
     _require(type(body) is dict and _bytes(body) == raw, "noncanonical record")
     return body, raw
+
+
+def _sync_directory(path):
+    parent = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
 
 
 def _write_record(path, raw):
     """Create once; retain any interrupted output, never overwrite or delete it."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
+        if stream.write(raw) != len(raw):
+            raise OSError("short record write")
         stream.flush()
         os.fsync(stream.fileno())
-    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(parent)
-    finally:
-        os.close(parent)
+    _sync_directory(path.parent)
     return sha256(raw).hexdigest()
+
+
+def _reconcile_checkpoint_record(path, raw):
+    """Retain a torn prefix; never accept unrelated or overwritten evidence."""
+    pin = sha256(raw).hexdigest()
+    if path.exists() or path.is_symlink():
+        with _record_stream(path, MAX_CHECKPOINT_BYTES, allow_empty=True) as (stream, found):
+            _require(raw.startswith(found), "record digest mismatch")
+            os.fsync(stream.fileno())
+        if found == raw:
+            _sync_directory(path.parent)
+            return pin
+        # The caller owns the exclusive run lease and has authenticated the link.
+        retained = path.with_name(f"{path.stem}-{sha256(found).hexdigest()}-{uuid4().hex}.torn")
+        _require(not retained.exists() and not retained.is_symlink(), "checkpoint evidence collision")
+        path.rename(retained)
+    # The same-directory rename must be durable before creating the replacement.
+    # Also sync on a retry after a previous rename or directory-sync failure.
+    _sync_directory(path.parent)
+    return _write_record(path, raw)
+
+
+def _observed_checkpoint_complete(path):
+    """Local readability only; this is not an independently pinned checkpoint."""
+    try:
+        with _record_stream(path, MAX_CHECKPOINT_BYTES) as (_, raw):
+            body = json.loads(raw)
+        return (type(body) is dict and body.get("schema") == "synthetic-paired-checkpoint-v1"
+                and _bytes(body) == raw)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
 
 
 def _directory(path):
@@ -317,14 +361,18 @@ def status(work_root, *, expected_sha256):
         admitted = sum(p.name.startswith("admitted-") and p.suffix == ".json"
                        for p in control.iterdir())
     checkpoints = _directory(work_root / "checkpoints")
-    observed = sum(p.suffix == ".json" for p in checkpoints.iterdir())
+    records = tuple(p for p in checkpoints.iterdir() if p.suffix == ".json")
+    observed = len(records)
+    incomplete = sum(not _observed_checkpoint_complete(p) for p in records)
     return dict(schema="synthetic-paired-status-v1", mode="OFFLINE",
                 plan_sha256=expected_sha256, account=body["header"]["account"],
                 writer_active=active, halt_requested=halted, observed_admissions=admitted,
                 observed_checkpoints=observed, planned_cells=2 * len(body["epochs"]),
                 exposure_verified=False, integrity_verified=False,
                 observed_checkpoint_count_mismatch=(observed != admitted + 1),
-                reconciliation_required=True if not active and observed != admitted + 1 else None,
+                observed_incomplete_checkpoints=incomplete,
+                reconciliation_required=(
+                    True if not active and (observed != admitted + 1 or incomplete) else None),
                 entry_enabled=False, qualified=False)
 
 
@@ -340,9 +388,8 @@ def _retain_checkpoint(work, plan_sha256, tip, pins, *, allow_existing=False):
     path = work / "checkpoints" / f"{ordinal:03d}.json"
     raw = _bytes(record)
     _require(len(raw) <= MAX_CHECKPOINT_BYTES, "checkpoint capacity")
-    if allow_existing and (path.exists() or path.is_symlink()):
-        pin = sha256(raw).hexdigest()
-        _read_record(path, pin, MAX_CHECKPOINT_BYTES)
+    if allow_existing:
+        pin = _reconcile_checkpoint_record(path, raw)
     else:
         pin = _write_record(path, raw)
     return dict(path=str(path), sha256=pin, chain_tip=tip, ordinal=ordinal)
@@ -517,7 +564,7 @@ def recover(work_root, checkpoint_path, *, expected_sha256, chain_tip, role, win
 
 def reconcile_checkpoint(work_root, checkpoint_path, *, expected_sha256, chain_tip,
                          role, window, terminal_tip):
-    """Reconstruct a missing checkpoint from one independently pinned existing link."""
+    """Reconstruct a missing or torn checkpoint from one independently pinned existing link."""
     _directory(work_root)
     with lease(work_root):
         record, epochs, chain = _checkpoint_context(work_root, checkpoint_path, expected_sha256)
