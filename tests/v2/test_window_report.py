@@ -39,6 +39,15 @@ def test_window_reconciles_actual_fills_marks_and_periods(tmp_path, partial, clo
     result = found["performance"]
     assert result["period_coverage"] == "flat boundaries"
     trip, = body["trips"]
+    observed = result["trip_diagnostics"]
+    net = Fraction(trip["gross"]) - Fraction(trip["costs"])
+    assert observed["trips"] == 1 and observed["winning_trips"] == int(net > 0)
+    assert Fraction(observed["net_wins"]) == max(net, 0)
+    assert Fraction(observed["net_losses"]) == max(-net, 0)
+    assert Fraction(observed["sum_r"]) == net / Fraction(trip["initial_risk"])
+    assert observed["observed_marks"] == body["marks"]["count"]
+    assert {k: v for k, v in observed["observed_breaches"].items() if v} == (
+        body["breached_mark_counts"])
     session, = result["sessions"]
     for key in ("gross", "fees", "net", "turnover"):
         assert session[key] == result["totals"][key] == body["economics"][key]
@@ -70,6 +79,10 @@ def test_multi_session_idle_with_explicit_risk_calendar(tmp_path):
     assert all(row["opening"] == row["closing"] == "100000" and row["mark_count"] == 0
                for row in result["sessions"])
     assert result["tail"]["sessions"] == 2 and result["tail"]["mean_loss"] is None
+    observed = result["trip_diagnostics"]
+    assert observed["trips"] == observed["observed_marks"] == 0
+    assert observed["net_wins"] == observed["net_losses"] == observed["sum_r"] == "0"
+    assert not any(observed["observed_breaches"].values())
 
 
 @pytest.mark.parametrize("changes,outcome,reason", [
@@ -87,6 +100,11 @@ def test_flat_loss_is_not_discarded(tmp_path, changes, outcome, reason):
     assert result["outcome"] is outcome and result["reason"] == reason
     assert result["performance"]["totals"]["net"] == body["economics"]["net"]
     assert Fraction(result["performance"]["totals"]["net"]) < 0
+    observed = result["performance"]["trip_diagnostics"]
+    assert observed["trips"] == len(body["trips"])
+    assert Fraction(observed["net_losses"]) > Fraction(observed["net_wins"])
+    assert observed["loss_excess_total"] == str(sum(
+        (Fraction(x) for x in body["loss_over_initial_risk"]), Fraction(0)))
     assert result["performance"]["days"] is result["performance"]["weeks"] is None
 
 

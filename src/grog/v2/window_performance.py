@@ -263,6 +263,7 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
         _verify_claim,
         read_receipt,
     )
+    from grog.v2.trip_diagnostics import trip_diagnostics
 
     receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
     plan = registry.plan
@@ -298,7 +299,8 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
                      if s.start < window.end and s.end > window.start)
     day_counts = Counter(pair[0] for pair in periods) if periods else None
     week_counts = Counter(pair[1] for pair in periods) if periods else None
-    cycles, marks = (), ()
+    cycles, marks, trips = (), (), ()
+    breaches = Counter()
     cash = opening
     uri = gate.path.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db, db:
@@ -337,7 +339,8 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
             _require(history.cycles and history.cycles[-1].closed.proof.token == life.token
                      and life._closed_cycle(db, history.cycles[-1].closed.proof)
                      == history.cycles[-1].closed, "performance archive tail")
-            _require([_trip(t) for t in _flows(policy, history)] == body["trips"],
+            trips = _flows(policy, history)
+            _require([_trip(t) for t in trips] == body["trips"],
                      "performance archived economics")
             cash = history.cash
             _require(cash == Fraction(body["cash"]), "performance archived cash")
@@ -353,9 +356,12 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
             ):
                 row = json.loads(raw)
                 tip = _digest([tip, at, mark_payload(row, bind_reasons=False)])
+                breaches.update(row[-1])
                 found.append((at, Fraction(row[8]) * Fraction(policy.book.quantum)))
             _require(tip == body["marks"]["tip"] and len(found) == body["marks"]["count"],
                      "performance marked path")
+            _require(dict(breaches) == body.get("breached_mark_counts"),
+                     "performance mark breach counts")
             marks = tuple(found)
     performance = summarize_window(window.start, window.end, opening, cash, policy.book.tick_value,
                                    selected, cycles, marks, day_counts=day_counts,
@@ -363,6 +369,11 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
     if "economics" in body:
         _require(all(performance["totals"][k] == body["economics"][k]
                      for k in ("gross", "fees", "net", "turnover")), "performance total mismatch")
+    diagnostics = trip_diagnostics(trips, len(marks), breaches)
+    _require(diagnostics["trips"] == performance["totals"]["trips"]
+             and Fraction(diagnostics["net_wins"]) - Fraction(diagnostics["net_losses"])
+             == Fraction(performance["totals"]["net"]), "performance trip diagnostics")
+    performance["trip_diagnostics"] = diagnostics
     report = result | dict(coverage="verified flat terminal", performance=performance,
                            currency=policy.book.contract.account_currency,
                            carried=carry is not None)

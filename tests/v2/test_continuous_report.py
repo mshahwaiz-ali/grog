@@ -98,3 +98,9 @@ def test_flat_halted_loss_remains_financial_evidence(tmp_path):
     assert Fraction(report["performance"]["net"]) < 0
     assert report["performance"]["risk_ratios"]["sharpe"] is None
     assert report["windows"][0]["eligibility"]["coverage"] == "unavailable"
+    missing = continuous_report(log, expected_tip=log.tip(), strategy=strategy,
+                                scenario="BASE", evidence={})
+    assert missing["incident"] and not missing["continuity_verified"]
+    assert missing["performance"] is None
+    assert missing["windows"][0]["status"] == "recorded halt; missing original evidence"
+    assert missing["windows"][0]["reason"] == body["reason"]

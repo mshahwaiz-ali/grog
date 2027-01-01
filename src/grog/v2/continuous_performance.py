@@ -224,6 +224,10 @@ def continuous_report(chain, *, expected_tip, strategy, scenario, evidence):
         elif binding:
             row["status"] = "missing original evidence"
         if name not in evidence:
+            if terminal is not None and terminal[1]["halted"] is True:
+                row.update(status="recorded halt; missing original evidence",
+                           reason=terminal[1]["reason"])
+                incident = True
             stopped = True
             continue
         _require(not stopped and binding is not None and not blocked,

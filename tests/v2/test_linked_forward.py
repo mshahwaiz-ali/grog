@@ -226,6 +226,18 @@ def test_two_closed_entries_carry_one_account(tmp_path):
     assert curve["qualified"] is False and curve["cash"] == body["cash"]
     assert curve["cash"] != "100000"
 
+    from grog.v2.window_performance import performance_report
+
+    options = {k: args[k] for k in ("artifacts", "gate", "source", "sessions")}
+    report = performance_report(args["registry"], args["attempt"], expected_tip=receipt.tip,
+                                **options)
+    observed = report["performance"]["trip_diagnostics"]
+    nets = [Fraction(t["gross"]) - Fraction(t["costs"]) for t in body["trips"]]
+    assert observed["trips"] == 2
+    assert Fraction(observed["net_wins"]) == sum(max(net, 0) for net in nets)
+    assert Fraction(observed["net_losses"]) == sum(max(-net, 0) for net in nets)
+    assert observed["holding_ms"] == sum(t["exit_ms"] - t["entry_ms"] for t in body["trips"])
+
 
 def test_open_binding_runs_once_and_a_started_gate_is_not_sent_again(tmp_path, monkeypatch):
     quote, args = setup(tmp_path / "cell", checked=True, closeout=True, phase=Phase.FORWARD,

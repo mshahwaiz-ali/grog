@@ -16,6 +16,7 @@ from grog.v2.continuous_performance import WindowEvidence
 from grog.v2.evaluation import Stress
 from grog.v2.fold_inference import InferenceDesign
 from grog.v2.scenario_inference import ScenarioDesign, scenario_report
+from grog.v2.study_criteria import study_criteria_report
 from grog.v2.trial_run import run_linked_forward
 
 
@@ -69,8 +70,22 @@ def test_registered_continuous_stress_keeps_each_accounts_actual_cash(tmp_path):
                               previous=prepared[2].contract)
         evidence[strategy, case.value] = {"first": original, "second": later}
     options = dict(expected_tip=log.tip(), design=design)
-    result = scenario_report(log, **options, evidence=evidence)
+    assessment = study_criteria_report(log, **options, evidence=evidence)
+    result = assessment["scenario"]
     primary = result["base"]["paths"][0]["path"]
+    criteria = {row["criterion"]: row for row in assessment["criteria"]}
+    assert assessment["verdict"] == "REJECT" and not assessment["qualified"]
+    assert not assessment["holdout_access_authorized"]
+    assert assessment["first_failed"] == "positive_expectancy"
+    assert criteria["minimum_trips"]["status"] == "insufficient"
+    assert criteria["positive_lower_bounds"]["status"] == "insufficient"
+    assert criteria["net_profit_factor"]["status"] == "not_met"
+    assert criteria["h1_stress_roster"]["observed"]["scored"] == 3
+    assert criteria["h1_stress_roster"]["observed"]["expected"] == 36
+    metrics = assessment["observed_paths"][0]["metrics"]
+    assert metrics["trips"] == 2 and metrics["net"] == primary["performance"]["net"]
+    assert metrics["profit_factor"] == "0" and metrics["hit_rate"] == "0"
+
     assert primary["performance"]["totals"]["trips"] == 2
     assert result["verdict"] == "INSUFFICIENT" and not result["qualified"]
     assert result["ranking"] is None and not result["adjacent_grid"]["complete"]
@@ -86,7 +101,10 @@ def test_registered_continuous_stress_keeps_each_accounts_actual_cash(tmp_path):
         assert comparison["opportunity_net"] is None
     assert result["base_zero_risk_day"]["intervals"] is None
     missing = evidence | {(strategy, "SEVERE"): {"first": evidence[strategy, "SEVERE"]["first"]}}
-    partial = scenario_report(log, **options, evidence=missing)["stress"][-1]
+    prefix = study_criteria_report(log, **options, evidence=missing)
+    partial = prefix["scenario"]["stress"][-1]
+    assert prefix["observed_paths"][-1]["metrics"]["scope"] == "verified prefix"
+    assert prefix["observed_paths"][-1]["metrics"]["trips"] == 1
     assert not partial["path"]["continuity_verified"]
     assert partial["comparison"]["net_difference"] is None
     assert partial["path"]["performance"]["totals"]["trips"] == 1
