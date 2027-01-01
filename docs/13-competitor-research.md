@@ -41,3 +41,19 @@ No proprietary algorithm copied; no product-level return, drawdown or live-accou
 ### Framework decision rationale
 
 LEAN documents customizable fill/slippage/fee/buying-power and settlement models, explicitly warning that defaults assume liquid markets. NautilusTrader documents shared live/backtest components and independent startup/runtime reconciliation. Both offer engineering cross-checks, not proof that their default simulators match a PMEX contract. Completed T0 selected the GROG-owned execution/accounting path based on tested failures, not language preference. Retain NautilusTrader as isolated comparator. Reconsider alternatives only on new measured correctness, adapter and maintenance evidence. See [25](25-t0-evaluation.md). Current repository has no verified native PMEX execution adapter.
+
+## BM Trading gold EA review · 1 January 2027
+
+The [catalogue](https://bmtrading.de/en/expert-advisors/) distributes compiled MT5 programs. Strategy Tester access is free. Running the free editions on charts requires a qualifying linked account. GROG can independently test a publicly described trading idea with its own simulator and risk controls. This review proposes no EA installation or broker integration.
+
+| EA | Research decision |
+|---|---|
+| Range Breakout | Queue one independent session-range hypothesis after the first study. A fixed intraday observation window tests time-of-day structure beyond G01's rolling H1 breakout. |
+| ATR Candle Breakout | Defer. The seller reports only 91 gold trades and a profit factor of 1.10. |
+| Ninja Turtle Scalper | Defer. A shorter-horizon Donchian breakout overlaps the existing breakout family and needs finer execution evidence. |
+| The Fisherman | Defer. GROG already has a trend-pullback comparator in S1. |
+| Go Long and Turnaround Tuesday | Omit from the gold backlog. The published use case and reported trades concern equity indices. |
+
+The seller's [account breakdown through 17 December 2026](https://bmtrading.de/en/track-record/) attributes 635 closed XAUUSD trades, €39,070 net, a 54.3% win rate and a profit factor of 1.42 to Range Breakout. This was the strongest reported market for that EA on one account. Settings, sizing and execution were specific to that account. The figures exclude open positions at cutoff. The linked Myfxbook record was unavailable for independent inspection during this review. Gold-specific equity drawdown and transferability to GROG's target contract remain unknown.
+
+For a later study, preregister one session window against the target contract calendar (including daylight-saving transitions), range construction, entry expiry, opposite-order cancellation and exit rules. Replay executable bid/ask quotes with gaps, slippage and fees; account for both orders becoming executable before cancellation. Compare against cash and the existing breakout on common dates at matched risk. Give the study its own untouched sample under [the validation protocol](08-validation.md). The [first study](21-first-study.md) retains its original confirmatory rule.
