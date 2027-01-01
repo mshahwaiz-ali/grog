@@ -1,5 +1,9 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · R3-B combined operational scenario (test candidate)
+
+Build on the verified R3-A runtime without changing it. New native test starts with a real synthetic H1 loss and a later carried protected H1 fill; injects a replacement request, observation timeout and explicit replacement rejection through existing lifecycle APIs; tests competing CLI recovery refusal under the original writer lease and persistent halt. Interrupt actual recovery artifact creation after native risk containment, then retry the original pinned claim, interrupt checkpoint publication and authenticate stopped repair. Require unchanged original position, protection, cash, dispatch facts, carry, daily/weekly bases and peak, no reduction fill invented, no admission of a later cell, preservation of original prior cells and incident evidence, and cold read-only inspection. The replacement reports are deliberately injected synthetic observations, not venue behavior or a demonstration that a strategy produced that replacement. Candidate native execution is pending; no independent operational sign-off, actual power loss, external execution, risk threshold or acceptance change.
+
 ## 2 January 2027 · R3-A native verification passed
 
 Owner-local [b0de84b](https://github.com/mshahwaiz-ali/grog/commit/b0de84bf278c1b897cd02706375fb10957e002b1): touched-file Ruff PASS; `tests/v2/test_paired_operator.py` **26 passed in 30.47 s**, zero reported failures. Retained logs: `~/data_drive/test-evidence/grog/r3a.SN0O8hKa`. Disk-backed ext4 reported 144G available, 13,757,618 free inodes. Owner wrapper compared ordered stash hashes with no reported difference; original local logs and native artifacts have not been independently reopened. This verifies R3-A on the stated source tree, not actual power-loss durability, cross-release migration or independent R3 sign-off. No runtime changes in this evidence entry.

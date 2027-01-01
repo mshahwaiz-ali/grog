@@ -1,23 +1,24 @@
 """Cold synthetic plan execution and independently pinned checkpoint inspection."""
 
 import json
+import sqlite3
 import stat
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
-from execution_evidence import assert_no_new_dispatch, read_execution
+from execution_evidence import assert_no_new_dispatch, read_execution, refuse_another_reserve
 from test_linked_scoring import _h1_loss_events, _quiet
-from test_paired_forward import _configuration, _tree_bytes
+from test_paired_forward import _configuration, _later_h1, _tree_bytes
 
 from grog.v2 import paired_forward, paired_operator, trial_run
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
-from grog.v2.lifecycle import Lifecycle
+from grog.v2.lifecycle import Action, Lifecycle, Report
 
 
 def _plan(tmp, *, incident=False, streams=None):
@@ -644,3 +645,170 @@ def test_unfinished_filled_claim_recovery_contains_original_exposure(
     assert all(row["status"] == "blocked"
                for row in contained["report"]["paths"]["H1"]["windows"][1:])
     assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]
+
+
+def test_combined_operational_recovery_preserves_carried_risk(tmp_path, monkeypatch):
+    """One carried, protected H1 position across market, storage and operator faults."""
+    _, plan, work, pin = _plan(
+        tmp_path, streams=(lambda _: _h1_loss_events(), _later_h1, _quiet))
+    observed, boundaries, original = [], [], {}
+    active = work / "001-H1"
+    quote = Lifecycle.quote
+
+    def controls(gate):
+        uri = gate.path.resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            return db.execute(
+                "SELECT peak,daily_base,weekly_base,carried FROM control WHERE id=1"
+            ).fetchone()
+
+    def unchanged_exposure(before, after):
+        for name in ("position", "protected", "stop", "filled", "cash"):
+            assert getattr(after, name) == getattr(before, name)
+
+    def interrupt(self, *args, **kwargs):
+        view = quote(self, *args, **kwargs)
+        if self.gate.path.parent != active or not view.position:
+            return view
+        assert view.protected == abs(view.position) and view.stop and not view.unknown
+        carry = self.gate.carried()
+        assert carry is not None and 0 < carry.cash < carry.peak
+        bases = controls(self.gate)
+        assert bases[0] >= carry.peak
+        assert bases[1:3] == (carry.daily_base, carry.weekly_base)
+        initial = read_execution(self.gate.path)
+        now = max(view.at, initial["clock"], *(row[2] for row in initial["quotes"]))
+        stop = view.stop + (1 if view.position > 0 else -1)
+        requested = self.apply(Report(
+            self.token, view.watermark + 1, now, Action.REPLACE_REQUEST, stop=stop))
+        assert requested.replacement == stop
+        unchanged_exposure(view, requested)
+        stale = self.supervise_clock(now + self.gate.policy.max_age + 1)
+        assert stale.reduce_at is not None and self.gate.status().halted
+        unchanged_exposure(view, stale)
+        rejected = self.apply(Report(
+            self.token, stale.watermark + 1, max(stale.at, now + self.gate.policy.max_age + 1),
+            Action.REPLACE_REJECTED))
+        assert rejected.breach and rejected.replacement is None
+        unchanged_exposure(view, rejected)
+        evidence = read_execution(self.gate.path)
+        assert_no_new_dispatch(
+            initial | {"reports": evidence["reports"]}, evidence)
+        assert controls(self.gate) == bases
+        prior, bound = observed[-1], boundaries[-1]
+        assert prior["ordinal"] == 2
+        assert (bound["event"], bound["role"], bound["window"]) == ("bound", "H1", "C1")
+        health, _ = _cli("status", work, "--sha256", pin)
+        assert health["writer_active"] and not health["halt_requested"]
+        before = _tree_bytes(work)
+        competitor = subprocess.run(
+            [sys.executable, "-B", "-S", "-m", "grog.v2.paired_operator",
+             "resolve-claim", str(work), prior["path"], "--sha256", prior["sha256"],
+             "--chain-tip", bound["chain_tip"], "--role", "H1", "--window", "C1",
+             "--registry-tip", bound["registry_tip"]],
+            capture_output=True, text=True, timeout=60)
+        assert competitor.returncode == 1
+        assert "Offline paired operation blocked" in competitor.stderr
+        assert _tree_bytes(work) == before
+        stopped, _ = _cli("halt", work, "--sha256", pin)
+        assert stopped["halt_requested"] and not stopped["flat_verified"]
+        original.update(gate=self.gate, token=self.token, view=rejected, evidence=evidence,
+                        bases=bases, carry=carry, prior=prior, bound=bound)
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Lifecycle, "quote", interrupt)
+        with pytest.raises(InterruptedError):
+            paired_operator.start(plan, expected_sha256=pin, work_root=work,
+                                  announce=observed.append, announce_boundary=boundaries.append)
+
+    gate = original["gate"]
+    prior, bound = original["prior"], original["bound"]
+    checkpoint = work / "checkpoints/002.json"
+    options = dict(expected_sha256=prior["sha256"], chain_tip=bound["chain_tip"],
+                   role="H1", window="C1")
+    claim, = tuple(active.glob(".*.claim"))
+    claim_bytes = claim.read_bytes()
+    prior_cells = {name: _tree_bytes(work / name) for name in ("000-H1", "000-S1")}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("combined recovery entered execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    monkeypatch.setattr(trial_run, "_execute_linked", forbidden)
+
+    def no_artifact_storage(*args, **kwargs):
+        assert kwargs["dir"] == active / "artifacts"
+        raise OSError("synthetic recovery artifact storage fault")
+
+    # Native recovery has already contained risk before opening its artifact output.
+    with monkeypatch.context() as patch:
+        patch.setattr(trial_run, "NamedTemporaryFile", no_artifact_storage)
+        with pytest.raises(OSError, match="recovery artifact storage fault"):
+            paired_operator.resolve_claim(
+                work, checkpoint, registry_tip=bound["registry_tip"], **options)
+
+    failed = read_execution(gate.path)
+    assert_no_new_dispatch(original["evidence"], failed)
+    assert failed["outbox_state"] == "UNKNOWN" and failed["reserved"] > 0
+    for name in ("reserved", "notional", "margin"):
+        assert failed[name] >= original["evidence"][name]
+    assert controls(gate) == original["bases"] and gate.carried() == original["carry"]
+    life = Lifecycle(gate, original["token"])
+    unknown = life.view()
+    assert unknown.unknown and unknown.breach
+    unchanged_exposure(original["view"], unknown)
+    refuse_another_reserve(gate, failed)
+    assert claim.read_bytes() == claim_bytes
+    assert not claim.with_suffix(".prepared").exists()
+    assert not (work / "checkpoints/003.json").exists()
+    assert not (work / "001-S1").exists()
+
+    resolved, _ = _cli(
+        "resolve-claim", work, checkpoint, "--sha256", prior["sha256"],
+        "--chain-tip", bound["chain_tip"], "--role", "H1", "--window", "C1",
+        "--registry-tip", bound["registry_tip"])
+    assert resolved["state"] == "RECEIPT_READY_STOPPED" and resolved["outcome"] == "FAILED"
+    status = gate.status()
+    assert status.halted and status.state == "UNKNOWN" and status.attempts == 1
+    assert_no_new_dispatch(original["evidence"], read_execution(gate.path))
+    assert controls(gate) == original["bases"] and gate.carried() == original["carry"]
+
+    target = work / "checkpoints/003.json"
+    links = []
+    with monkeypatch.context() as patch:
+        _interrupt_checkpoint_write(patch, target, "partial")
+        with pytest.raises(OSError, match="checkpoint fault after partial write"):
+            paired_operator.recover(
+                work, checkpoint, terminal_tip=resolved["receipt_tip"], kind="incident",
+                announce_boundary=links.append, **options)
+    linked, = links
+    torn = target.read_bytes()
+    original_cell = _tree_bytes(active)
+    chain = (work / "chain.sqlite").read_bytes()
+    repaired = paired_operator.reconcile_checkpoint(
+        work, checkpoint, terminal_tip=resolved["receipt_tip"],
+        **(options | {"chain_tip": linked["chain_tip"]}))
+    assert repaired["state"] == "CHECKPOINT_RECONCILED_STOPPED"
+    assert not repaired["qualified"] and not repaired["entry_enabled"]
+    assert repaired["report"]["incident"] and not repaired["report"]["continuity_verified"]
+    assert [row["status"] for row in repaired["report"]["paths"]["H1"]["windows"]] == [
+        "linked flat terminal", "recorded unresolved incident", "blocked"]
+    assert [p.read_bytes() for p in target.parent.glob("*.torn")] == [torn]
+    assert _tree_bytes(active) == original_cell
+    assert (work / "chain.sqlite").read_bytes() == chain
+    assert all(_tree_bytes(work / name) == hashes for name, hashes in prior_cells.items())
+    assert gate.status() == status and controls(gate) == original["bases"]
+    assert gate.carried() == original["carry"] and life.view() == unknown
+    assert_no_new_dispatch(original["evidence"], read_execution(gate.path))
+    assert not (work / "001-S1").exists() and not (work / "002-H1").exists()
+    assert not (work / "002-S1").exists() and not (work / "result.json").exists()
+    health, _ = _cli("status", work, "--sha256", pin)
+    assert health["halt_requested"] and not health["writer_active"]
+    assert not health["entry_enabled"] and not health["integrity_verified"]
+    before = _tree_bytes(work)
+    found, _ = _cli("inspect", work, target, "--sha256", repaired["checkpoint"]["sha256"])
+    assert found == repaired["report"]
+    with pytest.raises(FileExistsError):
+        paired_operator.start(plan, expected_sha256=pin, work_root=work)
+    assert _tree_bytes(work) == before
