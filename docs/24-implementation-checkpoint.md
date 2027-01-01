@@ -2,6 +2,16 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
+## 1 January 2027 — B3a follow-through: multi-cycle matched reference valuation (candidate)
+
+Source candidate `789de567f2d65f1cb9e5286239e96003f92417d5`; parent `f392981385f956c57cefecdd93172d1931bbe237`. Atomic flat-halt containment is owner verified (36 passed in 5.98s). B3a partial, 8/15 accepted, G01 draft, V0 unresolved.
+
+- Extend the existing missed-opportunity reader with explicitly preregistered `OpportunityDesign(multi_cycle=True)`. The v1 single-cycle protocol hash, report and behavior remain unchanged by default. The v2 protocol/report pins a separate valuation convention; it does not introduce another execution path.
+- Reuse original authenticated independent-account H1 archives, matched stress controls and independently reconciled trip economics. Join submitted cycles by unique causal intent; require matching account, contract, side, decision/dispatch clock, expiry and complete opening snapshot (excluding its store-specific evidence digest) for pricing. Verify archived submitted/requested/filled totals and exact per-trip gross/fee reconciliation. Only fully filled reference quantity with compatible requested size and linear unrevised reference charges can price missing stressed quantity.
+- Preserve signed pro-rata benchmark allocations per matched cycle, priced quantity and subtotal separately from unpriced quantity. If any submitted missing quantity is unpriced, the complete aggregate money remains unavailable. Record reference-only decisions as unmatched submissions, not inferred missed fills; later account divergence is not a matched economic opportunity. Actual cash, execution permissions, risk policies and capacity ceilings are unchanged. No external access, qualification, ranking or hypothetical money booked to cash.
+- Candidate tests cover multiple priced cycles with both signed gains and avoided losses, partial valuation after opening-account divergence, unmatched decisions, duplicate identity, insufficient reference fills, nonlinear charges and empty paths. Native cases reuse the original latency fixture with v2, two fully filled repeated paths with differing cash, and a focused two-cycle latency fixture intended to preserve the first result while missing the second entry. Test-only timing option retains the existing default. The native expected results are assertions, not observations.
+- Four changed source/test paths inspected, line-length and fast-forward ancestry checked. Native Ruff and pytest remain pending owner verification. This extension is restricted to matched independent-account development cells; complete cross-contract/common-scored valuation, unsubmitted signal opportunity coverage, and execution of the complete roster under an independently approved feasible capacity remain open. No acceptance claim.
+
 ## 1 January 2027 — B3a consolidated source/evidence review and flat-halt containment (owner verified)
 
 Audit baseline `f914166e68e65292007b8f0c4c3d4a1229afd599`; source candidate `4c17a6b91279b5c00ed21ae1420fb83514873895`. Roster feasibility is owner verified (36 passed in 0.34s). Formal acceptance remains 8/15; B3a partial, G01 draft, V0 unresolved.
