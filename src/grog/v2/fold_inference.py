@@ -127,6 +127,30 @@ def _registered_cell(item, fold, strategy, design, *, simulator=None, reference_
              "uncommitted fold configuration")
 
 
+def _matching_openings(trace, evidence, account, *, label="scenario"):
+    """Match pre-fill quote bindings without matching later realized account cash."""
+    found, seen = {}, set()
+    for _, event in trace:
+        if event["schema"] != "study-child-v1":
+            continue
+        strategy, case, owner = event["chain"]
+        name = event["window"]
+        if owner != account or name not in evidence.get((strategy, case), {}):
+            continue
+        quote = event.get("opening_quote")
+        _require(type(quote) is str and len(quote) == 64
+                 and set(quote) <= set("0123456789abcdef"), "missing opening quote binding")
+        snap = event["snapshot"]
+        key = (quote, event["observed"], snap["at"], snap["bid"], snap["ask"])
+        _require(found.setdefault(name, key) == key, f"{label} opening quote confound")
+        identity = strategy, case, name
+        _require(identity not in seen, f"duplicate {label} opening")
+        seen.add(identity)
+    _require(seen == {(strategy, case, name) for (strategy, case), items in evidence.items()
+                      for name in items}, f"missing {label} opening")
+
+
+
 def _score(window, fold):
     """No synthetic zero for a missing session; no deletion of a realized loss."""
     report = window["report"]
@@ -206,7 +230,7 @@ def _base_report(chain, *, expected_tip, design, evidence, protocol):
     _require(type(chain) is ChainLog and type(design) is InferenceDesign
              and type(evidence) is dict and set(evidence) <= set(design.strategies),
              "inference evidence")
-    state, _ = chain.verified_trace(expected_tip)
+    state, trace = chain.verified_trace(expected_tip)
     template = chain.template()
     _require(template["protocol"] == protocol and not state["placeholders"],
              "uncommitted inference design")
@@ -215,6 +239,11 @@ def _base_report(chain, *, expected_tip, design, evidence, protocol):
     _require(set(roster) == set(design.strategies), "inference BASE roster")
     expected = tuple(f.sessions for f in design.folds)
     by_window = {f.window: f for f in design.folds}
+    _require(all(type(items) is dict and set(items) <= set(by_window)
+                 and all(type(i) is WindowEvidence for i in items.values())
+                 for items in evidence.values()), "inference cells")
+    _matching_openings(trace, {(s, "BASE"): items for s, items in evidence.items()},
+                       state["account"], label="inference")
     all_rows, paths, signatures = {}, [], {}
     original_gates = set()
     common_capacity = None
@@ -229,8 +258,6 @@ def _base_report(chain, *, expected_tip, design, evidence, protocol):
             common_capacity = capacity
         _require(capacity == common_capacity, "inference capacity confound")
         items = evidence.get(strategy, {})
-        _require(type(items) is dict and set(items) <= set(by_window)
-                 and all(type(i) is WindowEvidence for i in items.values()), "inference cells")
         for name, item in items.items():
             _registered_cell(item, by_window[name], strategy, design)
             stat = item.gate.path.stat()

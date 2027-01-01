@@ -10,6 +10,7 @@ from test_linked_forward import _prepare, _template
 from test_research_input import H
 
 from grog.v2.account_chain import ChainLog
+from grog.v2.continuous_performance import continuous_report
 from grog.v2.fold_inference import (
     InferenceDesign,
     ScoredFold,
@@ -41,7 +42,9 @@ def _design_fold(name, prepared):
                       (part.window.start,))
 
 
-def test_authenticated_two_fold_report_preserves_losses_and_flat_control(tmp_path):
+@pytest.mark.parametrize("opening_fault", [None, "missing", "different"])
+def test_authenticated_two_fold_report_preserves_losses_and_flat_control(
+        tmp_path, monkeypatch, opening_fault):
     first = dict(closeout=True, origin=3 * H, contract_id="C1", contract_until=104 * H)
     second = dict(closeout=True, origin=104 * H, contract_id="C2", contract_until=205 * H)
     initial = _prepare(tmp_path, "primary-first", **first)
@@ -55,6 +58,20 @@ def test_authenticated_two_fold_report_preserves_losses_and_flat_control(tmp_pat
     base = template["chains"][0]
     template.update(protocol=design.key, chains=(base, dict(base, strategy=control)))
     chain = ChainLog.create(tmp_path / "inference.sqlite", template)
+    if opening_fault is not None:
+        original_bind = ChainLog.bind
+
+        def bind(self, spec, **kwargs):
+            if spec["strategy"] == control and spec["window"] == "first":
+                # Persist a valid chain event with missing/confounded comparison provenance.
+                spec = dict(spec)
+                if opening_fault == "missing":
+                    spec.pop("opening_quote")
+                else:
+                    spec["opening_quote"] = "cd" * 32
+            return original_bind(self, spec, **kwargs)
+
+        monkeypatch.setattr(ChainLog, "bind", bind)
     evidence = {}
     for strategy, prepared in ((primary, initial),
                                (control, _flat(_prepare(tmp_path, "flat-first", **first)))):
@@ -70,6 +87,18 @@ def test_authenticated_two_fold_report_preserves_losses_and_flat_control(tmp_pat
                               previous_evidence=original)
         evidence[strategy] = {"first": original, "second": later}
     options = dict(expected_tip=chain.tip(), design=design)
+    if opening_fault is not None:
+        for strategy in (primary, control):
+            path = continuous_report(chain, expected_tip=options["expected_tip"],
+                                     strategy=strategy, scenario="BASE",
+                                     evidence=evidence[strategy])
+            assert path["continuity_verified"] and not path["incident"]
+        reason = ("missing opening quote binding" if opening_fault == "missing"
+                  else "inference opening quote confound")
+        with pytest.raises(ValueError, match=reason):
+            multi_fold_report(chain, **options, evidence=evidence)
+        assert chain.tip() == options["expected_tip"]
+        return
     result = multi_fold_report(chain, **options, evidence=evidence)
     main, flat = result["paths"]
     assert result["primary"] == primary and result["verdict"] == "INSUFFICIENT"

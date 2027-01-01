@@ -4,7 +4,14 @@ from dataclasses import asdict, dataclass
 from fractions import Fraction
 
 from grog.v2.evaluation import Friction, SessionNet, Stress
-from grog.v2.fold_inference import InferenceDesign, _hash, _paired, _require, _score
+from grog.v2.fold_inference import (
+    InferenceDesign,
+    _hash,
+    _matching_openings,
+    _paired,
+    _require,
+    _score,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,29 +131,6 @@ def _zero_daily(path, folds):
     starts = tuple(tuple(start for start, _ in fold) for fold in dates)
     zero = tuple(tuple(SessionNet(start, 0, 0) for start in fold) for fold in starts)
     return dict(intervals=_paired(starts, rows, zero), reason=None)
-
-
-def _matching_openings(trace, evidence, account):
-    """Match pre-fill quote bindings without matching later realized account cash."""
-    found, seen = {}, set()
-    for _, event in trace:
-        if event["schema"] != "study-child-v1":
-            continue
-        strategy, case, owner = event["chain"]
-        name = event["window"]
-        if owner != account or name not in evidence.get((strategy, case), {}):
-            continue
-        quote = event.get("opening_quote")
-        _require(type(quote) is str and len(quote) == 64
-                 and set(quote) <= set("0123456789abcdef"), "missing opening quote binding")
-        snap = event["snapshot"]
-        key = (quote, event["observed"], snap["at"], snap["bid"], snap["ask"])
-        _require(found.setdefault(name, key) == key, "scenario opening quote confound")
-        identity = strategy, case, name
-        _require(identity not in seen, "duplicate scenario opening")
-        seen.add(identity)
-    _require(seen == {(strategy, case, name) for (strategy, case), items in evidence.items()
-                      for name in items}, "missing scenario opening")
 
 
 def _fees(path):
