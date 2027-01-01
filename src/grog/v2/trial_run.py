@@ -216,8 +216,19 @@ def _validate_terminal(body, manifest, plan):
                      "event calendar provenance")
         else:
             _require("calendar" not in body, "incomplete calendar evidence")
+        scoring = "common_scoring" in body
+        if scoring:
+            _require(body["common_scoring"] == plan.protocol and (not s1 or model == allowed[1])
+                     and body.get("opening_carry") == _digest(["trial-carry-v1", None]),
+                     "terminal common scoring")
+            from grog.v2.s1_scored import validate_scored_terminal
+
+            validate_scored_terminal(body, part.window, complete=complete)
+        else:
+            _require("scored_alignment" not in body, "unbound scored alignment")
         pin = simulator_pin(friction, body["short_allowed"], checked=True, s1=s1,
-                            repeat=model == allowed[1], event_bound=event_bound)
+                            repeat=model == allowed[1], event_bound=event_bound,
+                            common_scored=scoring)
         _require(pin == pins["simulator"] and friction.case == body["stress"],
                  "terminal simulator")
     if "contract_expiry_ms" in body:
@@ -675,6 +686,24 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
     event_calendar = options.get("event_calendar")
     s1 = schema == "checked-s1-result-v1"
     repeat = s1 and options["repeat"]
+    scoring = options.get("scoring_design")
+    _require("_alignment" not in options, "caller supplied alignment tracker")
+    if scoring is not None:
+        from grog.v2.s1_scored import checked_design
+
+        checked_design(scoring, registry, expected_tip, attempt, gate,
+                       strategy=options.get("strategy"), friction=options["friction"],
+                       short_allowed=options["short_allowed"],
+                       delay_ms=options.get("first_postclose_delay_ms"),
+                       event_bound=event_calendar is not None)
+        _require(not s1 or repeat, "common scoring requires repeated S1")
+        body["common_scoring"] = scoring.key
+    else:
+        scored_pin = simulator_pin(options["friction"], options["short_allowed"], checked=True,
+                                   s1=s1, repeat=s1, event_bound=event_calendar is not None,
+                                   common_scored=True)
+        _require(dict(manifest.pins)["simulator"] != scored_pin,
+                 "missing common scoring design")
     if event_calendar is not None:
         from grog.v2.event_calendar import EventCalendar
         from grog.v2.research_input import calendar_pin
@@ -686,11 +715,13 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
                  "event calendar differs from registered scope")
         _require(dict(manifest.pins)["simulator"] == simulator_pin(
             options["friction"], options["short_allowed"], checked=True, s1=s1,
-            repeat=repeat, event_bound=True), "event calendar simulator pin")
+            repeat=repeat, event_bound=True, common_scored=scoring is not None),
+            "event calendar simulator pin")
         body.update(calendar=pin, event_calendar=event_calendar.key)
     else:
         event_model = simulator_pin(options["friction"], options["short_allowed"],
-                                    checked=True, s1=s1, repeat=repeat, event_bound=True)
+                                    checked=True, s1=s1, repeat=repeat, event_bound=True,
+                                    common_scored=scoring is not None)
         _require(dict(manifest.pins)["simulator"] != event_model, "missing event calendar")
     if "capacity" in options:
         from grog.v2.path_exercise import window_capacity
@@ -759,8 +790,15 @@ def _prepare_locked(registry, attempt, expected_tip, artifacts, accounts, option
     capacity_stop = False
     body["claim"] = _claim(registry, attempt, expected_tip, gate, options["snapshot"],
                            accounts, artifacts, body, expected=options.pop("_expected_claim", None))
+    tracker = None
+    if "common_scoring" in body:
+        from grog.v2.s1_warmup import AlignmentTracker
+
+        tracker = options["_alignment"] = AlignmentTracker()
     try:
         outcome, reason = replay(registry, attempt, expected_tip, accounts, options, body)
+        if tracker is not None:
+            body["scored_alignment"] = tracker.report()
     except (ValueError, TimeoutError) as exc:
         text = str(exc)
         capacity_stop = text == "explicit capacity stop"

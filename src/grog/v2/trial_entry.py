@@ -31,7 +31,7 @@ def s1_model(*, repeat, event_bound):
 
 
 def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=False,
-                  event_bound=False):
+                  event_bound=False, common_scored=False):
     _require(type(friction) is Friction and type(short_allowed) is bool, "trial configuration")
     _require(type(checked) is bool, "fixture mode")
     _require(type(repeat) is bool and (not repeat or s1 is True), "repeat mode")
@@ -43,6 +43,10 @@ def simulator_pin(friction, short_allowed, *, checked=False, s1=False, repeat=Fa
     if s1:
         _require(checked, "S1 requires checked execution")
         model = s1_model(repeat=repeat, event_bound=event_bound)
+    _require(type(common_scored) is bool and (not common_scored or (
+        checked and (not s1 or repeat))), "common scoring simulator")
+    if common_scored:
+        model = ["common-scored-v1", model]
     return _digest([model, asdict(friction), short_allowed])
 
 
@@ -367,7 +371,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 strategy: Strategy | None, friction: Friction, short_allowed: bool, gate, ledger,
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
-                segments=None, _trace=None, archive_limit=None, event_calendar=None):
+                segments=None, _trace=None, archive_limit=None, event_calendar=None,
+                scoring_design=None, _alignment=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
@@ -378,13 +383,32 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
     _require(event_calendar is None or type(event_calendar) is EventCalendar,
              "versioned event calendar required")
     simulator = simulator_pin(friction, short_allowed, checked=checked, s1=s1, repeat=repeat,
-                              event_bound=event_calendar is not None)
+                              event_bound=event_calendar is not None,
+                              common_scored=scoring_design is not None)
     _require(pins["policy"] == gate.policy.key
              and pins["simulator"] == simulator,
              "trial pins")
     window = registry.plan.partition(manifest.phase, manifest.fold).window
     check_epoch_window(gate, window)
     carried = gate.carried()
+    decisions = open_decisions
+    scoring = {}
+    if scoring_design is not None:
+        from grog.v2.s1_scored import checked_design, open_scored_decisions
+        from grog.v2.s1_warmup import AlignmentTracker
+
+        _require(checked and (not s1 or repeat), "common scoring execution")
+        checked_design(scoring_design, registry, expected_tip, attempt, gate,
+                       strategy=strategy, friction=friction, short_allowed=short_allowed,
+                       delay_ms=first_postclose_delay_ms, event_bound=event_calendar is not None)
+        tracker = AlignmentTracker() if _alignment is None else _alignment
+        _require(type(tracker) is AlignmentTracker and tracker.last_seq is None
+                 and tracker.report() == AlignmentTracker().report(),
+                 "fresh common scoring tracker")
+        decisions = open_scored_decisions
+        scoring = dict(design=scoring_design, tracker=tracker, policy=gate.policy)
+    else:
+        _require(_alignment is None, "unbound common scoring tracker")
     life = None
 
     def rotate(step, proof, account, archive_tip):
@@ -433,11 +457,11 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             schedule.before(life, q, duplicate=True)
             _duplicate(life, source, q)
 
-    with open_decisions(registry, attempt, expected_tip=expected_tip, root=root,
+    with decisions(registry, attempt, expected_tip=expected_tip, root=root,
                         max_bytes=max_bytes, source=source, sessions=sessions,
                         strategy=strategy, first_postclose_delay_ms=first_postclose_delay_ms,
                         on_duplicate=on_duplicate, segments=segments,
-                        event_calendar=event_calendar) as steps:
+                        event_calendar=event_calendar, **scoring) as steps:
         for step in steps:
             q = step.observation
             stamp = q.stamp

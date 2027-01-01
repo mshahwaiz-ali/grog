@@ -17,7 +17,7 @@ from grog.v2.trial_entry import simulator_pin
 from grog.v2.trial_run import commit_trial, prepare_s1_trial, run_trial
 
 
-def _pair(tmp_path, events, opening=None, *, alignment=False):
+def _pair(tmp_path, events, opening=None, *, alignment=False, scored=False):
     options, manifests = {}, {}
     primary = Strategy(Rule.S2)
     for role in ("H1", "S1"):
@@ -28,10 +28,16 @@ def _pair(tmp_path, events, opening=None, *, alignment=False):
         manifest, = (r.manifest for r in args["registry"].view(args["expected_tip"]).attempts)
         if role == "H1":
             pins = dict(manifest.pins)
-            pins.update(strategy=primary.key, simulator=simulator_pin(FRICTION, True, checked=True))
+            pins.update(strategy=primary.key, simulator=simulator_pin(
+                FRICTION, True, checked=True, common_scored=scored))
             manifest = replace(manifest, pins=tuple(pins.items()))
             args.pop("first_postclose_delay_ms")
             args["strategy"] = primary
+        elif scored:
+            pins = dict(manifest.pins)
+            pins["simulator"] = simulator_pin(FRICTION, True, checked=True, s1=True,
+                                              repeat=True, common_scored=True)
+            manifest = replace(manifest, pins=tuple(pins.items()))
         options[role], manifests[role] = args, manifest
     assert options["H1"]["source"] == options["S1"]["source"]
     assert options["H1"]["gate"].policy == options["S1"]["gate"].policy
@@ -39,7 +45,7 @@ def _pair(tmp_path, events, opening=None, *, alignment=False):
     base = replace(options["H1"]["registry"].plan, trials=(primary.key,), primary=primary.key,
                    profiles=(h1.profile,))
     design = S1ComparisonDesign(base, h1.phase, h1.fold, s1.profile, DELAY, FRICTION, True,
-                                alignment=alignment)
+                                alignment=alignment, scored=scored)
     for role in ("H1", "S1"):
         args = options[role]
         plan = design.plan(role)
@@ -47,6 +53,8 @@ def _pair(tmp_path, events, opening=None, *, alignment=False):
         manifest = replace(manifests[role], plan=plan.key)
         args.update(registry=registry, attempt=manifest.key,
                     expected_tip=registry.begin(manifest, expected_tip=plan.key))
+        if scored:
+            args["scoring_design"] = design
     return design, options
 
 

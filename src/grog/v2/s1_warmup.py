@@ -12,36 +12,49 @@ def _counts():
                 joint_h1_frames=0, s1_irregular=0)
 
 
-def summarize_alignment(observations):
-    """Rows are causal observations, including those without either signal.
+class AlignmentTracker:
+    """Bounded streaming counters shared by the diagnostic and scored replay."""
 
-    The first eligible H1 frame with available S1 features is the common
-    readiness candidate. Counts distinguish frames from READY events.
-    """
-    before, after = _counts(), _counts()
-    boundary = last_seq = last_at = None
-    for seq, at, frame, eligible, signal, warm, ready, admissible, irregular in observations:
+    def __init__(self):
+        self.before, self.after = _counts(), _counts()
+        self.boundary = self.last_seq = self.last_at = None
+
+    def observe(self, row):
+        seq, at, frame, eligible, signal, warm, ready, admissible, irregular = row
         _require(type(seq) is int and seq > 0 and type(at) is int and at >= 0
-                 and (last_seq is None or seq > last_seq and at >= last_at),
+                 and (self.last_seq is None or seq > self.last_seq and at >= self.last_at),
                  "alignment observation order")
         _require(all(type(v) is bool for v in (frame, eligible, signal, warm, irregular))
                  and (not eligible or frame) and (not signal or eligible)
                  and type(ready) is int and type(admissible) is int
                  and 0 <= admissible <= min(ready, 1)
                  and (not admissible or warm), "alignment observation")
-        last_seq, last_at = seq, at
-        if boundary is None and eligible and warm:
-            boundary = dict(sequence=seq, available_ms=at)
-        target = before if boundary is None else after
+        self.last_seq, self.last_at = seq, at
+        if self.boundary is None and eligible and warm:
+            self.boundary = dict(sequence=seq, available_ms=at)
+        target = self.before if self.boundary is None else self.after
         for key, value in zip(target, (1, frame, eligible, signal, ready, admissible, not warm,
                                        eligible and warm, irregular), strict=True):
             target[key] += value
-    return dict(status="observed common readiness" if boundary else "insufficient warmup",
-                boundary=boundary, before=before, after=after, last_observation_ms=last_at,
-                common_scored_start=None, paired_net_difference=None, qualified=False)
+        return self.boundary is not None
+
+    def report(self):
+        return dict(status="observed common readiness" if self.boundary else "insufficient warmup",
+                    boundary=None if self.boundary is None else self.boundary.copy(),
+                    before=self.before.copy(), after=self.after.copy(),
+                    last_observation_ms=self.last_at, common_scored_start=None,
+                    paired_net_difference=None, qualified=False)
 
 
-def _observations(epoch, quotes, source, policy, design):
+def summarize_alignment(observations):
+    """First joint frame starts the diagnostic interval without revising earlier rows."""
+    tracker = AlignmentTracker()
+    for row in observations:
+        tracker.observe(row)
+    return tracker.report()
+
+
+def _annotated_steps(epoch, quotes, source, policy, design):
     from grog.domain.enums import H1Bias, IndicatorStatus, Side, Timeframe
     from grog.domain.models import FinalizedBar
     from grog.v2.decision_stream import _steps
@@ -80,8 +93,13 @@ def _observations(epoch, quotes, source, policy, design):
                          and (ready.signal.side is Side.BUY or design.short_allowed)
                          and at + design.friction.latency_ms < min(
                              ready.cutoff_ms, ready.signal.expiry_ms))
-        yield (quote.stamp.arrival_sequence, at, frame is not None, eligible, signal,
-               warm, len(s1.ready), admissible, irregular)
+        yield step, (quote.stamp.arrival_sequence, at, frame is not None, eligible, signal,
+                     warm, len(s1.ready), admissible, irregular)
+
+
+def _observations(epoch, quotes, source, policy, design):
+    for _, row in _annotated_steps(epoch, quotes, source, policy, design):
+        yield row
 
 
 def common_warmup_report(design, *, registries, expected_tips, evidence):

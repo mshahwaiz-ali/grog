@@ -22,6 +22,7 @@ class S1ComparisonDesign:
     short_allowed: bool
     event_bound: bool = False
     alignment: bool = False
+    scored: bool = False
 
     def __post_init__(self):
         from grog.v2.evaluation import Friction
@@ -37,7 +38,8 @@ class S1ComparisonDesign:
                  and self.s1_profile != self.base.profiles[0], "S1 comparison profile")
         strategy_pin(self.delay_ms)
         _require(type(self.friction) is Friction and type(self.short_allowed) is bool
-                 and type(self.event_bound) is bool and type(self.alignment) is bool,
+                 and type(self.event_bound) is bool and type(self.alignment) is bool
+                 and type(self.scored) is bool and (not self.scored or self.alignment),
                  "S1 comparison execution")
         require_study_capacity(2)
 
@@ -46,6 +48,8 @@ class S1ComparisonDesign:
         from grog.v2.domain import _digest
 
         schema = "separate-s1-h1-warmup-v1" if self.alignment else "separate-s1-h1-cell-v1"
+        if self.scored:
+            schema = "separate-s1-h1-scored-v1"
         return _digest([schema, self.base.key, self.phase, self.fold,
                         self.s1_profile, self.delay_ms, asdict(self.friction),
                         self.short_allowed, self.event_bound])
@@ -82,7 +86,8 @@ def _record(registry, tip, design, role):
     m = record.manifest
     s1 = role == "S1"
     expected = simulator_pin(design.friction, design.short_allowed, checked=True,
-                             s1=s1, repeat=s1, event_bound=design.event_bound)
+                             s1=s1, repeat=s1, event_bound=design.event_bound,
+                             common_scored=design.scored)
     _require(m.phase is design.phase and m.fold == design.fold and m.parent is None
              and m.evidence is Evidence.SYNTHETIC and dict(m.pins)["simulator"] == expected,
              "S1 comparison registered execution")
@@ -131,6 +136,7 @@ def _side(registry, tip, record, item, design, role, stores):
     _require(body["schema"] == schema and body.get("simulator") == model
              and body.get("friction") == asdict(design.friction)
              and body.get("short_allowed") is design.short_allowed
+             and body.get("common_scoring") == (design.key if design.scored else None)
              and body.get("opening_carry") == _digest(["trial-carry-v1", None])
              and ("event_calendar" in body) == design.event_bound
              and claim.get("schema") == "trial-claim-v2"

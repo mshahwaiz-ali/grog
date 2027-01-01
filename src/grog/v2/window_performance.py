@@ -300,7 +300,7 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
     day_counts = Counter(pair[0] for pair in periods) if periods else None
     week_counts = Counter(pair[1] for pair in periods) if periods else None
     cycles, marks, trips = (), (), ()
-    history = None
+    history = first_entry = None
     breaches = Counter()
     cash = opening
     uri = gate.path.resolve().as_uri() + "?mode=ro"
@@ -337,6 +337,15 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
                     or body.get("mark_schema") != "mark-v2"):
                 return result, proof
             history = _load(db, gate, body["archive"])
+            if "common_scoring" in body:
+                from grog.v2.execution_profile import base_profile
+
+                profile = base_profile(db)
+                _require(profile is not None and history.cycles, "scored opening proof")
+                at = history.cycles[0].created_at
+                _require(db.execute("SELECT at FROM quotes WHERE seq=?", (
+                    profile.trigger_seq,)).fetchone() == (at,), "scored opening observation")
+                first_entry = dict(sequence=profile.trigger_seq, available_ms=at)
             _require(history.cycles and history.cycles[-1].closed.proof.token == life.token
                      and life._closed_cycle(db, history.cycles[-1].closed.proof)
                      == history.cycles[-1].closed, "performance archive tail")
@@ -379,7 +388,7 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
                            currency=policy.book.contract.account_currency,
                            carried=carry is not None)
     return report, proof | dict(opening=opening, cash=cash, marks=marks, carry=carry,
-                                history=history)
+                                history=history, first_entry=first_entry)
 
 
 def performance_report(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
