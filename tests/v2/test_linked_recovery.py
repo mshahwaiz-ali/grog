@@ -208,3 +208,64 @@ def test_interrupted_open_trade_cannot_finish_or_open_next_contract(tmp_path, mo
     with pytest.raises(ValueError, match="noncontiguous forward evidence"):
         continuous_report(chain, expected_tip=tip, strategy=spec["strategy"], scenario="BASE",
                           evidence={"roll": item})
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_reconciled_flat_halt_atomically_blocks_frozen_suffix(tmp_path, monkeypatch, restart):
+    prepared = _prepare(tmp_path, "first", silence=True, origin=3 * H)
+    quote, args, book, manifest, part = prepared
+    spec = _spec(args, book, manifest, part, window="first")
+    first = _window("first", part, spec["contract"])
+    end = first["end"]
+    suffix = (dict(first, id="second", start=end, end=end + 101 * H),
+              dict(first, id="third", start=end + 101 * H, end=end + 202 * H))
+    chain = _one_chain(tmp_path / "flat-halt.sqlite", spec, first, extra_windows=suffix)
+    if restart:
+        pinned, options = _interrupt_finish(chain, spec, prepared, monkeypatch)
+        store = args["gate"].path.read_bytes()
+        registry = args["registry"].path.read_bytes()
+        with monkeypatch.context() as patch:
+            def forbidden(*_args, **_kwargs):
+                raise AssertionError("flat halt recovery must not replay")
+            patch.setattr(trial_run, "run_trial", forbidden)
+            receipt, tip = trial_run.recover_linked_terminal(
+                chain, spec, chain_tip=pinned, **options)
+        assert args["gate"].path.read_bytes() == store
+        assert args["registry"].path.read_bytes() == registry
+    else:
+        receipt, tip = trial_run.run_linked_forward(
+            chain, spec, book=book, quote=quote, now=quote.stamp.received_time_ms,
+            chain_tip=chain.tip(), **args)
+    assert receipt.outcome is Outcome.FAILED and receipt.reason == "halted"
+    assert args["gate"].status().halted
+    state, trace = chain.verified_trace(tip)
+    row = state["chains"][spec["strategy"], "BASE", spec["account"]]
+    assert row["halted"] and row["blocked"] and row["open"] is None and row["index"] == 3
+    assert row["last_forward"] == tip and row["cash"] < Fraction(100000)
+    assert [event["schema"] for _, event in trace] == ["study-child-v1", "study-terminal-v1"]
+    assert trace[-1][1]["blocked_suffix"] == ["second", "third"]
+    assert [slot["status"] for slot in row["slots"]] == ["finished", "blocked", "blocked"]
+    assert all(slot["tip"] == tip for slot in row["slots"])
+    assert all("cash" not in slot and slot["cause"] == "halted" for slot in row["slots"][1:])
+    assert not chain.confirmed_series()
+    with pytest.raises(ValueError, match="incident path"):
+        chain.performance_curve(spec["strategy"], "BASE")
+    evidence = WindowEvidence(args["registry"], args["attempt"], receipt.tip, args["artifacts"],
+                              args["gate"], args["source"], args["sessions"])
+    report = continuous_report(chain, expected_tip=tip, strategy=spec["strategy"],
+                               scenario="BASE", evidence={"first": evidence})
+    assert report["incident"] and not report["continuity_verified"] and not report["qualified"]
+    assert report["performance"]["scope"] == "authenticated-forward-prefix"
+    assert Fraction(report["performance"]["closing"]) == row["cash"]
+    assert Fraction(report["performance"]["net"]) == row["cash"] - 100000
+    assert report["performance"]["risk_ratios"]["sharpe"] is None
+    assert [w["status"] for w in report["windows"]] == [
+        "linked flat terminal", "blocked", "blocked",
+    ]
+    missing = continuous_report(chain, expected_tip=tip, strategy=spec["strategy"],
+                                scenario="BASE", evidence={})
+    assert missing["incident"] and missing["performance"] is None
+    assert [w["status"] for w in missing["windows"]] == [
+        "recorded halt; missing original evidence", "blocked", "blocked",
+    ]
+    assert chain.tip() == tip

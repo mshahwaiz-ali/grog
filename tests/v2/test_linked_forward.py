@@ -484,10 +484,13 @@ def test_forward_paths_keep_independent_risk_history(tmp_path):
     with pytest.raises(ValueError, match="halted path"):
         halted_log.bind({**blocked, "observed": later["start"]}, expected_tip=halted_log.tip(),
                         book=halted_book, quote={"available": later["start"], "bid": 1, "ask": 2})
-    halted_log.block(blocked, expected_tip=halted_log.tip(), cause="prior halt")
+    with pytest.raises(ValueError, match="roster complete"):
+        halted_log.block(blocked, expected_tip=halted_log.tip(), cause="prior halt")
     slots = halted_log.verify()["chains"][halted_spec["strategy"], "SEVERE",
                                           halted_spec["account"]]["slots"]
     assert [slot["status"] for slot in slots] == ["finished", "blocked"]
+    assert slots[0]["tip"] == slots[1]["tip"] == halted_log.tip()
+    assert slots[1]["cause"] == "halted" and "cash" not in slots[1]
     with pytest.raises(ValueError, match="incident path"):
         halted_log.performance_curve(halted_spec["strategy"], "SEVERE")
 

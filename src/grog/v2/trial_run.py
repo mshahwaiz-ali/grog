@@ -1416,7 +1416,7 @@ def _finish_link(chain, spec, trial, book, chain_tip):
                          body=body, history=history)
     return chain.finish(
         {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
-        expected_tip=chain_tip, book=book, facts=facts, marks=marks)
+        expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted)
 
 
 def _linked_snapshot(spec, trial, book, quote, now, side):
@@ -1615,6 +1615,8 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
                             segments=None):
     """Finish an interrupted account link using only its original committed flat result.
 
+    A reconciled protective halt retains the actual loss and atomically blocks its
+    remaining roster. Unresolved and other failed receipts are not flat terminals.
     A retained terminal registry tip and current chain tip are required. This path
     never opens development quotes, resumes an order, clears a halt, or reruns a trial.
     """
@@ -1644,7 +1646,9 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
     _hex64(binding.get("opening_quote"), "terminal opening quote binding")
     with _exclusive(registry), gate._transaction() as db:
         receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
-        _require(receipt.outcome is Outcome.COMPLETE, "complete linked terminal required")
+        halted = receipt.outcome is Outcome.FAILED and receipt.reason == "halted"
+        _require(receipt.outcome is Outcome.COMPLETE or halted,
+                 "complete linked terminal required or reconciled flat halt")
         report, proof = _performance_evidence(
             registry, attempt, expected_tip=expected_tip, artifacts=artifacts, gate=gate,
             source=source, sessions=sessions, event_calendar=event_calendar, segments=segments)
@@ -1659,8 +1663,9 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
                  and not artifacts.is_symlink() and claim["folder"] == _identity(artifacts)
                  and claim["gate"] == _identity(gate.path), "terminal recovery binding")
         _require(report["coverage"] == "verified flat terminal"
-                 and db.execute("SELECT halted FROM control").fetchone() == (0,),
-                 "unreconciled or halted linked terminal")
+                 and body.get("halted", False) is halted and not body.get("unresolved")
+                 and db.execute("SELECT halted FROM control").fetchone() == (int(halted),),
+                 "unreconciled linked terminal or inconsistent halt")
         # Recheck the whole-store pin and economic attribution under the original
         # gate lock. The independent reader supplies the archive and timed marks.
         _check_prepared_store(db, gate, body)
@@ -1670,8 +1675,8 @@ def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expect
         marks = ((window["start"], opening), *proof["marks"], (window["end"] - 1, cash))
         _require(opening == Fraction(book.initial) == row["cash"], "terminal opening cash")
         tip = chain.finish(
-            {**spec, "halted": False, "reason": body["reason"], "external_flow": "0"},
-            expected_tip=chain_tip, book=book, facts=facts, marks=marks)
+            {**spec, "halted": halted, "reason": body["reason"], "external_flow": "0"},
+            expected_tip=chain_tip, book=book, facts=facts, marks=marks, contain_halt=halted)
     return receipt, tip
 
 

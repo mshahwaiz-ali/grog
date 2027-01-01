@@ -123,9 +123,17 @@ class ChainLog:
         event = self._binding(state, spec, book, quote, supplied, previous)
         return self._append(event, expected_tip)
 
-    def finish(self, spec, *, expected_tip, book, facts, marks, authenticated=None):
+    def finish(self, spec, *, expected_tip, book, facts, marks, authenticated=None,
+               contain_halt=False):
         state = self._replay()
         event = self._terminal(state, spec, book, facts, marks, authenticated)
+        _require(type(contain_halt) is bool, "halt containment")
+        if contain_halt:
+            _require(event["phase"] == "FORWARD" and event["halted"] is True,
+                     "halt containment")
+            row = state["chains"][tuple(event["chain"])]
+            event["blocked_suffix"] = [w["id"] for w in row["windows"][row["index"] + 1:]]
+            _apply(state, event, expected_tip)
         return self._append(event, expected_tip)
 
     def block(self, spec, *, expected_tip, cause):
@@ -374,6 +382,12 @@ def _apply(state, event, tip):
     if kind == "study-terminal-v1":
         _require(chain["open"] and chain["open"]["window"] == event["window"], "terminal order")
         window = chain["windows"][chain["index"]]
+        suffix = event.get("blocked_suffix", [])
+        if "blocked_suffix" in event:
+            _require(event["phase"] == window["phase"] == "FORWARD"
+                     and event["halted"] is True and type(suffix) is list
+                     and suffix == [w["id"] for w in chain["windows"][chain["index"] + 1:]],
+                     "halt containment suffix")
         basis = event.get("risk_basis", "template")
         carry = event.get("authenticated_risk", None)
         _require(basis in ("template", "authenticated"), "risk basis")
@@ -409,6 +423,12 @@ def _apply(state, event, tip):
         chain["slots"].append(slot)
         chain["open"] = None
         chain["index"] += 1
+        if suffix:
+            chain["slots"].extend(dict(window=name, status="blocked", tip=tip,
+                                       cause=event["reason"], halted_window=event["window"])
+                                  for name in suffix)
+            chain["blocked"] = True
+            chain["index"] = len(chain["windows"])
         return
     if kind == "study-incident-v1":
         _apply_incident(chain, event, tip)
