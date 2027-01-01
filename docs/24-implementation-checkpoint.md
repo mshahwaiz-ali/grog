@@ -1,5 +1,9 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · Matched economic candidate lint correction
+
+Owner-local 31f846f stopped at Ruff I001 in tests/v2/test_fee_replay_report.py; pytest was not reached. Original evidence retained at `~/data_drive/test-evidence/grog/b3a-economic.liURAqkL`. Apply Ruff's exact import split only; no runtime, test assertion or acceptance change. Repeat the same focused economic verification. Do not report the interrupted run as a pytest failure or pass.
+
 ## 2 January 2027 · BASE comparison verification and matched economic integrity candidate
 
 Owner-local `8a9bd02da91dc00287ca0cc8a304c517d0710684`: Ruff PASS and **31 passed in 8.62 s** across fold/scenario inference; clean synchronized main, 144G free, 13,755,849 free inodes. Retained evidence `~/data_drive/test-evidence/grog/b3a-opening.sIu26Xwt`, scratch `~/data_drive/temporary/grog/b3a-opening.sIu26Xwt`. No stash difference reported by wrapper. Original local files not reopened here. The BASE provenance repair is engineering-verified; no independent R3/B3a disposition.

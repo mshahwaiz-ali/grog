@@ -7,7 +7,8 @@ from fractions import Fraction as F
 import pytest
 import test_trial_entry as fixture
 from test_continuous_report import _window
-from test_fold_inference import FOLD, _window as _score_window
+from test_fold_inference import FOLD
+from test_fold_inference import _window as _score_window
 from test_fold_inference_report import _design_fold
 from test_linked_forward import _prepare, _template
 from test_research_input import H
