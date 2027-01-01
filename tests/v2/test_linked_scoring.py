@@ -9,7 +9,7 @@ from hashlib import sha256
 import pytest
 from test_linked_forward import CAPACITY, PIN, _template
 from test_s1_repeat import _filled_cycles, _quotes
-from test_s1_replay import AGE, DELAY, FRICTION, GRID, H, T10, source_for, tick, wire
+from test_s1_replay import AGE, DELAY, FRICTION, GRID, T10, H, source_for, tick, wire
 
 from grog.v2.account_chain import ChainLog
 from grog.v2.accounting import Book
