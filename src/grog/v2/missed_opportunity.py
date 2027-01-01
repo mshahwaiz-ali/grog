@@ -14,17 +14,21 @@ class OpportunityDesign:
     """Commit the fixed valuation convention alongside the matched stress design."""
 
     stress: object
+    multi_cycle: bool = False
 
     def __post_init__(self):
         from grog.v2.stress_pairs import StressDesign
 
-        _require(type(self.stress) is StressDesign, "opportunity design")
+        _require(type(self.stress) is StressDesign and type(self.multi_cycle) is bool,
+                 "opportunity design")
 
     @property
     def key(self):
         from grog.v2.stress_pairs import _hash
 
-        return _hash(["matched-opportunity-reference-pro-rata-v1", self.stress.key])
+        protocol = ("matched-opportunity-reference-pro-rata-v2" if self.multi_cycle
+                    else "matched-opportunity-reference-pro-rata-v1")
+        return _hash([protocol, self.stress.key])
 
 
 def reference_allocation(quantity, missed, gross, fees):
@@ -109,8 +113,112 @@ def _value(left, right, a, b, fee):
     return result | allocation | dict(status="priced reference allocation", reference_steps=qty)
 
 
+def _archive_entries(path, proof):
+    """Associate each verified archive cycle with its own independently checked trip."""
+    history = proof["history"]
+    cycles = () if history is None else history.cycles
+    trips = iter(proof["body"]["trips"])
+    entries = {}
+    for archived in cycles:
+        cycle = archived.closed
+        order, filled = cycle.request, cycle.proof.filled
+        _require(order.intent not in entries, "duplicate opportunity decision")
+        trip = next(trips, None) if filled else None
+        _require(not filled or trip is not None, "opportunity trip coverage")
+        entries[order.intent] = (archived, trip)
+    _require(next(trips, None) is None and len(entries) == path["submitted"]
+             and sum(c.closed.request.quantity for c, _ in entries.values())
+             == path["requested_steps"]
+             and sum(c.closed.proof.filled for c, _ in entries.values())
+             == path["filled_steps"], "opportunity archive coverage")
+    for field, source in (("gross", "gross"), ("fees", "costs")):
+        _require(sum(Fraction(t[source]) for _, t in entries.values() if t is not None)
+                 == Fraction(path[field]), "opportunity archive money")
+    return entries
+
+
+def _entry_identity(archived):
+    cycle = archived.closed
+    order = cycle.request
+    return dict(intent=order.intent, token=cycle.proof.token, side=order.side,
+                created_at=archived.created_at, attempted_at=cycle.attempted_at,
+                requested_steps=order.quantity, filled_steps=cycle.proof.filled,
+                missed_steps=order.quantity - cycle.proof.filled)
+
+
+def _match_identity(archived):
+    cycle = archived.closed
+    order = cycle.request
+    return (order.intent, order.mode, order.account, order.instrument, order.side, order.expiry,
+            archived.created_at, cycle.attempted_at, replace(cycle.snapshot, evidence=None))
+
+
+def _price_entry(stressed, reference, fee):
+    from grog.v2.accounting import Kind
+
+    row = dict(stressed=_entry_identity(stressed), reference=None,
+               matched_decision=reference is not None, same_opening=False,
+               status="unpriced", reason=None, reference_steps=None,
+               opportunity_gross=None, opportunity_fees=None, opportunity_net=None)
+    if reference is not None:
+        archived, trip = reference
+        row["reference"] = _entry_identity(archived)
+        row["same_opening"] = _match_identity(archived) == _match_identity(stressed)
+    missed = row["stressed"]["missed_steps"]
+    if not missed:
+        return row | dict(status="no miss", opportunity_gross="0", opportunity_fees="0",
+                          opportunity_net="0")
+    if reference is None:
+        return row | dict(reason="no submitted reference decision")
+    if not row["same_opening"]:
+        return row | dict(reason="different entry decision or opening account")
+    x, y = archived.closed, stressed.closed
+    qty = x.proof.filled
+    if qty != x.request.quantity or y.request.quantity > qty or trip is None:
+        return row | dict(reason="insufficient fully filled reference quantity")
+    fees = Fraction(trip["costs"])
+    if fees != qty * fee or any(f.kind is Kind.REVISE_FEE for f in x.facts):
+        return row | dict(reason="nonlinear or revised reference charges")
+    value = reference_allocation(qty, missed, Fraction(trip["gross"]), fees)
+    return row | value | dict(status="priced reference allocation", reference_steps=qty)
+
+
+def _multi_value(left, right, a, b, fee):
+    result = dict(status="insufficient", reason=None, opportunity_gross=None,
+                  opportunity_fees=None, opportunity_net=None, reference_steps=None,
+                  cycles=None, unmatched_reference=None, priced_steps=None, unpriced_steps=None,
+                  priced_subtotal=None, opportunity_in_cash=False, qualified=False)
+    if a is None or b is None:
+        return result | dict(reason="missing original evidence")
+    if (left["outcome"] != "COMPLETE" or right["outcome"] != "COMPLETE"
+            or left["net"] is None or right["net"] is None):
+        return result | dict(reason="noncomplete or unreconciled path")
+    references, stressed = _archive_entries(left, a), _archive_entries(right, b)
+    rows = [_price_entry(c, references.get(intent), fee)
+            for intent, (c, _) in stressed.items()]
+    unmatched = [_entry_identity(c) | dict(reason="not submitted on stressed path",
+                                          opportunity_net=None)
+                 for intent, (c, _) in references.items() if intent not in stressed]
+    priced = [row for row in rows if row["status"] == "priced reference allocation"]
+    valued = sum(row["stressed"]["missed_steps"] for row in priced)
+    missing = sum(row["stressed"]["missed_steps"] for row in rows
+                  if row["status"] == "unpriced")
+    _require(valued + missing == right["missed_steps"], "opportunity quantity coverage")
+    keys = ("opportunity_gross", "opportunity_fees", "opportunity_net")
+    subtotal = {k: str(sum(Fraction(row[k]) for row in priced)) for k in keys}
+    result.update(cycles=rows, unmatched_reference=unmatched, priced_steps=valued,
+                  unpriced_steps=missing, priced_subtotal=subtotal if priced else None)
+    if missing:
+        return result | dict(status="partial reference allocation" if priced else "insufficient",
+                             reason="unpriced submitted quantity")
+    if not valued:
+        return result | subtotal | dict(status="no miss")
+    return result | subtotal | dict(status="priced reference allocation",
+                                   reference_steps=sum(row["reference_steps"] for row in priced))
+
+
 def missed_opportunity_report(registry, tip, *, artifacts, design, evidence):
-    """Read every registered pair; only original, reconciled single-cycle matches are priced.
+    """Read every registered pair and price only its precommitted original reference matches.
 
     The reference execution is a benchmark, not a claim that its fills could have
     occurred on the stressed path. Missing quantities and actual cash stay distinct.
@@ -145,10 +253,13 @@ def missed_opportunity_report(registry, tip, *, artifacts, design, evidence):
                                ap["claim"], bp["claim"], stress)
                 policy = l_item.gate.policy
                 fee = policy.round_trip_fee * Fraction(policy.book.quantum)
+            value = _multi_value if design.multi_cycle else _value
             rows.append(dict(fold=fold, phase=phase, strategy=strategy, input_digest=part.digest,
-                             reference=a, stressed=b, **_value(a, b, ap, bp, fee)))
+                             reference=a, stressed=b, **value(a, b, ap, bp, fee)))
     registry.view(tip)
-    return dict(schema="synthetic-missed-opportunity-v1", design=design.key, tip=tip,
+    schema = ("synthetic-missed-opportunity-v2" if design.multi_cycle
+              else "synthetic-missed-opportunity-v1")
+    return dict(schema=schema, design=design.key, tip=tip,
                 basis="pro-rata observed matched reference net; not marginal execution",
                 scope="submitted missing quantity only; no unsubmitted signals or cash effect",
                 pairs=rows, ranking=None, qualified=False, opportunity_in_cash=False,

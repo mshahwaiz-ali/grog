@@ -142,7 +142,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
           short=False, stop_out=False, quiet=None, periods=(), open_fault=None,
-          event_calendar=None, event_ticks=(), closeout_bid=112, risk_days=False):
+          event_calendar=None, event_ticks=(), closeout_bid=112, risk_days=False,
+          second_tick_ms=4):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -196,7 +197,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
         events[-1] = replace(events[-1], bid_ticks=125, ask_ticks=126)
     if quiet is None and repeated:
         later = [(origin + 100 * H + 5, 100), (origin + 100 * H + 7, 120),
-                 (origin + 101 * H, 120), (origin + 101 * H + 4, 120)]
+                 (origin + 101 * H, 120), (origin + 101 * H + second_tick_ms, 120)]
         for at, price in later:
             events.append(replace(tick(len(events) + 1, at, price),
                                   bid_size_steps=2, ask_size_steps=2))
