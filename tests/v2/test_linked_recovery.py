@@ -25,7 +25,8 @@ def _interrupt_finish(chain, spec, prepared, monkeypatch):
     quote, args, book, _, _ = prepared
     observed = {}
 
-    def interrupt(_chain, _spec, trial, _book, bound):
+    def interrupt(_chain, _spec, trial, _book, bound, *, retain_incident=False):
+        assert retain_incident is False
         observed.update(terminal_tip=trial["result_tip"], chain_tip=bound)
         raise InterruptedError
 
