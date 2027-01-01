@@ -9,6 +9,7 @@ import pytest
 from test_trial_entry import H
 from test_trial_run import args_for
 
+from grog.v2.research import Outcome
 from grog.v2.risk import Gate
 from grog.v2.trial_run import run_trial
 from grog.v2.window_performance import performance_report
@@ -71,12 +72,19 @@ def test_multi_session_idle_with_explicit_risk_calendar(tmp_path):
     assert result["tail"]["sessions"] == 2 and result["tail"]["mean_loss"] is None
 
 
-def test_failed_flat_loss_is_not_discarded(tmp_path):
-    args = args_for(tmp_path, time_stop=True, open_fault="gap")
+@pytest.mark.parametrize("changes,outcome,reason", [
+    (dict(time_stop=True, open_fault="gap"), Outcome.COMPLETE, "reconciled synthetic replay"),
+    (dict(silence=True), Outcome.FAILED, "halted"),
+], ids=["completed-gap-loss", "halted-watchdog-loss"])
+def test_flat_loss_is_not_discarded(tmp_path, changes, outcome, reason):
+    args = args_for(tmp_path, **changes)
     receipt = run_trial(**args)
     body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    assert receipt.outcome is outcome and receipt.reason == reason
+    assert body["position"] == 0 and body["halted"] is (outcome is Outcome.FAILED)
     result = _report(args, receipt)
-    assert result["coverage"] == "verified flat terminal" and result["outcome"] == "FAILED"
+    assert result["coverage"] == "verified flat terminal"
+    assert result["outcome"] is outcome and result["reason"] == reason
     assert result["performance"]["totals"]["net"] == body["economics"]["net"]
     assert Fraction(result["performance"]["totals"]["net"]) < 0
     assert result["performance"]["days"] is result["performance"]["weeks"] is None
