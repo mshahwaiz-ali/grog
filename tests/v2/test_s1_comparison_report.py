@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 from test_s1_repeat import _bundle, _filled_cycles, _quotes
-from test_s1_replay import DELAY, FRICTION, H, T10, tick
+from test_s1_replay import DELAY, FRICTION, T10, H, tick
 
 from grog.v2.continuous_performance import WindowEvidence
 from grog.v2.decision_stream import open_decisions
