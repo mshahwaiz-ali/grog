@@ -78,7 +78,8 @@ class InferenceDesign:
         require_study_capacity(len(self.folds) * len(self.strategies))
         _require(len({f.window for f in self.folds}) == len(self.folds)
                  and len({f.input_digest for f in self.folds}) == len(self.folds)
-                 and all(a.end <= b.start for a, b in zip(self.folds, self.folds[1:])),
+                 and all(a.end <= b.start for a, b in zip(
+                     self.folds[:-1], self.folds[1:], strict=True)),
                  "overlapping or reused folds")
 
     @property
