@@ -12,6 +12,13 @@ def _counts():
                 joint_h1_frames=0, s1_irregular=0)
 
 
+def _add_counts(target, row):
+    _, _, frame, eligible, signal, warm, ready, admissible, irregular = row
+    for key, value in zip(target, (1, frame, eligible, signal, ready, admissible, not warm,
+                                   eligible and warm, irregular), strict=True):
+        target[key] += value
+
+
 class AlignmentTracker:
     """Bounded streaming counters shared by the diagnostic and scored replay."""
 
@@ -33,9 +40,7 @@ class AlignmentTracker:
         if self.boundary is None and eligible and warm:
             self.boundary = dict(sequence=seq, available_ms=at)
         target = self.before if self.boundary is None else self.after
-        for key, value in zip(target, (1, frame, eligible, signal, ready, admissible, not warm,
-                                       eligible and warm, irregular), strict=True):
-            target[key] += value
+        _add_counts(target, row)
         return self.boundary is not None
 
     def report(self):
@@ -102,37 +107,62 @@ def _observations(epoch, quotes, source, policy, design):
         yield row
 
 
-def common_warmup_report(design, *, registries, expected_tips, evidence):
-    """Read original matched terminals and replay only their pinned development input."""
-    from grog.v2.research_input import _open_epoch
+def _matched_warmup(design, options):
     from grog.v2.s1_comparison import S1ComparisonDesign, s1_comparison_report
 
     _require(type(design) is S1ComparisonDesign and design.alignment,
              "uncommitted common warmup design")
-    options = dict(registries=registries, expected_tips=expected_tips, evidence=evidence)
     comparison = s1_comparison_report(design, **options)
     result = dict(schema="synthetic-s1-common-warmup-v1", design=design.key,
                   comparison=comparison, alignment=None, common_scored_start=None,
                   paired_net_difference=None, qualified=False, ranking=None,
                   holdout_access_authorized=False)
     if comparison["status"] != "incomparable":
-        return result | dict(status="insufficient", reason="missing complete matched terminals")
-    item = evidence["H1"]
+        return result | dict(status="insufficient",
+                             reason="missing complete matched terminals"), None
+    item = options["evidence"]["H1"]
     if item.root is None or type(item.max_bytes) is not int or item.max_bytes <= 0:
-        return result | dict(status="insufficient", reason="missing bounded development input")
+        return result | dict(status="insufficient",
+                             reason="missing bounded development input"), None
+    return result, item
+
+
+def _read_alignment(item, design, *, observe=None):
+    """One bounded, original-input pass shared by warmup and scored coverage."""
+    from grog.v2.research_input import _open_epoch
+
     with _open_epoch(item.registry, item.attempt, expected_tip=item.expected_tip,
                      root=item.root, max_bytes=item.max_bytes, source=item.source,
                      sessions=item.sessions, replay=True, segments=item.segments,
                      event_calendar=item.event_calendar,
                      _terminal_artifacts=item.artifacts) as (epoch, quotes):
         _require(epoch.rewarm_at is None, "unsupported common warmup rewarm")
-        alignment = summarize_alignment(
-            _observations(epoch, quotes, item.source, item.gate.policy, design))
+        tracker = AlignmentTracker()
+        for step, row in _annotated_steps(epoch, quotes, item.source, item.gate.policy, design):
+            scored = tracker.observe(row)
+            if observe is not None:
+                observe(step, row, scored)
+        alignment = tracker.report()
         _require(alignment["before"]["h1_frames"] + alignment["after"]["h1_frames"]
                  == len(epoch.bars), "common warmup frame coverage")
         alignment.update(input=epoch.input_digest, unfinalized_start=epoch.unfinalized_start,
                          expected_bars=epoch.expected_bars)
-    _require(comparison == s1_comparison_report(design, **options),
+    return alignment
+
+
+def _finish_warmup(result, design, options, alignment):
+    from grog.v2.s1_comparison import s1_comparison_report
+
+    _require(result["comparison"] == s1_comparison_report(design, **options),
              "changed common warmup terminal")
     return result | dict(status=alignment["status"], alignment=alignment,
                          reason="readiness diagnostic only; no common-boundary scored replay")
+
+
+def common_warmup_report(design, *, registries, expected_tips, evidence):
+    """Read original matched terminals and replay only their pinned development input."""
+    options = dict(registries=registries, expected_tips=expected_tips, evidence=evidence)
+    result, item = _matched_warmup(design, options)
+    if item is None:
+        return result
+    return _finish_warmup(result, design, options, _read_alignment(item, design))

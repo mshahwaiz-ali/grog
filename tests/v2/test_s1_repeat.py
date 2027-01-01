@@ -443,7 +443,8 @@ def _rotation_accounts(probe, policy):
                     first_postclose_delay_ms=probe["first_postclose_delay_ms"],
                     gate=probe["gate"], ledger=probe["ledger"], snapshot=probe["snapshot"],
                     strategy=None, checked=True, repeat=True, friction=FRICTION,
-                    short_allowed=True, event_calendar=probe.get("event_calendar")) as (_, steps):
+                    short_allowed=True, event_calendar=probe.get("event_calendar"),
+                    scoring_design=probe.get("scoring_design")) as (_, steps):
         tip = genesis(policy)
         for step in steps:
             proof = steps.statement.proof

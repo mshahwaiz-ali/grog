@@ -243,6 +243,32 @@ def summarize_window(start, end, opening, cash, tick, sessions, cycles, marks, *
                          worst_day_net=worst(days), worst_week_net=worst(weeks), tail=_tail(rows))
 
 
+def _scored_entries(db, history):
+    """Recover every submitted cycle's original trigger, not just the first fill."""
+    from grog.v2.execution_profile import base_profile
+
+    profile = base_profile(db)
+    _require(profile is not None and history.cycles, "scored opening proof")
+    entries = []
+    for index, cycle in enumerate(history.cycles):
+        if index == 0:
+            seq = profile.trigger_seq
+        else:
+            bound = db.execute("SELECT quote_body FROM cycle_bindings WHERE token=?",
+                               (cycle.closed.proof.token,)).fetchone()
+            _require(bound is not None, "scored rotation binding")
+            seq, digest, at, _source = json.loads(bound[0])
+            _require(at == cycle.created_at and db.execute(
+                "SELECT digest,at FROM quotes WHERE seq=?", (seq,)
+            ).fetchone() == (digest, at), "scored rotation observation")
+        quote = db.execute("SELECT digest,at FROM quotes WHERE seq=?", (seq,)).fetchone()
+        _require(quote is not None and quote[1] == cycle.created_at
+                 and (not entries or (seq > entries[-1]["sequence"]
+                      and quote[1] > entries[-1]["available_ms"])), "scored entry observation")
+        entries.append(dict(sequence=seq, available_ms=quote[1], quote_digest=quote[0]))
+    return tuple(entries)
+
+
 def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
                           event_calendar=None, segments=None):
     """Return the report and private proof from the same original-store snapshot."""
@@ -301,6 +327,7 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
     week_counts = Counter(pair[1] for pair in periods) if periods else None
     cycles, marks, trips = (), (), ()
     history = first_entry = None
+    scored_entries = ()
     breaches = Counter()
     cash = opening
     uri = gate.path.resolve().as_uri() + "?mode=ro"
@@ -337,18 +364,12 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
                     or body.get("mark_schema") != "mark-v2"):
                 return result, proof
             history = _load(db, gate, body["archive"])
-            if "common_scoring" in body:
-                from grog.v2.execution_profile import base_profile
-
-                profile = base_profile(db)
-                _require(profile is not None and history.cycles, "scored opening proof")
-                at = history.cycles[0].created_at
-                _require(db.execute("SELECT at FROM quotes WHERE seq=?", (
-                    profile.trigger_seq,)).fetchone() == (at,), "scored opening observation")
-                first_entry = dict(sequence=profile.trigger_seq, available_ms=at)
             _require(history.cycles and history.cycles[-1].closed.proof.token == life.token
                      and life._closed_cycle(db, history.cycles[-1].closed.proof)
                      == history.cycles[-1].closed, "performance archive tail")
+            if "common_scoring" in body:
+                scored_entries = _scored_entries(db, history)
+                first_entry = {k: scored_entries[0][k] for k in ("sequence", "available_ms")}
             trips = _flows(policy, history)
             _require([_trip(t) for t in trips] == body["trips"],
                      "performance archived economics")
@@ -388,7 +409,8 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
                            currency=policy.book.contract.account_currency,
                            carried=carry is not None)
     return report, proof | dict(opening=opening, cash=cash, marks=marks, carry=carry,
-                                history=history, first_entry=first_entry)
+                                history=history, first_entry=first_entry,
+                                scored_entries=scored_entries)
 
 
 def performance_report(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
