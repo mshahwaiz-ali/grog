@@ -515,6 +515,18 @@ def test_registered_s1_records_partial_and_full_cycles(tmp_path, event_bound):
         item["filled"] for item in body["cycles"]]
     assert history.cycles[0].closed.proof.filled < history.cycles[0].closed.request.quantity
     assert history.cycles[1].closed.proof.filled == history.cycles[1].closed.request.quantity
+
+    from grog.v2.fault_evidence import fault_report
+
+    faults = fault_report(options["registry"], options["attempt"], expected_tip=receipt.tip,
+                          artifacts=options["artifacts"], gate=gate)
+    assert faults["coverage"] == "reconciled" and faults["net"] == body["economics"]["net"]
+    assert [row["token"] for row in faults["cycles"]] == [
+        row.closed.proof.token for row in history.cycles]
+    assert [row["filled_steps"] for row in faults["cycles"]] == [
+        row.closed.proof.filled for row in history.cycles]
+    assert faults["cycles"][0]["cancellation"]["resolution"] in ("CANCELLED", "EXPIRED")
+    assert recovery_pin(current) == before
     assert body["decisions"]["signal"] == 2
     assert body["decisions"].get("occupied", 0) == body["decisions"].get(
         "ambiguous-or-blocked", 0) == 0
