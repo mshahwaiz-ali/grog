@@ -9,14 +9,16 @@ from hashlib import sha256
 from types import SimpleNamespace
 
 import pytest
+from test_linked_scoring import _h1_loss_events, _quiet
 from test_paired_forward import _configuration, _tree_bytes
 
 from grog.v2 import paired_forward, paired_operator, trial_run
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
+from grog.v2.lifecycle import Lifecycle
 
 
-def _plan(tmp, *, incident=False):
-    epochs, _, header = _configuration(tmp, incident=incident)
+def _plan(tmp, *, incident=False, streams=None):
+    epochs, _, header = _configuration(tmp, incident=incident, streams=streams)
     path, work = tmp / "plan.json", tmp / "operator"
     pin = paired_operator.write_plan(path, epochs, header=header)
     return epochs, path, work, pin["plan_sha256"]
@@ -296,3 +298,155 @@ def test_explicit_receipt_recovery_without_replay(tmp_path, monkeypatch, kind):
     with pytest.raises(ValueError, match="stale chain tip"):
         paired_operator.recover(work, checkpoint_path, **options)
     assert _tree_bytes(tmp_path) == before
+
+
+def test_cli_boundary_evidence_has_ordered_original_pins(tmp_path):
+    _, path, work, pin = _plan(tmp_path)
+    result, stderr = _cli("start", path, work, "--sha256", pin, "--boundary-evidence")
+    rows = [json.loads(line) for line in stderr.splitlines()]
+    assert len(rows) == 1 + 6 * 4
+    previous = rows[0]
+    for index in range(6):
+        bound, receipt, linked, checkpoint = rows[1 + index * 4:5 + index * 4]
+        assert [row["event"] for row in (bound, receipt, linked)] == [
+            "bound", "receipt", "linked"]
+        assert all(row["plan_sha256"] == pin for row in (bound, receipt, linked))
+        assert receipt["chain_tip"] == bound["chain_tip"]
+        assert receipt["attempt"] == bound["attempt"]
+        assert bound["registry_tip"] != receipt["registry_tip"]
+        role, window = bound["role"], bound["window"]
+        assert linked["receipt_tips"][role][window] == receipt["registry_tip"]
+        assert linked["chain_tip"] == checkpoint["chain_tip"]
+        assert linked["ordinal"] == checkpoint["ordinal"] == previous["ordinal"] + 1
+        previous = checkpoint
+    assert result["checkpoint"] == previous
+
+
+def test_checkpoint_reconciliation_after_link_and_storage_failure(tmp_path, monkeypatch):
+    _, path, work, pin = _plan(tmp_path)
+    original = paired_operator._write_record
+    observed, boundaries = [], []
+
+    def fail(destination, raw):
+        if destination.name == "001.json":
+            raise OSError("checkpoint publication failed")
+        return original(destination, raw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paired_operator, "_write_record", fail)
+        with pytest.raises(OSError, match="checkpoint publication failed"):
+            paired_operator.start(path, expected_sha256=pin, work_root=work,
+                                  announce=observed.append, announce_boundary=boundaries.append)
+    assert len(observed) == 1
+    bound, receipt, linked = boundaries
+    prior = observed[0]
+    assert bound["event"] == "bound" and linked["event"] == "linked"
+    assert not (work / "000-S1").exists()
+    original_cell = _tree_bytes(work / "000-H1")
+    options = dict(expected_sha256=prior["sha256"], chain_tip=linked["chain_tip"],
+                   role=receipt["role"], window=receipt["window"],
+                   terminal_tip=receipt["registry_tip"])
+    checkpoint = work / "checkpoints/000.json"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("checkpoint repair entered execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    with pytest.raises(ValueError):
+        paired_operator.reconcile_checkpoint(
+            work, checkpoint, **(options | {"terminal_tip": "0" * 64}))
+    with pytest.raises(ValueError):
+        paired_operator.reconcile_checkpoint(
+            work, checkpoint, **(options | {"chain_tip": bound["chain_tip"]}))
+    assert not (work / "checkpoints/001.json").exists()
+    repaired, _ = _cli(
+        "reconcile-checkpoint", work, checkpoint, "--sha256", prior["sha256"],
+        "--chain-tip", linked["chain_tip"], "--role", receipt["role"],
+        "--window", receipt["window"], "--receipt-tip", receipt["registry_tip"])
+    assert repaired["state"] == "CHECKPOINT_RECONCILED_STOPPED"
+    assert repaired["report"]["paths"]["H1"]["windows"][0]["status"] == "linked flat terminal"
+    assert not repaired["report"]["continuity_verified"]
+    assert _tree_bytes(work / "000-H1") == original_cell
+    assert not (work / "000-S1").exists()
+    before = _tree_bytes(tmp_path)
+    assert paired_operator.reconcile_checkpoint(work, checkpoint, **options) == repaired
+    assert _tree_bytes(tmp_path) == before
+    assert paired_operator.inspect(
+        work, work / "checkpoints/001.json",
+        expected_sha256=repaired["checkpoint"]["sha256"]) == repaired["report"]
+    assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]
+    # Preserve a conflicting record rather than silently replacing historical evidence.
+    damaged = work / "checkpoints/001.json"
+    damaged.write_bytes(b"partial")
+    before = _tree_bytes(tmp_path)
+    with pytest.raises(ValueError, match="record digest mismatch"):
+        paired_operator.reconcile_checkpoint(work, checkpoint, **options)
+    assert _tree_bytes(tmp_path) == before
+
+
+def test_unfinished_filled_claim_recovery_contains_original_exposure(tmp_path, monkeypatch):
+    _, path, work, pin = _plan(
+        tmp_path, streams=(lambda _: _h1_loss_events(), _quiet, _quiet))
+    observed, boundaries, original = [], [], {}
+    apply = Lifecycle.apply
+
+    def interrupt(self, *args, **kwargs):
+        view = apply(self, *args, **kwargs)
+        if view.position and view.protected:
+            original.update(gate=self.gate, token=self.token, view=view)
+            raise InterruptedError
+        return view
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Lifecycle, "apply", interrupt)
+        with pytest.raises(InterruptedError):
+            paired_operator.start(path, expected_sha256=pin, work_root=work,
+                                  announce=observed.append, announce_boundary=boundaries.append)
+    assert len(observed) == len(boundaries) == 1
+    bound, = boundaries
+    prior, = observed
+    gate = original["gate"]
+    assert gate.status().attempts == 1
+    checkpoint = work / "checkpoints/000.json"
+    options = dict(expected_sha256=prior["sha256"], chain_tip=bound["chain_tip"],
+                   role=bound["role"], window=bound["window"])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("claim recovery entered execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    monkeypatch.setattr(trial_run, "_execute_linked", forbidden)
+    with pytest.raises(ValueError):
+        paired_operator.resolve_claim(work, checkpoint, registry_tip="0" * 64, **options)
+    assert gate.status().attempts == 1
+    claim, = tuple((work / "000-H1").glob(".*.claim"))
+    raw_claim = claim.read_bytes()
+    before = gate.status()
+    claim.write_bytes(raw_claim + b" ")
+    with pytest.raises(ValueError, match="recovery claim pin"):
+        paired_operator.resolve_claim(work, checkpoint, registry_tip=bound["registry_tip"],
+                                      **options)
+    assert gate.status() == before
+    claim.write_bytes(raw_claim)
+    resolved, _ = _cli(
+        "resolve-claim", work, checkpoint, "--sha256", prior["sha256"],
+        "--chain-tip", bound["chain_tip"], "--role", bound["role"], "--window",
+        bound["window"], "--registry-tip", bound["registry_tip"])
+    assert resolved["state"] == "RECEIPT_READY_STOPPED"
+    assert resolved["outcome"] == "FAILED" and resolved["reason"] == "interrupted trial"
+    status = gate.status()
+    assert status.halted and status.state == "UNKNOWN"
+    assert status.reserved > 0 and status.attempts == 1
+    view = Lifecycle(gate, original["token"]).view()
+    assert view.position == original["view"].position
+    assert view.protected == original["view"].protected
+    assert view.stop == original["view"].stop and view.unknown
+    assert not (work / "000-S1").exists()
+    contained = paired_operator.recover(
+        work, checkpoint, terminal_tip=resolved["receipt_tip"], kind="incident", **options)
+    assert contained["state"] == "RECOVERED_STOPPED" and contained["report"]["incident"]
+    assert contained["report"]["paths"]["H1"]["performance"] is None
+    assert gate.status() == status and not (work / "000-S1").exists()
+    assert all(row["status"] == "blocked"
+               for row in contained["report"]["paths"]["H1"]["windows"][1:])
+    assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]

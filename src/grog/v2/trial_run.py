@@ -1634,11 +1634,12 @@ def _execute_linked(trial, snapshot):
 
 
 def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
-                       previous_evidence=None, retain_incident=False, **trial):
+                       previous_evidence=None, retain_incident=False, on_boundary=None, **trial):
     """Bind the forward window, derive its opening, run the registered trial, then carry cash."""
     from grog.v2.account_chain import ChainLog
 
     _require(type(chain) is ChainLog and type(retain_incident) is bool, "linked chain")
+    _require(on_boundary is None or callable(on_boundary), "linked boundary observer")
     state, trace = chain.verified_trace(chain_tip)
     trial["capacity"] = _linked_capacity(state, spec, trial)
     key = (spec["strategy"], spec["scenario"], spec["account"])
@@ -1656,7 +1657,14 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
             "ask": quote.ask_ticks}, previous=spec.get("previous"))
     if "_linked_scoring" in trial:
         trial["_linked_scoring"] = replace(trial["_linked_scoring"], tip=bound)
+    if on_boundary is not None:
+        on_boundary(dict(event="bound", chain_tip=bound, registry_tip=trial["expected_tip"],
+                         attempt=trial["attempt"], claim=trial["_expected_claim"]))
     receipt = _execute_linked(trial, snapshot)
+    if on_boundary is not None:
+        on_boundary(dict(event="receipt", chain_tip=bound, registry_tip=receipt.tip,
+                         attempt=trial["attempt"], artifact=receipt.artifact,
+                         outcome=receipt.outcome.value, reason=receipt.reason))
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}
     link = _finish_link(chain, spec, trial, book, bound, retain_incident=retain_incident)
@@ -1817,13 +1825,17 @@ def _check_prepared_store(db, gate, body):
                      "prepared missed entry evidence")
 
 
-def recover_trial(registry, attempt, *, expected_tip, artifacts, gate):
+def recover_trial(registry, attempt, *, expected_tip, artifacts, gate, expected_claim=None):
     """Recover an unfinished local v2 claim. Never enter the replay engine."""
+    if expected_claim is not None:
+        _hex64(expected_claim, "recovery claim pin")
     with _exclusive(registry):
         record = _registered(registry, expected_tip, attempt)
         _require(record.outcome is None, "terminal attempt")
         path = _claim_path(registry, attempt)
         raw = _read_local(path, CLAIM_BYTES, "missing claim")
+        if expected_claim is not None:
+            _require(sha256(raw).hexdigest() == expected_claim, "recovery claim pin")
         claim = json.loads(raw)
         _require(claim["schema"] == "trial-claim-v2" and claim["attempt"] == attempt
                  and claim["before"] == expected_tip and claim["plan"] == registry.plan.key

@@ -27,7 +27,9 @@ from grog.v2.paired_forward import (
     freeze_paired_forward,
     inspect_paired_forward,
     paired_template,
+    reconcile_paired_checkpoint,
     recover_paired_receipt,
+    resolve_paired_claim,
     run_paired_forward,
 )
 from grog.v2.research import (
@@ -331,19 +333,30 @@ def _admission_bytes(plan_sha256, prior_tip, role, window, ordinal):
                        prior_tip=prior_tip, role=role, window=window, ordinal=ordinal))
 
 
-def _retain_checkpoint(work, plan_sha256, tip, pins):
+def _retain_checkpoint(work, plan_sha256, tip, pins, *, allow_existing=False):
     ordinal = sum(len(cells) for cells in pins.values())
     record = dict(schema="synthetic-paired-checkpoint-v1", plan_sha256=plan_sha256,
                   chain_tip=tip, receipt_tips=pins, ordinal=ordinal)
     path = work / "checkpoints" / f"{ordinal:03d}.json"
     raw = _bytes(record)
     _require(len(raw) <= MAX_CHECKPOINT_BYTES, "checkpoint capacity")
-    return dict(path=str(path), sha256=_write_record(path, raw), chain_tip=tip, ordinal=ordinal)
+    if allow_existing and (path.exists() or path.is_symlink()):
+        pin = sha256(raw).hexdigest()
+        _read_record(path, pin, MAX_CHECKPOINT_BYTES)
+    else:
+        pin = _write_record(path, raw)
+    return dict(path=str(path), sha256=pin, chain_tip=tip, ordinal=ordinal)
 
 
-def start(plan_path, *, expected_sha256, work_root, announce=None):
+def _emit_boundary(announce, plan_sha256, event):
+    if announce is not None:
+        announce(dict(event, schema="synthetic-paired-boundary-v1", plan_sha256=plan_sha256))
+
+
+def start(plan_path, *, expected_sha256, work_root, announce=None, announce_boundary=None):
     """Start exactly once in a new directory. Retain pins before the next cell."""
     _require(announce is None or callable(announce), "checkpoint announcer")
+    _require(announce_boundary is None or callable(announce_boundary), "boundary announcer")
     body, raw, epochs, header = _load_plan(plan_path, expected_sha256)
     _preflight(body, epochs, expected_sha256, work_root)
     work_root.mkdir(mode=0o700)
@@ -357,8 +370,15 @@ def start(plan_path, *, expected_sha256, work_root, announce=None):
         last = None
         latest_pins = None
 
+        def emit(event):
+            _emit_boundary(announce_boundary, expected_sha256, event)
+
         def retain(tip, pins):
             nonlocal last, latest_pins
+            if last is not None:
+                emit(dict(event="linked", chain_tip=tip,
+                          receipt_tips={role: cells.copy() for role, cells in pins.items()},
+                          ordinal=sum(len(cells) for cells in pins.values())))
             last = _retain_checkpoint(work_root, expected_sha256, tip, pins)
             latest_pins = {role: cells.copy() for role, cells in pins.items()}
             if announce is not None:
@@ -378,7 +398,8 @@ def start(plan_path, *, expected_sha256, work_root, announce=None):
         try:
             tip, _, report = run_paired_forward(
                 chain, expected_tip=genesis, epochs=epochs, work_root=work_root,
-                on_commit=retain, before_cell=admit)
+                on_commit=retain, before_cell=admit,
+                on_boundary=emit if announce_boundary is not None else None)
         except _BoundaryHalt:
             state = "STOPPED_AT_BOUNDARY"
             tip = last["chain_tip"]
@@ -428,33 +449,63 @@ def inspect(work_root, checkpoint_path, *, expected_sha256):
             work_root=work_root, receipt_tips=record["receipt_tips"])
 
 
-def recover(work_root, checkpoint_path, *, expected_sha256, chain_tip, role, window,
-            terminal_tip, kind, announce=None):
-    """Explicitly link a committed receipt and retain a stopped checkpoint.
+def _verify_admission(work_root, record, role, window):
+    ordinal = record["ordinal"] + 1
+    raw = _admission_bytes(record["plan_sha256"], record["chain_tip"], role, window, ordinal)
+    with _control(work_root) as control:
+        _read_record(control / f"admitted-{ordinal:03d}.json",
+                     sha256(raw).hexdigest(), MAX_CHECKPOINT_BYTES)
+    return _directory(work_root / "checkpoints") / f"{ordinal:03d}.json"
 
-    No uncommitted trial recovery, quote replay, automatic resume or risk reset.
-    A checkpoint publication failure leaves the original linked result retained.
-    """
-    _require(announce is None or callable(announce), "checkpoint announcer")
+
+def resolve_claim(work_root, checkpoint_path, *, expected_sha256, chain_tip, role, window,
+                  registry_tip):
+    """Resolve an original unfinished claim without creating an account link."""
     _directory(work_root)
     with lease(work_root):
         record, epochs, chain = _checkpoint_context(work_root, checkpoint_path, expected_sha256)
         _pin(chain_tip)
         chain.verified_trace(chain_tip)
         halt(work_root, expected_sha256=record["plan_sha256"])
-        ordinal = record["ordinal"] + 1
-        checkpoint_dir = _directory(work_root / "checkpoints")
-        next_checkpoint = checkpoint_dir / f"{ordinal:03d}.json"
+        next_checkpoint = _verify_admission(work_root, record, role, window)
         if next_checkpoint.exists() or next_checkpoint.is_symlink():
             raise FileExistsError(next_checkpoint)
-        raw = _admission_bytes(record["plan_sha256"], record["chain_tip"], role, window, ordinal)
-        with _control(work_root) as control:
-            _read_record(control / f"admitted-{ordinal:03d}.json",
-                         sha256(raw).hexdigest(), MAX_CHECKPOINT_BYTES)
+        receipt = resolve_paired_claim(
+            chain, expected_tip=chain_tip, prior_tip=record["chain_tip"], epochs=epochs,
+            work_root=work_root, receipt_tips=record["receipt_tips"], role=role,
+            window=window, registry_tip=registry_tip)
+        _require(chain.tip() == chain_tip, "unexpected recovery link")
+        return dict(mode="OFFLINE", state="RECEIPT_READY_STOPPED", chain_tip=chain_tip,
+                    role=role, window=window, receipt_tip=receipt.tip,
+                    artifact=receipt.artifact, outcome=receipt.outcome.value,
+                    reason=receipt.reason, entry_enabled=False, qualified=False)
+
+
+def recover(work_root, checkpoint_path, *, expected_sha256, chain_tip, role, window,
+            terminal_tip, kind, announce=None, announce_boundary=None):
+    """Explicitly link a committed receipt and retain a stopped checkpoint.
+
+    No quote replay, automatic resume or risk reset.
+    A checkpoint publication failure leaves the original linked result retained.
+    """
+    _require(announce is None or callable(announce), "checkpoint announcer")
+    _require(announce_boundary is None or callable(announce_boundary), "boundary announcer")
+    _directory(work_root)
+    with lease(work_root):
+        record, epochs, chain = _checkpoint_context(work_root, checkpoint_path, expected_sha256)
+        _pin(chain_tip)
+        chain.verified_trace(chain_tip)
+        halt(work_root, expected_sha256=record["plan_sha256"])
+        next_checkpoint = _verify_admission(work_root, record, role, window)
+        if next_checkpoint.exists() or next_checkpoint.is_symlink():
+            raise FileExistsError(next_checkpoint)
         after, pins = recover_paired_receipt(
             chain, expected_tip=chain_tip, prior_tip=record["chain_tip"], epochs=epochs,
             work_root=work_root, receipt_tips=record["receipt_tips"], role=role,
             window=window, terminal_tip=terminal_tip, kind=kind)
+        _emit_boundary(announce_boundary, record["plan_sha256"], dict(
+            event="linked", chain_tip=after, receipt_tips={r: c.copy() for r, c in pins.items()},
+            ordinal=record["ordinal"] + 1))
         checkpoint = _retain_checkpoint(work_root, record["plan_sha256"], after, pins)
         if announce is not None:
             announce(dict(checkpoint))
@@ -462,6 +513,26 @@ def recover(work_root, checkpoint_path, *, expected_sha256, chain_tip, role, win
             chain, expected_tip=after, epochs=epochs, work_root=work_root, receipt_tips=pins)
         return dict(mode="OFFLINE", state="RECOVERED_STOPPED", checkpoint=checkpoint,
                     report=report, entry_enabled=False, qualified=False)
+
+
+def reconcile_checkpoint(work_root, checkpoint_path, *, expected_sha256, chain_tip,
+                         role, window, terminal_tip):
+    """Reconstruct a missing checkpoint from one independently pinned existing link."""
+    _directory(work_root)
+    with lease(work_root):
+        record, epochs, chain = _checkpoint_context(work_root, checkpoint_path, expected_sha256)
+        _pin(chain_tip)
+        chain.verified_trace(chain_tip)
+        _verify_admission(work_root, record, role, window)
+        pins, report = reconcile_paired_checkpoint(
+            chain, expected_tip=chain_tip, prior_tip=record["chain_tip"], epochs=epochs,
+            work_root=work_root, receipt_tips=record["receipt_tips"], role=role,
+            window=window, terminal_tip=terminal_tip)
+        halt(work_root, expected_sha256=record["plan_sha256"])
+        checkpoint = _retain_checkpoint(
+            work_root, record["plan_sha256"], chain_tip, pins, allow_existing=True)
+        return dict(mode="OFFLINE", state="CHECKPOINT_RECONCILED_STOPPED",
+                    checkpoint=checkpoint, report=report, entry_enabled=False, qualified=False)
 
 
 def main():
@@ -472,22 +543,32 @@ def main():
         sub.add_argument("plan", type=Path)
         sub.add_argument("work", type=Path)
         sub.add_argument("--sha256", required=True)
+        if action == "start":
+            sub.add_argument("--boundary-evidence", action="store_true")
     for action in ("status", "halt"):
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("work", type=Path)
         sub.add_argument("--sha256", required=True)
-    for action in ("inspect", "recover"):
+    for action in ("inspect", "recover", "resolve-claim", "reconcile-checkpoint"):
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("work", type=Path)
         sub.add_argument("checkpoint", type=Path)
         sub.add_argument("--sha256", required=True)
-        if action == "recover":
+        if action != "inspect":
             sub.add_argument("--chain-tip", required=True)
             sub.add_argument("--role", required=True, choices=("H1", "S1"))
             sub.add_argument("--window", required=True)
-            sub.add_argument("--receipt-tip", required=True)
+            pin = "--registry-tip" if action == "resolve-claim" else "--receipt-tip"
+            sub.add_argument(pin, required=True)
+        if action == "recover":
             sub.add_argument("--kind", required=True, choices=("terminal", "incident"))
+            sub.add_argument("--boundary-evidence", action="store_true")
     args = parser.parse_args()
+
+    def announce(record):
+        print(canonical_json(record), file=sys.stderr, flush=True)
+
+    boundary = announce if getattr(args, "boundary_evidence", False) else None
     try:
         if args.command == "inspect":
             result = inspect(args.work, args.checkpoint, expected_sha256=args.sha256)
@@ -499,13 +580,23 @@ def main():
                 args.work, args.checkpoint, expected_sha256=args.sha256,
                 chain_tip=args.chain_tip, role=args.role, window=args.window,
                 terminal_tip=args.receipt_tip, kind=args.kind,
-                announce=lambda record: print(canonical_json(record), file=sys.stderr, flush=True))
+                announce=announce, announce_boundary=boundary)
+        elif args.command == "resolve-claim":
+            result = resolve_claim(
+                args.work, args.checkpoint, expected_sha256=args.sha256,
+                chain_tip=args.chain_tip, role=args.role, window=args.window,
+                registry_tip=args.registry_tip)
+        elif args.command == "reconcile-checkpoint":
+            result = reconcile_checkpoint(
+                args.work, args.checkpoint, expected_sha256=args.sha256,
+                chain_tip=args.chain_tip, role=args.role, window=args.window,
+                terminal_tip=args.receipt_tip)
         elif args.command == "preflight":
             result = preflight(args.plan, expected_sha256=args.sha256, work_root=args.work)
         else:
             result = start(
                 args.plan, expected_sha256=args.sha256, work_root=args.work,
-                announce=lambda record: print(canonical_json(record), file=sys.stderr, flush=True))
+                announce=announce, announce_boundary=boundary)
     except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, ArithmeticError) as exc:
         print(f"Offline paired operation blocked: {exc}", file=sys.stderr)
         return 1

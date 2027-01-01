@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · Safe admission verified; offline interrupted-claim and checkpoint repair candidate
+
+Owner-local fast-forward to [c31b245](https://github.com/mshahwaiz-ali/grog/commit/c31b245b6f48a0e44065d8819b96598e93a4a842). Touched-file Ruff PASS; **20 passed, 5 deselected in 39.92 s**. Retained evidence: `~/data_drive/grog-o3.5vnplKvi`. Owner wrapper compared the five ordered stash IDs; no diff appears in the supplied output. Local files were not independently inspected.
+
+- O4 source candidate closes the interruption between bound/registered claim and receipt, and the gap between a committed account link and checkpoint publication. Optional boundary evidence records expose original bound, receipt and linked tips for independent retention; no inferred trusted pins from the mutable store. Claims require the chain's exact original claim digest under the native registry lease. Explicit claim resolution returns a receipt without linking; explicit recovery selects flat terminal or incident containment. Missing claim, wrong pins or changed originals stop.
+- Checkpoint reconciliation authenticates exactly one already linked cell after the independently retained prefix and matching admission, independently reads the native report and retains only the missing checkpoint or verifies an identical one. Never overwrites a partial or conflicting record; no account replay, cash reset, rearm or suffix execution.
+- New candidate tests: cold CLI boundary evidence, failed checkpoint publication and repair, and interrupted protected real synthetic fill with recovery to UNKNOWN/retained reservation followed by explicit incident containment. Targeted execution is pending. Previous results do not cover the new tree.
+- This is the final planned offline operator recovery increment before integrated fault rehearsal and R3 consolidation; stop adding features unless a demonstrated defect or remaining acceptance requirement warrants it. R3 needs independent review and one consolidated final-tree regression. B3a partial, 8/15 accepted, G01 draft, V0 open, 72-cell ceiling intact. No external execution access. Actual power loss, active-cell emergency halt and continuous supervision remain unqualified.
+
+
 ## 2 January 2027 · Persisted operator verified; safe admission/receipt recovery candidate
 
 Owner-local fast-forward to [113ae1b](https://github.com/mshahwaiz-ali/grog/commit/113ae1b986d126e651aaef6065aef732f5dd8b04). Touched-file Ruff passed; focused paired operator/session/controller checks: **36 passed, 9 deselected in 12.50 s**. Retained evidence `~/data_drive/grog-o2.JOoDYqcp`. The supplied successful wrapper output contains no stash diff; the actual local stash files are not independently accessible. The previous source candidate is owner-verified, not independently accepted or full-regression verified.

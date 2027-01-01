@@ -40,6 +40,7 @@ from grog.v2.trial_run import (
     authenticate_opening,
     record_linked_incident,
     recover_linked_terminal,
+    recover_trial,
     run_linked_forward,
 )
 
@@ -296,7 +297,7 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence, *, recove
 
 
 def _execute_cell(chain, tip, epoch, window, key, role, design, manifest, policy,
-                  previous, predecessor, path, opening):
+                  previous, predecessor, path, opening, *, on_boundary=None):
     book = policy.book
     quote, side = opening
     carry = None
@@ -321,9 +322,14 @@ def _execute_cell(chain, tip, epoch, window, key, role, design, manifest, policy
                 scoring_cell=window["scoring_cell"])
     if previous is not None:
         spec["previous"] = previous.gate.policy.book.contract
+
+    def boundary(event):
+        on_boundary(dict(event, role=role, window=window["id"]))
+
     receipt, after = run_linked_forward(
         chain, spec, book=book, quote=quote, now=quote.stamp.received_time_ms, side=side,
         chain_tip=tip, previous_evidence=previous, retain_incident=True,
+        on_boundary=boundary if on_boundary is not None else None,
         registry=registry, attempt=manifest.key, expected_tip=registered, artifacts=artifacts,
         root=epoch.root, max_bytes=epoch.max_bytes, source=epoch.source, sessions=epoch.sessions,
         segments=epoch.segments, event_calendar=epoch.event_calendar, ledger=ledger, gate=gate,
@@ -408,17 +414,10 @@ def _restore_original_prefix(chain, *, expected_tip, epochs, work_root, receipt_
     return evidence
 
 
-def recover_paired_receipt(chain, *, expected_tip, prior_tip, epochs, work_root,
-                           receipt_tips, role, window, terminal_tip, kind):
-    """Link one original committed receipt; never replay, rearm or manufacture cash.
-
-    The current binding must immediately follow the independently retained prefix.
-    The caller supplies the terminal registry tip; no tip is inferred from a store.
-    Incident containment is explicit and cannot be substituted for a flat terminal.
-    """
-    _require(role in _ROLES and kind in ("terminal", "incident"), "paired recovery kind")
+def _paired_recovery_context(chain, *, expected_tip, prior_tip, epochs, work_root,
+                             receipt_tips, role, window):
+    _require(role in _ROLES, "paired recovery role")
     _pin(prior_tip)
-    _pin(terminal_tip)
     state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     _, trace = chain.verified_trace(expected_tip)
     key = keys[role]
@@ -450,8 +449,35 @@ def recover_paired_receipt(chain, *, expected_tip, prior_tip, epochs, work_root,
                 contract=frozen["contract"], book_scope=policy.book.scope,
                 policy_key=policy.key, predecessor=row["last_forward"],
                 profile=manifest.profile, scoring_cell=frozen["scoring_cell"])
-    options = dict(chain_tip=expected_tip, registry=registry, attempt=manifest.key,
-                   expected_tip=terminal_tip, artifacts=path / "artifacts", gate=gate)
+    options = dict(registry=registry, attempt=manifest.key,
+                   artifacts=path / "artifacts", gate=gate)
+    _require(binding["book_scope"] == policy.book.scope
+             and binding["policy_key"] == policy.key
+             and binding.get("scoring_cell") == frozen["scoring_cell"],
+             "recovery original binding")
+    return epoch, spec, binding, options
+
+
+def resolve_paired_claim(chain, *, expected_tip, prior_tip, epochs, work_root,
+                         receipt_tips, role, window, registry_tip):
+    """Resolve one pinned unfinished claim, but do not link or admit another cell."""
+    _pin(registry_tip)
+    _, _, binding, options = _paired_recovery_context(
+        chain, expected_tip=expected_tip, prior_tip=prior_tip, epochs=epochs,
+        work_root=work_root, receipt_tips=receipt_tips, role=role, window=window)
+    return recover_trial(**options, expected_tip=registry_tip,
+                         expected_claim=binding["trial_claim"])
+
+
+def recover_paired_receipt(chain, *, expected_tip, prior_tip, epochs, work_root,
+                           receipt_tips, role, window, terminal_tip, kind):
+    """Link one original committed receipt; never replay, rearm or manufacture cash."""
+    _require(kind in ("terminal", "incident"), "paired recovery kind")
+    _pin(terminal_tip)
+    epoch, spec, _, options = _paired_recovery_context(
+        chain, expected_tip=expected_tip, prior_tip=prior_tip, epochs=epochs,
+        work_root=work_root, receipt_tips=receipt_tips, role=role, window=window)
+    options.update(chain_tip=expected_tip, expected_tip=terminal_tip)
     if kind == "terminal":
         _, after = recover_linked_terminal(
             chain, spec, **options, source=epoch.source, sessions=epoch.sessions,
@@ -461,6 +487,33 @@ def recover_paired_receipt(chain, *, expected_tip, prior_tip, epochs, work_root,
     pins = {r: items.copy() for r, items in receipt_tips.items()}
     pins[role][window] = terminal_tip
     return after, pins
+
+
+def reconcile_paired_checkpoint(chain, *, expected_tip, prior_tip, epochs, work_root,
+                                receipt_tips, role, window, terminal_tip):
+    """Verify exactly one already linked cell beyond a retained prefix; write nothing."""
+    _require(role in _ROLES, "paired recovery role")
+    _pin(prior_tip)
+    _pin(terminal_tip)
+    state, keys, _ = _verified_roster(chain, expected_tip, epochs, work_root)
+    _, trace = chain.verified_trace(expected_tip)
+    _require(len(trace) >= 2, "missing checkpoint link")
+    before = trace[-3][0] if len(trace) > 2 else make_template(chain.template())[1]
+    binding, terminal = trace[-2][1], trace[-1][1]
+    key = keys[role]
+    _require(before == prior_tip and binding["schema"] == "study-child-v1"
+             and terminal["schema"] in ("study-terminal-v1", "study-incident-v1")
+             and binding["chain"] == terminal["chain"] == list(key)
+             and binding["window"] == terminal["window"] == window
+             and state["chains"][key]["open"] is None, "checkpoint link provenance")
+    _require(type(receipt_tips) is dict and set(receipt_tips) == set(_ROLES)
+             and all(type(v) is dict for v in receipt_tips.values())
+             and window not in receipt_tips[role], "checkpoint receipt prefix")
+    pins = {r: items.copy() for r, items in receipt_tips.items()}
+    pins[role][window] = terminal_tip
+    report = inspect_paired_forward(
+        chain, expected_tip=expected_tip, epochs=epochs, work_root=work_root, receipt_tips=pins)
+    return pins, report
 
 
 def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_tips):
@@ -495,7 +548,7 @@ def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_ti
 
 
 def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
-                       on_commit=None, before_cell=None):
+                       on_commit=None, before_cell=None, on_boundary=None):
     """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
 
     Return the retained chain tip, original evidence and independently reconstructed report.
@@ -507,6 +560,7 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
     """
     _require(on_commit is None or callable(on_commit), "paired checkpoint observer")
     _require(before_cell is None or callable(before_cell), "paired admission control")
+    _require(on_boundary is None or callable(on_boundary), "paired boundary observer")
     state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     if evidence is None:
         evidence = {role: {} for role in _ROLES}
@@ -552,7 +606,8 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
                 opening = _first_quote(epoch)
             item, tip = _execute_cell(
                 chain, tip, epoch, window, key, role, design, manifest, policy, previous,
-                row["last_forward"], _cell_path(work_root, index, role), opening)
+                row["last_forward"], _cell_path(work_root, index, role), opening,
+                on_boundary=on_boundary)
             evidence[role][name] = item
             state, _ = chain.verified_trace(tip)
             if on_commit is not None:
