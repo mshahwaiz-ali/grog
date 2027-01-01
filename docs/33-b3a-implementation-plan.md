@@ -1,5 +1,34 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+## R2 · Existing evidence crosswalk and remaining gaps (1 January 2027)
+
+Use the R0 passing baseline and R1 split-run evidence in [24](24-implementation-checkpoint.md); do not repeat unchanged checks at every editing step. Run the changed behavior and immediately affected interactions; R3 independently consolidates the complete final tree. The following is a source/test crosswalk, not a claim that every item was executed in one study or that B3a is accepted.
+
+| B3a / R2 requirement | Existing test evidence | Evidence boundary |
+|---|---|---|
+| Pure causal H1 strategies, no strategy dispatch | `test_strategy.py::test_future_append_invariance` (all four rule types), `test_no_risk_or_execution_imports_in_strategy`, `test_independent_exact_indicator_oracle` | Decision identities and exact synthetic arithmetic |
+| Frozen S1, gap/sequence failure, provenance and seal exclusion | `test_s1_replay.py::test_prefix_and_fail_closed_on_bad_sequence`; `test_research_input.py::test_future_append_preserves_prefix_not_input_seal`, `test_segments_drive_decisions_walk_and_reject_holdout`, `test_registration_and_file_pins`; `test_research.py::test_data_boundary_rejects_before_yield` | Synthetic development only; no holdout read |
+| Complete attempt accounting and capacity rejection | `test_trial_inventory.py::test_all_cells_retries_missing_and_cross_cell_lineage`; `test_trial_study.py::test_synthetic_h1_matrix`, `test_full_h1_matrix_is_blocked_before_any_claim`; `test_study_roster.py::test_roster_preflight_does_not_shard_or_drop_missing_cells` | 72-cell fixture retained (60 complete, 12 failed); full 672-cell design blocked |
+| Actual filled paired paths and independent carry | `test_paired_forward.py::test_filled_pair_carries_independent_cash_and_restarts_without_writes`, `test_paired_incident_after_realized_loss_blocks_only_affected_role`, interruption cases; `test_s1_scored_report.py` | R1 original receipt/gate/chain identity; synthetic fixture only |
+| Actual fee/cash reconciliation and missed opportunities | `test_economic_oracle_integration.py`, `test_opportunity_report.py`, `test_opportunity_valuation.py`, `test_continuous_report.py` | Distinguish observed realized cash from hypothetical missed outcomes |
+| Comparable stress versus strategy and no incomplete inference | `test_stress_pairs.py`, `test_paired_inference.py`, `test_scenario_inference.py`, `test_study_criteria.py` | Missing/incident results are excluded from scoring, retained in inventory |
+
+Nine criteria still deliberately report insufficient in `study_criteria._assessment`. Do not promote them from separate passing fixtures or caller assertions. Same-run evidence or an explicit exclusion remains required:
+
+| Criterion | Evidence or exclusion |
+|---|---|
+| `s1_comparability` | R1/common-scored paired fixture proves mechanics, not matching the full G01 roster. Exclude unmatched cells from inference. |
+| `fee_replay` | Fixed-fill sensitivity is already distinguished from causal replay. The new causal changed-fee fixture in `test_trial_run.py` verifies independently registered fee changes against identical input, including resizing and exact ledger charges; pending execution. Full same-study coverage remains open. |
+| `venue_cost_calibration` | No empirical venue economics or executable historical feed; external blocker. |
+| `combined_faults` | Individual synthetic lifecycle faults exist. A precommitted combined severe scenario tied to the original study is not verified. |
+| `monetary_opportunity` | Separate synthetic reference tests; no same-study counterfactual coverage. Do not credit ledger or qualification. |
+| `economic_feasibility` | Independent synthetic statement/reservation tests; venue-specific FX/collateral/minimum size still unknown. |
+| `operational_safety_review` | R1 mechanics are synthetic; independent safety review and later operational rehearsal remain open. |
+| `frozen_protocol` | `synthetic_freeze_record` is a content-addressed draft planning artifact. It binds the roster, declared metadata and budgets, records all unresolved freeze fields and never authorizes execution. Actual G01 remains draft. |
+| `sealed_sample` | Seal metadata only. Independent release is prohibited; no read or qualification. |
+
+R2 candidate adds the versioned freeze record to the existing `study_roster.py` (no separate diagnostic module). `test_synthetic_freeze_record_*` exercise canonical serialization, the 672-cell visibility / 72-cell guard, changed declarations and holdout-key refusal. The causal changed-fee fixture reuses the existing trial builder; it is a synthetic comparison, not calibrated fee evidence. Run the new tests and relevant cheap roster checks; retain the generated JSON with the run evidence. No changes to thresholds, study authority or historical evidence. Until verified, the new record is a candidate. Remaining R2 work is combined-fault evidence, wider causal fee and same-run reconciliation; no automatic R3 or acceptance.
+
 ## 1 January 2027 · Execution order for Milo
 
 This sequence supersedes the order of the December batches below. Retain their technical checks as references. Start at the first unverified gate in [24](24-implementation-checkpoint.md). Use [32](32-v2-reassessment.md) for product scope and [18](18-research-findings.md) for strategy priorities. No new cards. Offline synthetic work only until a separate gate opens. No automatic permission to publish.

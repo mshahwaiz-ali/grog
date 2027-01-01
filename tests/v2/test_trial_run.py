@@ -521,3 +521,45 @@ def test_cost_v4_partial_fill_and_prepared_store_binding(tmp_path):
     with pytest.raises(ValueError, match="cost explanation"):
         _require_cost_explanation(missing)
     assert commit_trial(args["registry"], prepared, artifacts=args["artifacts"]) == prepared.receipt
+
+
+def test_causal_changed_fee_replay_resizes_and_reconciles_original_quotes(tmp_path):
+    from fractions import Fraction
+
+    from grog.v2.cycle_history import read_history
+
+    rows = []
+    # The per-entry ceiling is 250 USD. Increasing the round-trip charge
+    # from 4 to 150 USD per step leaves room for one step, not two.
+    for fee, quantity in ((400, 2), (15000, 1)):
+        args = args_for(tmp_path / str(fee), closeout=True, round_trip_fee=fee)
+        manifest, = (a.manifest for a in args["registry"].view(args["expected_tip"]).attempts)
+        receipt = run_trial(**args)
+        assert receipt.outcome is Outcome.COMPLETE
+        assert read_receipt(args["registry"], args["attempt"], expected_tip=receipt.tip,
+                            artifacts=args["artifacts"]) == receipt
+        body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+        history = read_history(args["gate"], expected_tip=body["archive"])
+        cycle, = history.cycles
+        assert cycle.closed.request.quantity == cycle.closed.proof.filled == quantity
+        assert cycle.closed.proof.position == 0
+        assert body["execution"]["full"] == body["execution"]["closed"] == 1
+        assert not body["qualified"] and not body["halted"]
+        gross = Fraction(quantity, 10)
+        charges = Fraction(fee * quantity, 100)
+        economics = body["economics"]
+        assert Fraction(economics["gross"]) == gross
+        assert Fraction(economics["fees"]) == charges
+        assert Fraction(economics["net"]) == gross - charges
+        assert history.cash == Fraction(body["cash"]) == 100000 + gross - charges
+        assert body["cost_explanation"]["reconciliation_residual"] == "0"
+        rows.append((manifest, body, cycle.closed))
+    base, expensive = rows
+    assert base[0].input_digest == expensive[0].input_digest
+    assert base[0].profile != expensive[0].profile
+    pins = [dict(row[0].pins) for row in rows]
+    assert {k for k in pins[0] if pins[0][k] != pins[1][k]} == {"policy", "costs"}
+    assert base[1]["decisions"] == expensive[1]["decisions"]
+    assert base[2].request.intent == expensive[2].request.intent
+    assert base[2].snapshot.equity == expensive[2].snapshot.equity == 10000000
+    assert base[1]["cash"] != expensive[1]["cash"]

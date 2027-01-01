@@ -143,7 +143,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
           short=False, stop_out=False, quiet=None, periods=(), open_fault=None,
           event_calendar=None, event_ticks=(), closeout_bid=112, risk_days=False,
-          second_tick_ms=4):
+          second_tick_ms=4, round_trip_fee=None):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -240,6 +240,8 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     wide = held or stop_out
     policy = replace(P, book=book, risk_periods=periods,
                      max_age=H + 2 if wide else H if trailing else P.max_age)
+    if round_trip_fee is not None:
+        policy = replace(policy, round_trip_fee=round_trip_fee)
     carried = None
     if carried_from is not None:
         from grog.v2.trial_run import authenticate_opening
@@ -253,6 +255,10 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     pins = dict(case.manifest.pins)
     pins.update(policy=policy.key, simulator=simulator_pin(
         friction, short, checked=checked, event_bound=event_calendar is not None))
+    if round_trip_fee is not None:
+        from grog.v2.domain import _digest
+
+        pins["costs"] = _digest(["synthetic-fee-fixture-v1", round_trip_fee])
     m = replace(case.manifest, pins=tuple(pins.items()))
     plan = replace(case.registry.plan, profiles=(m.profile,))
     registry = r.Registry.create(tmp_path / "trial.grogresearch", plan)

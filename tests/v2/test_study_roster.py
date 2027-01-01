@@ -224,3 +224,64 @@ def test_roster_rejects_substituted_metadata_sealed_segment_and_unknown_slots():
     allocations[first]["bars"] = True
     with pytest.raises(ValueError, match="invalid roster allocation"):
         roster_feasibility(design, inputs=inputs, allocations=allocations)
+
+
+def test_synthetic_freeze_record_retains_all_cells_and_explicit_blockers(tmp_path):
+    import json
+
+    from grog.domain.ids import canonical_json
+    from grog.v2.domain import _digest
+    from grog.v2.study_roster import synthetic_freeze_record
+
+    design = _design()
+    record = synthetic_freeze_record(design, inputs={}, allocations={})
+    body = {k: v for k, v in record.items() if k != "digest"}
+    assert record["digest"] == _digest(body)
+    assert record == synthetic_freeze_record(design, inputs={}, allocations={})
+    roster, feasibility = record["roster"], record["feasibility"]
+    cells = roster["cells"] + roster["aligned_h1_companions"]
+    assert len(cells) == len(feasibility["cells"]) == 672
+    assert [r["cell"] for r in cells] == [r["cell"] for r in feasibility["cells"]]
+    assert all(r["input_digest"] != design.schedule.holdout.digest for r in cells)
+    assert all(not r["registered"] for r in cells)
+    assert feasibility["minimum_cell_shortfall"] == 600
+    assert feasibility["existing_cell_limit"] == 72
+    assert feasibility["status"] == "blocked"
+    with pytest.raises(ValueError, match="explicit capacity stop"):
+        r.require_study_capacity(feasibility["expanded_cells"])
+    assert record["draft"] and record["unresolved_qualification_fields"]
+    assert not any(record[k] for k in ("historical_protocol_frozen", "qualified",
+                                       "execution_authorized", "holdout_access_authorized"))
+    # Persist and verify the exact canonical planning artifact in disposable test evidence.
+    before = set(tmp_path.iterdir())
+    output = tmp_path / "g01-synthetic-freeze.json"
+    output.write_text(canonical_json(record) + "\n", encoding="ascii")
+    saved = json.loads(output.read_text(encoding="ascii"))
+    digest = saved.pop("digest")
+    assert _digest(saved) == digest == record["digest"]
+    changed = synthetic_freeze_record(replace(design, s1_delay_ms=2), inputs={}, allocations={})
+    assert changed["digest"] != digest
+    assert set(tmp_path.iterdir()) == before | {output}
+
+
+def test_synthetic_freeze_record_binds_declared_inputs_and_allocations():
+    from grog.v2.study_roster import synthetic_freeze_record
+
+    design, inputs, allocations = _bound_roster()
+    original = synthetic_freeze_record(design, inputs=inputs, allocations=allocations)
+    reversed_inputs = dict(reversed(tuple(inputs.items())))
+    reversed_allocations = dict(reversed(tuple(allocations.items())))
+    assert original == synthetic_freeze_record(design, inputs=reversed_inputs,
+                                               allocations=reversed_allocations)
+    assert original["declared_metadata"][0]["metadata"]["source"] == (
+        inputs[0, "FORWARD"].source.fingerprint)
+    cell = next(iter(allocations))
+    changed = allocations | {cell: allocations[cell] | {"bars": 299}}
+    revised = synthetic_freeze_record(design, inputs=inputs, allocations=changed)
+    assert revised["digest"] != original["digest"]
+    assert revised["design"] == original["design"]
+    assert revised["feasibility"]["status"] == "blocked"
+    assert not revised["execution_authorized"]
+    with pytest.raises(ValueError, match="unexpected roster partition"):
+        synthetic_freeze_record(design, inputs=inputs | {(0, "HOLDOUT"): inputs[0, "TRAIN"]},
+                                allocations=allocations)

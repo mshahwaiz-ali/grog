@@ -256,3 +256,54 @@ def roster_feasibility(design, *, inputs, allocations):
                 status="blocked" if blockers else "declared forecasts only",
                 measured_resources=False, bytes_verified=False, chunking=False,
                 execution_authorized=False, qualified=False, holdout_access_authorized=False)
+
+
+# These are qualification requirements, not values inferred from a synthetic fixture.
+_OPEN_FREEZE_FIELDS = (
+    "experiment ID, actual code tree, lock, environment, report version and reviewer",
+    "licensed instrument, account eligibility, currency, starting cash, external flows and steps",
+    "raw historical data rights, hashes, cleaning decisions and point-in-time availability",
+    "actual UTC training, purge, embargo, forward and independent sealed intervals",
+    "contract switch schedule, warmup-only history, common eligibility and forward predecessors",
+    "session, news revision source, blackouts, expiry, flatten lead and quote/gap rules",
+    "venue tick value, FX, settlement, collateral, margin tiers and all fee minima",
+    "empirical latency, slippage, spread, depth, outage and combined severe shock parameters",
+    "clock resolution, simulator and bootstrap versions, rounding and conditional cost estimation",
+    "paired comparison scope, missing observations, opportunity valuation and zero control",
+    "complete cell capacity and verified resource budget without sharding",
+    "independent safety review, freeze approval and separately authorized holdout release",
+)
+
+
+def synthetic_freeze_record(design, *, inputs, allocations):
+    """Content-address a draft roster and its declared feasibility, not a qualified protocol.
+
+    Uses metadata and allocations only. No file reader, registry, execution or holdout
+    access. A changed declaration must produce a different record digest. Even a
+    feasible smaller fixture cannot authorize the full study.
+    """
+    import json
+
+    from grog.v2.domain import _digest
+
+    feasibility = roster_feasibility(design, inputs=inputs, allocations=allocations)
+    roster = logical_roster(design)
+    metadata = []
+    for (fold, phase), item in sorted(inputs.items()):
+        row = None if item is None else dict(
+            source=item.source.fingerprint,
+            segments=None if item.segments is None else [m.fingerprint for m in item.segments],
+            sessions=[asdict(s) for s in item.sessions],
+            event_calendar=None if item.event_calendar is None else item.event_calendar.key,
+        )
+        metadata.append(dict(fold=fold, phase=phase, metadata=row))
+    body = dict(schema="synthetic-g01-freeze-candidate-v1", evidence="SYNTHETIC",
+                draft=True, design=design.key, schedule=json.loads(design.schedule.body),
+                assumptions=dict(frictions=[asdict(f) for f in design.frictions],
+                                 short_allowed=design.short_allowed,
+                                 s1_delay_ms=design.s1_delay_ms, event_bound=design.event_bound),
+                declared_metadata=metadata, roster=roster, feasibility=feasibility,
+                unresolved_qualification_fields=list(_OPEN_FREEZE_FIELDS),
+                historical_protocol_frozen=False, execution_authorized=False,
+                qualified=False, holdout_access_authorized=False)
+    return body | {"digest": _digest(body)}
