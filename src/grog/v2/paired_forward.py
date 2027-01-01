@@ -6,7 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from grog.v2.account_chain import ChainLog
+from grog.v2.account_chain import ChainLog, make_template
 from grog.v2.continuous_performance import WindowEvidence, continuous_report
 from grog.v2.domain import exact_units
 from grog.v2.ingest import MAX_LINE, _decode
@@ -177,8 +177,8 @@ def _static_windows(epochs):
     return first, tuple(windows)
 
 
-def freeze_paired_forward(path, epochs, *, header):
-    """Persist exactly both ordered forward paths before any observed outcome."""
+def paired_template(epochs, *, header):
+    """Validate and derive both frozen paths without reading development bytes."""
     first, windows = _static_windows(epochs)
     policy, design = first.policy, first.design
     account = policy.book.contract.account
@@ -197,7 +197,12 @@ def freeze_paired_forward(path, epochs, *, header):
     ids = [w["contract"] for i, w in enumerate(windows)
            if not i or w["contract"] != windows[i - 1]["contract"]]
     _require(len(ids) == len(set(ids)), "reused scored contract")
-    return ChainLog.create(path, header | {"chains": chains})
+    return make_template(header | {"chains": chains})[0]
+
+
+def freeze_paired_forward(path, epochs, *, header):
+    """Persist exactly both ordered forward paths before any observed outcome."""
+    return ChainLog.create(path, paired_template(epochs, header=header))
 
 
 def _first_quote(epoch):
@@ -406,13 +411,17 @@ def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_ti
         chain, expected_tip=expected_tip, designs=designs, evidence=evidence)
 
 
-def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None):
+def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
+                       on_commit=None):
     """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
 
     Return the retained chain tip, original evidence and independently reconstructed report.
     A durable incident blocks only its own suffix; a failed write or open claim must be
     handled by the explicit recovery APIs before this controller may resume.
+    An optional receipt-only observer runs after each verified committed link.
+    Failure to retain a checkpoint stops before another cell, without retrying.
     """
+    _require(on_commit is None or callable(on_commit), "paired checkpoint observer")
     state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     if evidence is None:
         evidence = {role: {} for role in _ROLES}
@@ -459,5 +468,8 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None)
                 row["last_forward"], _cell_path(work_root, index, role), opening)
             evidence[role][name] = item
             state, _ = chain.verified_trace(tip)
+            if on_commit is not None:
+                on_commit(tip, {r: {n: v.expected_tip for n, v in items.items()}
+                                for r, items in evidence.items()})
     report = linked_scored_report(chain, expected_tip=tip, designs=designs, evidence=evidence)
     return tip, evidence, report

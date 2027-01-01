@@ -116,11 +116,17 @@ def _frames(scenario):
         yield pin, decode_quote(record, raw, q.payload_hash), frame
 
 
-def _release(scenario):
+def release_identity():
+    """Local source and runtime identity, not an external attestation."""
     directory = Path(__file__).resolve().parent
     source = {f.name: sha256(f.read_bytes()).hexdigest() for f in sorted(directory.glob("*.py"))}
     source["domain/ids.py"] = sha256((directory.parent / "domain/ids.py").read_bytes()).hexdigest()
     lock = directory.parents[2] / "uv.lock"
+    return dict(source=source, python=sys.version.split()[0], sqlite=sqlite3.sqlite_version,
+                lock=sha256(lock.read_bytes()).hexdigest())
+
+
+def _release(scenario):
     return (
         canonical_json(
             dict(
@@ -128,10 +134,7 @@ def _release(scenario):
                 mode="OFFLINE",
                 scenario=scenario,
                 policy=POLICY.key,
-                source=source,
-                python=sys.version.split()[0],
-                sqlite=sqlite3.sqlite_version,
-                lock=sha256(lock.read_bytes()).hexdigest(),
+                **release_identity(),
                 inputs=[p.fingerprint for p, _, _ in _frames(scenario)],
             )
         )

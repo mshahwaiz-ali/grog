@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · O focused verification and persisted paired plan (source candidate)
+
+Owner-local fast-forward to [591a240](https://github.com/mshahwaiz-ali/grog/commit/591a2408300f56848a981e0fc29ce57e20646821), correcting the two test-only Ruff B023 closures from 6085974. Touched-file Ruff passed; focused session, paired inspection and minimum-ticket tests: **31 passed, 14 deselected in 9.18 s**. Retained evidence directory `~/data_drive/grog-o.U7pfQBvZ`. The supplied output contains no stash diff; the wrapper compared ordered stash hashes, but independent inspection of the local files is not available. The new candidate below is not covered by those results.
+
+- Persisted paired plan: canonical JSON reconstitutes explicit native types (no arbitrary code loading), validates the frozen template before writes, binds actual local source/lock/runtime separately from existing synthetic study pins, and limits metadata records without changing the 72-cell ceiling.
+- New one-shot preflight/start/inspect CLI reuses paired execution and read-only inspection. Each committed cell publishes a create-only, fsynced receipt-tip checkpoint; an observer failure stops before another cell. Inspection needs an independently retained checkpoint SHA-256. Stale/missing/changed evidence and repeated start fail closed; no implicit recovery, resubmission or authority change.
+- Focused candidate tests: cold CLI round trip, original-byte inspection, changed release/digest, missing input, storage refusal, committed checkpoint interruption, failed checkpoint write, explicit calendar/segment codec and capacity rejection. See [31](31-b3a.md). No full regression yet.
+- Still pending: actual local qualification of this candidate; integrated paired halt at a safe boundary, explicit recovery/reconciliation operator journey, unattended health and storage/power-loss qualification. R3 independent review, G01, V0 and external gates remain open. B3a partial, 8/15 accepted.
+
+
 ## 1 January 2027 · R2 verification and O operator boundary (source candidate)
 
 Baseline [04680dc3](https://github.com/mshahwaiz-ali/grog/commit/04680dc376f9cc3e9db5db7d5adfcddea7335418). Owner-reported targeted R2: 3 passed, Ruff passed (combined exposure fault and independent winning/losing statements). No separate full final-tree or independent review yet. All nine criteria in [33](33-b3a-implementation-plan.md) retain the documented evidence/exclusions. B3a partial, 8/15 accepted, G01 draft, V0 open.

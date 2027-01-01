@@ -1,0 +1,350 @@
+"""Persisted synthetic paired operator boundary. No external adapters or automatic resume."""
+
+import argparse
+import json
+import os
+import sqlite3
+import stat
+import sys
+from dataclasses import asdict
+from datetime import datetime
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+
+from grog.domain.ids import canonical_json
+from grog.v2.account_chain import ChainLog, make_template
+from grog.v2.accounting import Book, _wire
+from grog.v2.boundary import Contract, Session
+from grog.v2.boundary import Manifest as SourceManifest
+from grog.v2.domain import InstrumentGrid, InstrumentIdentity, SourceStream, StreamRole
+from grog.v2.evaluation import Friction, Stress
+from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
+from grog.v2.paired_forward import (
+    PairedForwardEpoch,
+    freeze_paired_forward,
+    inspect_paired_forward,
+    paired_template,
+    run_paired_forward,
+)
+from grog.v2.research import (
+    Fold,
+    Partition,
+    Phase,
+    Plan,
+    Window,
+    _decode_manifest,
+    _pin,
+    require_study_capacity,
+)
+from grog.v2.risk import Policy, _require
+from grog.v2.s1_comparison import S1ComparisonDesign
+from grog.v2.session import lease, release_identity
+from grog.v2.strategy import SessionWindow
+
+MAX_PLAN_BYTES = 8 * 1024 * 1024
+MAX_CHECKPOINT_BYTES = 64 * 1024
+
+
+def _bytes(body):
+    return (canonical_json(body) + "\n").encode("ascii")
+
+
+def _read_record(path, expected_sha256, limit):
+    _pin(expected_sha256)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and 0 < info.st_size <= limit, "record file")
+        raw = stream.read(limit + 1)
+    _require(len(raw) == info.st_size and sha256(raw).hexdigest() == expected_sha256,
+             "record digest mismatch")
+    body = json.loads(raw)
+    _require(type(body) is dict and _bytes(body) == raw, "noncanonical record")
+    return body, raw
+
+
+def _write_record(path, raw):
+    """Create once; retain any interrupted output, never overwrite or delete it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+    return sha256(raw).hexdigest()
+
+
+def _directory(path):
+    _require(isinstance(path, Path) and path.is_dir() and not path.is_symlink(),
+             "local directory")
+    return path.resolve()
+
+
+def _separate(left, right):
+    _require(not left.is_relative_to(right) and not right.is_relative_to(left),
+             "separate development and operator paths")
+
+
+def _contract(body):
+    data = dict(body)
+    grid = dict(data["grid"])
+    grid["identity"] = InstrumentIdentity(**grid["identity"])
+    for name in ("price_tick", "quantity_step"):
+        grid[name] = Decimal(grid[name])
+    data["grid"] = InstrumentGrid(**grid)
+    data["multiplier"] = Decimal(data["multiplier"])
+    data["sessions"] = tuple(Session(**item) for item in data["sessions"])
+    return Contract(**data)
+
+
+def _source(body):
+    data = dict(body)
+    stream = dict(data["stream"])
+    stream["role"] = StreamRole(stream["role"])
+    data["stream"] = SourceStream(**stream)
+    data["contract"] = _contract(data["contract"])
+    return SourceManifest(**data)
+
+
+def _policy(body):
+    data = dict(body)
+    book = dict(data["book"])
+    book["contract"] = _contract(book["contract"])
+    for name in ("initial", "quantum", "margin_per_step"):
+        book[name] = Decimal(book[name])
+    data["book"] = Book(**book)
+    data["risk_periods"] = tuple(tuple(row) for row in data["risk_periods"])
+    return Policy(**data)
+
+
+def _partition(body):
+    return Partition(Window(**body["window"]), body["digest"])
+
+
+def _design(body):
+    data = dict(body)
+    base = dict(data["base"])
+    base["folds"] = tuple(Fold(_partition(row["train"]), _partition(row["forward"]))
+                          for row in base["folds"])
+    base["holdout"] = _partition(base["holdout"])
+    base["trials"] = tuple(base["trials"])
+    base["profiles"] = tuple(base["profiles"])
+    data["base"] = Plan(**base)
+    data["phase"] = Phase(data["phase"])
+    friction = dict(data["friction"])
+    friction["case"] = Stress(friction["case"])
+    data["friction"] = Friction(**friction)
+    return S1ComparisonDesign(**data)
+
+
+def _calendar(body):
+    if body is None:
+        return None
+    revisions = tuple(ScheduledRelease(**(row | {"local": datetime.fromisoformat(row["local"])}))
+                      for row in body["revisions"])
+    return EventCalendar(tuple(CalendarCoverage(**row) for row in body["coverage"]), revisions)
+
+
+def _epoch_wire(epoch):
+    calendar = epoch.event_calendar
+    return dict(
+        name=epoch.name, design=_wire(asdict(epoch.design)), manifest=asdict(epoch.manifest),
+        policy=_wire(asdict(epoch.policy)), source=_wire(asdict(epoch.source)),
+        sessions=[asdict(row) for row in epoch.sessions],
+        max_bytes=epoch.max_bytes, capacity=epoch.capacity,
+        segments=None if epoch.segments is None else
+        [_wire(asdict(row)) for row in epoch.segments],
+        event_calendar=None if calendar is None else dict(
+            coverage=[asdict(row) for row in calendar.coverage],
+            revisions=[asdict(row) | {"local": row.local.isoformat()}
+                       for row in calendar.revisions]),
+    )
+
+
+def _decode_epoch(body, root):
+    data = dict(body)
+    data["design"] = _design(data["design"])
+    data["manifest"] = _decode_manifest(data["manifest"])
+    data["policy"] = _policy(data["policy"])
+    data["source"] = _source(data["source"])
+    data["sessions"] = tuple(SessionWindow(**row) for row in data["sessions"])
+    data["segments"] = (None if data["segments"] is None else
+                        tuple(_source(row) for row in data["segments"]))
+    data["event_calendar"] = _calendar(data["event_calendar"])
+    return PairedForwardEpoch(root=root, **data)
+
+
+def _plan_body(epochs, header):
+    template = paired_template(epochs, header=header)
+    root = _directory(epochs[0].root)
+    _require(all(_directory(e.root) == root for e in epochs), "one development directory")
+    return dict(schema="synthetic-paired-operator-plan-v1", mode="OFFLINE", qualified=False,
+                entry_enabled=False, development_root=str(root), header=header,
+                chain_genesis=make_template(template)[1], release=release_identity(),
+                epochs=[_epoch_wire(epoch) for epoch in epochs])
+
+
+def write_plan(path, epochs, *, header):
+    """Freeze a canonical, content-pinned native plan without opening any input bytes."""
+    body = _plan_body(epochs, header)
+    _separate(path.resolve(), Path(body["development_root"]))
+    _directory(path.parent)
+    raw = _bytes(body)
+    _require(len(raw) <= MAX_PLAN_BYTES, "plan record capacity")
+    pin = _write_record(path, raw)
+    return dict(plan_sha256=pin, chain_genesis=body["chain_genesis"],
+                planned_cells=2 * len(epochs), mode="OFFLINE", qualified=False)
+
+
+def _load_plan(path, expected_sha256):
+    body, raw = _read_record(path, expected_sha256, MAX_PLAN_BYTES)
+    _require(body.get("schema") == "synthetic-paired-operator-plan-v1"
+             and body.get("mode") == "OFFLINE" and body.get("qualified") is False
+             and body.get("entry_enabled") is False, "offline plan schema")
+    _require(body.get("release") == release_identity(), "plan release drift")
+    try:
+        root = Path(body["development_root"])
+        _require(_directory(root) == root, "noncanonical development directory")
+        _require(type(body["epochs"]) is list, "plan epochs")
+        require_study_capacity(2 * len(body["epochs"]))
+        epochs = tuple(_decode_epoch(row, root) for row in body["epochs"])
+        header = body["header"]
+        _require(_bytes(_plan_body(epochs, header)) == raw, "changed native plan")
+    except (TypeError, KeyError, ArithmeticError) as exc:
+        raise ValueError("invalid native plan") from exc
+    return body, raw, epochs, header
+
+
+def _preflight(body, epochs, plan_sha256, work):
+    if work.exists() or work.is_symlink():
+        raise FileExistsError(work)
+    parent = _directory(work.parent)
+    root = Path(body["development_root"])
+    _separate(work.resolve(), root)
+    _require(os.access(parent, os.W_OK | os.X_OK), "run parent not writable")
+    space = os.statvfs(parent)
+    available = space.f_bavail * space.f_frsize
+    declared = 2 * sum(sum(epoch.capacity[key] for key in
+                           ("archive_bytes", "terminal_bytes", "claim_bytes"))
+                       for epoch in epochs)
+    _require(available >= declared and space.f_favail > 0, "storage preflight")
+    for epoch in epochs:
+        for source in epoch.segments or (epoch.source,):
+            info = (root / source.input_sha256).lstat()
+            _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                     and 0 < info.st_size <= epoch.max_bytes, "development input metadata")
+    return dict(schema="synthetic-paired-preflight-v1", mode="OFFLINE",
+                plan_sha256=plan_sha256, chain_genesis=body["chain_genesis"],
+                account=epochs[0].policy.book.contract.account,
+                planned_cells=2 * len(epochs), declared_artifact_bytes=declared,
+                available_bytes=available, available_inodes=space.f_favail,
+                quota_verified=False, input_bytes_verified=False,
+                entry_enabled=False, qualified=False)
+
+
+def preflight(plan_path, *, expected_sha256, work_root):
+    body, _, epochs, _ = _load_plan(plan_path, expected_sha256)
+    return _preflight(body, epochs, expected_sha256, work_root)
+
+
+def start(plan_path, *, expected_sha256, work_root, announce=None):
+    """Start exactly once in a new directory. Retain pins before the next cell."""
+    _require(announce is None or callable(announce), "checkpoint announcer")
+    body, raw, epochs, header = _load_plan(plan_path, expected_sha256)
+    _preflight(body, epochs, expected_sha256, work_root)
+    work_root.mkdir(mode=0o700)
+    with lease(work_root):
+        _write_record(work_root / "plan.json", raw)
+        chain = freeze_paired_forward(work_root / "chain.sqlite", epochs, header=header)
+        genesis = body["chain_genesis"]
+        _require(chain.tip() == genesis, "plan genesis")
+        checkpoint_dir = work_root / "checkpoints"
+        checkpoint_dir.mkdir(mode=0o700)
+        last = None
+
+        def retain(tip, pins):
+            nonlocal last
+            ordinal = sum(len(cells) for cells in pins.values())
+            record = dict(schema="synthetic-paired-checkpoint-v1", plan_sha256=expected_sha256,
+                          chain_tip=tip, receipt_tips=pins, ordinal=ordinal)
+            path = checkpoint_dir / f"{ordinal:03d}.json"
+            raw_checkpoint = _bytes(record)
+            _require(len(raw_checkpoint) <= MAX_CHECKPOINT_BYTES, "checkpoint capacity")
+            last = dict(path=str(path), sha256=_write_record(path, raw_checkpoint),
+                        chain_tip=tip, ordinal=ordinal)
+            if announce is not None:
+                announce(dict(last))
+
+        retain(genesis, {"H1": {}, "S1": {}})
+        tip, _, report = run_paired_forward(
+            chain, expected_tip=genesis, epochs=epochs, work_root=work_root, on_commit=retain)
+        _require(last["chain_tip"] == tip, "missing final checkpoint")
+        result = dict(schema="synthetic-paired-operator-result-v1", mode="OFFLINE",
+                      checkpoint=last, report=report, entry_enabled=False, qualified=False)
+        _write_record(work_root / "result.json", _bytes(result))
+        return result
+
+
+def inspect(work_root, checkpoint_path, *, expected_sha256):
+    """Inspect a retained checkpoint; never execute, reconcile, or trust result.json."""
+    _directory(work_root)
+    with lease(work_root):
+        record, _ = _read_record(checkpoint_path, expected_sha256, MAX_CHECKPOINT_BYTES)
+        _require(set(record) == {"schema", "plan_sha256", "chain_tip", "receipt_tips", "ordinal"}
+                 and record["schema"] == "synthetic-paired-checkpoint-v1", "checkpoint schema")
+        _pin(record["chain_tip"])
+        pins = record["receipt_tips"]
+        _require(type(pins) is dict and set(pins) == {"H1", "S1"}
+                 and all(type(cells) is dict for cells in pins.values()), "checkpoint receipts")
+        ordinal = sum(len(cells) for cells in pins.values())
+        _require(type(record["ordinal"]) is int and record["ordinal"] == ordinal,
+                 "checkpoint ordinal")
+        body, _, epochs, header = _load_plan(work_root / "plan.json", record["plan_sha256"])
+        _separate(work_root.resolve(), Path(body["development_root"]))
+        _require(ordinal <= 2 * len(epochs), "checkpoint capacity")
+        path = work_root / "chain.sqlite"
+        _require(path.is_file() and not path.is_symlink(), "missing original chain")
+        chain = ChainLog(path)
+        _require(chain.template() == paired_template(epochs, header=header),
+                 "changed frozen plan template")
+        return inspect_paired_forward(chain, expected_tip=record["chain_tip"], epochs=epochs,
+                                      work_root=work_root, receipt_tips=pins)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for action in ("preflight", "start"):
+        sub = commands.add_parser(action, allow_abbrev=False)
+        sub.add_argument("plan", type=Path)
+        sub.add_argument("work", type=Path)
+        sub.add_argument("--sha256", required=True)
+    sub = commands.add_parser("inspect", allow_abbrev=False)
+    sub.add_argument("work", type=Path)
+    sub.add_argument("checkpoint", type=Path)
+    sub.add_argument("--sha256", required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "inspect":
+            result = inspect(args.work, args.checkpoint, expected_sha256=args.sha256)
+        elif args.command == "preflight":
+            result = preflight(args.plan, expected_sha256=args.sha256, work_root=args.work)
+        else:
+            result = start(
+                args.plan, expected_sha256=args.sha256, work_root=args.work,
+                announce=lambda record: print(canonical_json(record), file=sys.stderr, flush=True))
+    except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, ArithmeticError) as exc:
+        print(f"Offline paired operation blocked: {exc}", file=sys.stderr)
+        return 1
+    print(canonical_json(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
