@@ -300,6 +300,7 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
     day_counts = Counter(pair[0] for pair in periods) if periods else None
     week_counts = Counter(pair[1] for pair in periods) if periods else None
     cycles, marks, trips = (), (), ()
+    history = None
     breaches = Counter()
     cash = opening
     uri = gate.path.resolve().as_uri() + "?mode=ro"
@@ -377,7 +378,8 @@ def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, s
     report = result | dict(coverage="verified flat terminal", performance=performance,
                            currency=policy.book.contract.account_currency,
                            carried=carry is not None)
-    return report, proof | dict(opening=opening, cash=cash, marks=marks, carry=carry)
+    return report, proof | dict(opening=opening, cash=cash, marks=marks, carry=carry,
+                                history=history)
 
 
 def performance_report(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
