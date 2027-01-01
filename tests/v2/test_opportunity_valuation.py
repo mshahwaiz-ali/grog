@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from grog.v2.missed_opportunity import _multi_value, reference_allocation
+from grog.v2.accounting import Kind
+from grog.v2.missed_opportunity import _multi_value, _value, reference_allocation
 
 
 @pytest.mark.parametrize(("missed", "gross", "fees", "expected"), [
@@ -135,3 +136,28 @@ def test_multi_cycle_retains_no_miss_and_reference_only_as_distinct_evidence():
     assert _compare((), ())["cycles"] == []
     with pytest.raises(ValueError, match="duplicate opportunity decision"):
         _compare((reference[0], reference[0]), stressed)
+
+
+@pytest.mark.parametrize("valuation", [_value, _multi_value], ids=["single", "multi"])
+@pytest.mark.parametrize("field", ["mode", "account", "instrument", "revision"])
+def test_reference_identity_and_revised_fees_refuse_valuation(valuation, field):
+    reference = (_cycle("ref", 1, gross="10", fees="8"),)
+    stressed = (_cycle("stress", 1, filled=0),)
+    left, a = _path(reference)
+    right, b = _path(stressed)
+    # Even an unchanged aggregate fee cannot authenticate linear unrevised charges.
+    if field == "revision":
+        reference[0][0].closed.facts = (SimpleNamespace(kind=Kind.REVISE_FEE),)
+        reason = "nonlinear or revised reference charges"
+    else:
+        setattr(stressed[0][0].closed.request, field, "different")
+        reason = "different entry decision or opening account"
+    result = valuation(left, right, a, b, F(4))
+    assert result["status"] == "insufficient" and result["opportunity_net"] is None
+    assert not result["opportunity_in_cash"] and not result["qualified"]
+    assert left["net"] == "2" and right["net"] == "0"
+    if valuation is _multi_value:
+        assert result["unpriced_steps"] == 2
+        assert result["cycles"][0]["reason"] == reason
+    else:
+        assert result["reason"] == reason

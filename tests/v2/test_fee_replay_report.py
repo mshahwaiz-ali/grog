@@ -7,13 +7,14 @@ from fractions import Fraction as F
 import pytest
 import test_trial_entry as fixture
 from test_continuous_report import _window
+from test_fold_inference import FOLD, _window as _score_window
 from test_fold_inference_report import _design_fold
 from test_linked_forward import _prepare, _template
 from test_research_input import H
 from test_scenario_inference_report import _run
 
 from grog.v2.account_chain import ChainLog
-from grog.v2.fee_replay import FeeReplayDesign, fee_replay_report
+from grog.v2.fee_replay import FeeReplayDesign, _check_fee_eligibility, fee_replay_report
 from grog.v2.fold_inference import InferenceDesign
 
 # At 6500 USD the 0.25% budget is 16.25 USD. At 2x fees two steps
@@ -115,3 +116,19 @@ def test_native_fee_replay_changes_size_and_carries_actual_cash(tmp_path, monkey
     with pytest.raises(ValueError, match="reused fee store"):
         fee_replay_report(design, chains=chains | {600: chains[400]},
                           expected_tips=tips, evidence=evidence)
+
+
+def test_fee_only_eligibility_matches_despite_idle_changes_and_refuses_confound():
+    signatures = {}
+    first = _score_window()
+    _check_fee_eligibility(dict(windows=[first]), (FOLD,), signatures)
+    assert set(signatures) == {FOLD.window}
+    other = _score_window()
+    other["eligibility"]["sessions"][1]["idle"] = True
+    _check_fee_eligibility(dict(windows=[other]), (FOLD,), signatures)
+    other["eligibility"]["sessions"][1]["eligible_bars"] += 1
+    with pytest.raises(ValueError, match="fee eligibility confound"):
+        _check_fee_eligibility(dict(windows=[other]), (FOLD,), signatures)
+    # Missing source evidence remains missing, not an implicit matched idle window.
+    _check_fee_eligibility(dict(windows=[dict(report=None)]), (FOLD,), signatures)
+    assert set(signatures) == {FOLD.window}

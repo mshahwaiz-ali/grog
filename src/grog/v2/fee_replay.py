@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 
-from grog.v2.fold_inference import InferenceDesign, _hash, _require, configuration_pin
+from grog.v2.fold_inference import InferenceDesign, _hash, _require, _score, configuration_pin
 from grog.v2.scenario_inference import _compare
 
 
@@ -84,6 +84,15 @@ def _openings(trace, items, common):
     _require(seen == set(items), "fee missing opening binding")
 
 
+def _check_fee_eligibility(path, folds, signatures):
+    """Changing only fees must not change policy-independent scored eligibility."""
+    for window, fold in zip(path["windows"], folds, strict=True):
+        _, reason, signature = _score(window, fold)
+        if reason is None:
+            _require(signatures.setdefault(fold.window, signature) == signature,
+                     "fee eligibility confound")
+
+
 def fee_replay_report(design, *, chains, expected_tips, evidence):
     """Authenticate original independent paths; normalize only the declared fee for matching.
 
@@ -99,7 +108,7 @@ def fee_replay_report(design, *, chains, expected_tips, evidence):
              and set(evidence) <= set(design.levels), "fee roster")
     by_window = {f.window: f for f in design.base.folds}
     common = None
-    openings, stores, paths = {}, set(), {}
+    openings, stores, paths, signatures = {}, set(), {}, {}
     for fee in design.levels:
         chain = chains[fee]
         _require(type(chain) is ChainLog, "fee chain")
@@ -130,6 +139,7 @@ def fee_replay_report(design, *, chains, expected_tips, evidence):
         _openings(trace, items, openings)
         paths[fee] = continuous_report(chain, expected_tip=expected_tips[fee],
                                        strategy=key[0], scenario=key[1], evidence=items)
+        _check_fee_eligibility(paths[fee], design.base.folds, signatures)
     primary = paths[design.reference_fee]
     totals = (primary["performance"]["totals"] if primary["continuity_verified"]
               and not primary["incident"] else None)

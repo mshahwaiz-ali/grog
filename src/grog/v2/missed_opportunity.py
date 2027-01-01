@@ -96,18 +96,13 @@ def _value(left, right, a, b, fee):
         return result | dict(reason="not a matched single-cycle entry")
     reference, = a["history"].cycles
     stressed, = b["history"].cycles
-    x, y = reference.closed, stressed.closed
-    same = ((x.request.intent, x.request.side, x.request.expiry, reference.created_at,
-             x.attempted_at, replace(x.snapshot, evidence=None)) ==
-            (y.request.intent, y.request.side, y.request.expiry, stressed.created_at,
-             y.attempted_at, replace(y.snapshot, evidence=None)))
-    if not same:
+    if _match_identity(reference) != _match_identity(stressed):
         return result | dict(reason="different entry decision or opening account")
     qty = left["filled_steps"]
     if qty != left["requested_steps"] or right["requested_steps"] > qty:
         return result | dict(reason="insufficient fully filled reference quantity")
     fees = Fraction(left["fees"])
-    if fees != qty * fee:
+    if not _linear_reference_fee(reference.closed, qty, fees, fee):
         return result | dict(reason="nonlinear or revised reference charges")
     allocation = reference_allocation(qty, right["missed_steps"], Fraction(left["gross"]), fees)
     return result | allocation | dict(status="priced reference allocation", reference_steps=qty)
@@ -153,9 +148,13 @@ def _match_identity(archived):
             archived.created_at, cycle.attempted_at, replace(cycle.snapshot, evidence=None))
 
 
-def _price_entry(stressed, reference, fee):
+def _linear_reference_fee(cycle, quantity, fees, fee):
     from grog.v2.accounting import Kind
 
+    return fees == quantity * fee and not any(f.kind is Kind.REVISE_FEE for f in cycle.facts)
+
+
+def _price_entry(stressed, reference, fee):
     row = dict(stressed=_entry_identity(stressed), reference=None,
                matched_decision=reference is not None, same_opening=False,
                status="unpriced", reason=None, reference_steps=None,
@@ -177,7 +176,7 @@ def _price_entry(stressed, reference, fee):
     if qty != x.request.quantity or y.request.quantity > qty or trip is None:
         return row | dict(reason="insufficient fully filled reference quantity")
     fees = Fraction(trip["costs"])
-    if fees != qty * fee or any(f.kind is Kind.REVISE_FEE for f in x.facts):
+    if not _linear_reference_fee(x, qty, fees, fee):
         return row | dict(reason="nonlinear or revised reference charges")
     value = reference_allocation(qty, missed, Fraction(trip["gross"]), fees)
     return row | value | dict(status="priced reference allocation", reference_steps=qty)
