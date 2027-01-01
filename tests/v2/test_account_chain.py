@@ -248,7 +248,8 @@ def test_authenticated_carry_does_not_replace_template_bases(tmp_path):
 def test_halt_blocks_later_exposure_and_keeps_the_slot(tmp_path):
     first = _contract("C1", 0, 5000)
     windows = (_window("gain", 1000, 2000, "C1"), _window("lose", 2000, 3000, "C1"),
-               _window("after", 3000, 4000, "C1"))
+               _window("after", 3000, 4000, "C1"),
+               _window("last", 4000, 5000, "C1"))
     log = ChainLog.create(
         tmp_path / "halt.sqlite", _template((_chain(PIN, "BASE", "b" * 64, windows),)))
     ledger = _ledger(first, GENESIS)
@@ -279,12 +280,19 @@ def test_halt_blocks_later_exposure_and_keeps_the_slot(tmp_path):
                   "predecessor": tip}, expected_tip=tip, book=later, quote=_quote(3000))
     tip = log.block({"strategy": PIN, "scenario": "BASE", "account": "A", "window": "after"},
                     expected_tip=tip, cause="protective halt")
+    with pytest.raises(ValueError, match="block"):
+        log.block({"strategy": PIN, "scenario": "BASE", "account": "A", "window": "after"},
+                  expected_tip=tip, cause="protective halt")
+    tip = log.block({"strategy": PIN, "scenario": "BASE", "account": "A", "window": "last"},
+                    expected_tip=tip, cause="protective halt")
     with pytest.raises(ValueError, match="incident path"):
         log.performance_curve(PIN, "BASE")
     state = log.verify()
     slots = state["chains"][PIN, "BASE", "A"]["slots"]
-    assert [slot["status"] for slot in slots] == ["finished", "finished", "blocked"]
-    assert len(slots) == 3
+    assert [slot["status"] for slot in slots] == [
+        "finished", "finished", "blocked", "blocked",
+    ]
+    assert len(slots) == 4
     del tip
 
 

@@ -200,6 +200,7 @@ def continuous_report(chain, *, expected_tip, strategy, scenario, evidence):
     _require(windows and set(evidence) <= {w["id"] for w in windows}
              and all(type(v) is WindowEvidence for v in evidence.values()), "forward evidence")
     events = _events(trace, key)
+    recorded_slots = {slot["window"]: slot for slot in path["slots"]}
     initial = cash = peak = state["genesis"]
     peak_at, underwater = None, 0
     previous = previous_tip = None
@@ -214,12 +215,30 @@ def continuous_report(chain, *, expected_tip, strategy, scenario, evidence):
         slot = events.get(name, {})
         binding = slot.get("study-child-v1")
         terminal = slot.get("study-terminal-v1")
-        blocked = slot.get("study-block-v1")
+        recorded = recorded_slots.get(name, {})
+        unresolved = slot.get("study-incident-v1")
+        blocked = recorded.get("status") == "blocked"
         row = dict(window=name, start=window["start"], end=window["end"],
                    contract=window["contract"], status="not started", report=None)
         rows.append(row)
+        if unresolved:
+            from grog.v2.trial_run import _incident_receipt
+
+            saved = unresolved[1]
+            row.update(status="recorded unresolved incident", reason=saved["receipt"]["reason"],
+                       incident_receipt=saved["receipt"], risk_at_record=saved["risk_at_record"],
+                       original_receipt_verified=False)
+            if name in evidence:
+                item = evidence[name]
+                received = _incident_receipt(
+                    item.registry, item.attempt, item.expected_tip, item.artifacts, item.gate,
+                    binding=binding[1], key=key, window=window)
+                _require(received == saved["receipt"], "recorded incident receipt mismatch")
+                row["original_receipt_verified"] = True
+            stopped = incident = True
+            continue
         if blocked:
-            row.update(status="blocked", reason=blocked[1]["cause"])
+            row.update(status="blocked", reason=recorded["cause"])
             stopped = incident = True
         elif binding:
             row["status"] = "missing original evidence"

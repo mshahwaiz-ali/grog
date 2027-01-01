@@ -188,7 +188,11 @@ def test_second_entry_uses_the_archived_account(tmp_path):
     assert live["equity"] == 9998980 and live["peak"] >= 10000000
     assert live["equity"] < live["peak"]
     state = log.verify()["chains"][spec["strategy"], "BASE", spec["account"]]
-    assert state["open"]["window"] == "forward" and state["slots"] == []
+    assert state["open"] is None and state["halted"]
+    incident, = state["slots"]
+    assert incident["window"] == "forward" and incident["status"] == "incident"
+    assert incident["risk_at_record"]["attempts"] == 2
+    assert "cash" not in incident
 
 
 def test_two_closed_entries_carry_one_account(tmp_path):
@@ -537,7 +541,10 @@ def test_forward_capacity_overrun(tmp_path, field, limit, repeated):
         return
     assert status.attempts == 1 and status.halted
     state = log.verify()["chains"][spec["strategy"], "BASE", spec["account"]]
-    assert state["open"]["capacity"] == capacity and not state["slots"]
+    assert state["open"] is None and state["halted"]
+    incident, = state["slots"]
+    assert incident["status"] == "incident"
+    assert incident["reason"] == "explicit capacity stop" and "cash" not in incident
     artifact, = args["artifacts"].iterdir()
     body = json.loads(artifact.read_bytes())
     assert artifact.stat().st_size <= capacity["terminal_bytes"]

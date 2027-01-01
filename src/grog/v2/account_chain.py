@@ -133,6 +133,19 @@ class ChainLog:
         event = self._blocked(state, spec, cause)
         return self._append(event, expected_tip)
 
+    def _record_incident(self, spec, *, expected_tip, receipt, risk):
+        """Append one containment event covering the failed binding and its entire suffix."""
+        state, _ = self.verified_trace(expected_tip)
+        key = (spec["strategy"], spec["scenario"], spec["account"])
+        row = state["chains"][key]
+        event = {
+            "schema": "study-incident-v1", "chain": list(key), "window": spec["window"],
+            "receipt": receipt, "risk_at_record": risk,
+            "blocked": [w["id"] for w in row["windows"][row["index"] + 1:]],
+        }
+        _apply(state, event, expected_tip)
+        return self._append(event, expected_tip)
+
     def verify(self):
         state, tip = self._walk()
         _require(tip == self.tip(), "chain tip")
@@ -322,8 +335,7 @@ class ChainLog:
     def _blocked(self, state, spec, cause):
         key = (spec["strategy"], spec["scenario"], spec["account"])
         chain = state["chains"][key]
-        _require(chain["open"] is None and chain["halted"] and not chain["blocked"],
-                 "unjustified block")
+        _require(chain["open"] is None and chain["halted"], "unjustified block")
         _require(chain["index"] < len(chain["windows"]), "roster complete")
         window = chain["windows"][chain["index"]]
         _require(spec["window"] == window["id"] and type(cause) is str and cause, "block")
@@ -398,9 +410,16 @@ def _apply(state, event, tip):
         chain["open"] = None
         chain["index"] += 1
         return
+    if kind == "study-incident-v1":
+        _apply_incident(chain, event, tip)
+        return
     if kind == "study-block-v1":
         _require(chain["halted"] and chain["open"] is None, "unjustified block")
+        _require(chain["index"] < len(chain["windows"]), "roster complete")
         window = chain["windows"][chain["index"]]
+        _require(event["window"] == window["id"] and type(event["cause"]) is str
+                 and event["cause"] and event["cash"] == str(chain["cash"])
+                 and event["peak"] == str(chain["peak"]), "blocked window")
         chain["blocked"] = True
         chain["slots"].append({"window": event["window"], "status": "blocked", "tip": tip,
                                "cause": event["cause"], "cash": event["cash"],
@@ -409,6 +428,43 @@ def _apply(state, event, tip):
         chain["last_end"] = window["end"]
         return
     raise ValueError("chain event")
+
+
+def _apply_incident(chain, event, tip):
+    """Keep only verified prefix money. An incident is never a financial terminal."""
+    _require(set(event) == {"schema", "chain", "window", "receipt", "risk_at_record", "blocked"},
+             "incident event")
+    binding = chain["open"]
+    _require(binding is not None and binding["phase"] == "FORWARD" and not chain["halted"]
+             and not chain["blocked"] and chain["index"] < len(chain["windows"]),
+             "missing incident binding")
+    window = chain["windows"][chain["index"]]
+    suffix = [w["id"] for w in chain["windows"][chain["index"] + 1:]]
+    _require(event["window"] == binding["window"] == window["id"]
+             and event["blocked"] == suffix, "incident window order")
+    receipt, risk = event["receipt"], event["risk_at_record"]
+    _require(type(receipt) is dict and set(receipt) == {
+        "attempt", "registry", "artifact", "claim", "outcome", "reason",
+    } and receipt["outcome"] == "FAILED" and type(receipt["reason"]) is str
+        and receipt["reason"] and receipt["claim"] == binding.get("trial_claim"),
+        "incident receipt")
+    for field in ("attempt", "registry", "artifact", "claim"):
+        _pin(receipt[field])
+    _require(type(risk) is dict and set(risk) == {
+        "state", "reserved_units", "attempts", "halted", "store",
+    } and risk["halted"] is True and type(risk["state"]) is str and risk["state"]
+        and all(type(risk[k]) is int and risk[k] >= 0 for k in ("reserved_units", "attempts")),
+        "incident risk")
+    _pin(risk["store"])
+    chain["slots"].append(dict(window=event["window"], status="incident", tip=tip,
+                               reason=receipt["reason"], receipt=receipt, risk_at_record=risk))
+    chain["slots"].extend(dict(window=name, status="blocked", tip=tip,
+                               cause=receipt["reason"], incident_window=event["window"])
+                          for name in suffix)
+    chain["halted"] = True
+    chain["blocked"] = bool(suffix)
+    chain["open"] = None
+    chain["index"] = len(chain["windows"])
 
 
 def _marks(peak, peak_at, underwater, start, marks, cash, *, opening):

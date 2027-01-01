@@ -1206,7 +1206,13 @@ def run_registered_forward(chain, factories):
     for args, receipt in _contract_trials(factories, before=bind):
         receipts.append(receipt)
         if receipt.outcome is not Outcome.COMPLETE:
-            # Keep the open binding for incident review. Never replay it here.
+            # A committed unresolved receipt is sufficient for containment, never cash.
+            failed = _verify_artifact(args["artifacts"], args["attempt"], receipt,
+                                      args["registry"].plan)
+            if failed.get("unresolved") is True:
+                tip = record_linked_incident(
+                    chain, spec, chain_tip=tip, registry=args["registry"], attempt=args["attempt"],
+                    expected_tip=receipt.tip, artifacts=args["artifacts"], gate=args["gate"])
             break
         gate = args["gate"]
         book = gate.policy.book
@@ -1324,11 +1330,75 @@ def _chain_marks(gate, book, cash, start, end, *, body, history):
     return ((start, opening), *found, (end - 1, cash))
 
 
+def _incident_receipt(registry, attempt, expected_tip, artifacts, gate, *, binding, key, window):
+    """Verify the original failed receipt; this does not establish closing financial state."""
+    receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
+    body = _verify_artifact(artifacts, attempt, receipt, registry.plan)
+    claim = _verify_claim(registry, attempt, body)
+    _require(receipt.outcome is Outcome.FAILED and body.get("unresolved") is True
+             and body.get("halted") is True, "unresolved failed receipt required")
+    book = gate.policy.book
+    _require(body["schema"] == "checked-h1-result-v1" and body["phase"] == "FORWARD"
+             and body["strategy"] == key[0] and body["stress"] == key[1]
+             and book.contract.account == key[2]
+             and book.contract.grid.identity.contract_id == binding["contract"]
+             and binding["contract"] == window["contract"]
+             and binding["window"] == window["id"] and binding["phase"] == "FORWARD"
+             and body["window"] == {"start": window["start"], "end": window["end"]}
+             and binding["start"] == window["start"] and binding["book_scope"] == book.scope
+             and body["policy"] == binding["policy_key"] == gate.policy.key
+             and body.get("capacity") == binding.get("capacity") == window.get("capacity")
+             and body["claim"] == binding.get("trial_claim") and claim["schema"] == "trial-claim-v2"
+             and not artifacts.is_symlink() and claim["folder"] == _identity(artifacts)
+             and not gate.path.is_symlink() and claim["gate"] == _identity(gate.path),
+             "incident original receipt binding")
+    return dict(attempt=attempt, registry=receipt.tip, artifact=receipt.artifact,
+                claim=body["claim"], outcome="FAILED", reason=receipt.reason)
+
+
+def record_linked_incident(chain, spec, *, chain_tip, registry, attempt, expected_tip,
+                           artifacts, gate):
+    """Contain a committed unresolved result and block its frozen descendants atomically."""
+    from grog.v2.account_chain import ChainLog
+    from grog.v2.recovery_pin import _store_digest
+
+    _require(type(chain) is ChainLog and type(gate) is Gate, "linked incident")
+    state, _ = chain.verified_trace(chain_tip)
+    _forecast_roster(state)
+    key = (spec["strategy"], spec["scenario"], spec["account"])
+    _require(key in state["chains"] and not state["placeholders"], "linked incident")
+    row = state["chains"][key]
+    binding = row["open"]
+    _require(binding is not None and binding["window"] == spec["window"]
+             and row["index"] < len(row["windows"]), "missing incident binding")
+    window = row["windows"][row["index"]]
+    _require(spec["phase"] == "FORWARD" and spec["predecessor"] == binding["predecessor"]
+             and (spec["start"], spec["end"]) == (window["start"], window["end"])
+             and spec["book_scope"] == binding["book_scope"]
+             and spec["policy_key"] == binding["policy_key"], "incident specification")
+    with _exclusive(registry), gate._transaction() as db:
+        receipt = _incident_receipt(registry, attempt, expected_tip, artifacts, gate,
+                                    binding=binding, key=key, window=window)
+        _require(db.execute("SELECT halted FROM control").fetchone() == (1,),
+                 "durable incident halt required")
+        order = db.execute("SELECT state,reserved FROM outbox").fetchone()
+        status, reserved = order or ("EMPTY", 0)
+        risk = dict(state="UNKNOWN" if status == "SEND_PENDING" else status,
+                    reserved_units=reserved, attempts=db.execute(
+                        "SELECT count(*) FROM attempts").fetchone()[0], halted=True,
+                    store=_store_digest(db, _digest(["study-incident-store-v1", gate.policy.key])))
+        return chain._record_incident(spec, expected_tip=chain_tip, receipt=receipt, risk=risk)
+
+
 def _finish_link(chain, spec, trial, book, chain_tip):
     raw = (trial["artifacts"] / trial["artifact"]).read_bytes()
     _require(sha256(raw).hexdigest() == trial["artifact"], "linked artifact")
     body = json.loads(raw)
     history = None
+    if body["outcome"] == Outcome.FAILED and body.get("unresolved") is True:
+        record_linked_incident(
+            chain, spec, chain_tip=chain_tip, registry=trial["registry"], attempt=trial["attempt"],
+            expected_tip=trial["result_tip"], artifacts=trial["artifacts"], gate=trial["gate"])
     _require(body["reason"] != "explicit capacity stop", "explicit capacity stop")
     if body["reason"] == "no signal":
         cash = Fraction(book.initial)

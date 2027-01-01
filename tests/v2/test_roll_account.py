@@ -400,9 +400,11 @@ def test_registered_capacity_stop_retains_incident(tmp_path):
     body = _body(made[0], receipt)
     assert body["terminal_class"] == "capacity_stop" and "cash" not in body
     row = log.verify()["chains"][args["strategy"].key, "BASE", "A"]
-    assert row["open"]["trial_claim"] == body["claim"] and not row["slots"]
+    assert row["open"] is None and row["halted"]
+    incident, = row["slots"]
+    assert incident["status"] == "incident" and incident["receipt"]["claim"] == body["claim"]
     assert tip == log.tip() and args["gate"].status().halted
-    with pytest.raises(ValueError, match="partial path"):
+    with pytest.raises(ValueError, match="incident path"):
         log.performance_curve(args["strategy"].key, "BASE")
 
 

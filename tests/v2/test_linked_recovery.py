@@ -1,5 +1,6 @@
 """Recover an exact committed linked terminal, never an uncertain order."""
 
+from dataclasses import replace
 from decimal import Decimal
 from fractions import Fraction
 
@@ -117,7 +118,9 @@ def test_interrupted_open_trade_cannot_finish_or_open_next_contract(tmp_path, mo
     following = _prepare(tmp_path, "roll", origin=105 * H, contract_id="C2",
                          contract_until=206 * H, closeout=True)
     chain = _one_chain(tmp_path / "chain.sqlite", spec, _window("first", part, "C1"),
-                       extra_windows=(_window("roll", following[4], "C2"),))
+                       extra_windows=(_window("roll", following[4], "C2"),
+                                      dict(_window("last", following[4], "C3"),
+                                           start=207 * H, end=308 * H)))
     publish = trial_run._publish
 
     def interrupt(root, body, **kwargs):
@@ -152,3 +155,56 @@ def test_interrupted_open_trade_cannot_finish_or_open_next_contract(tmp_path, mo
     assert args["gate"].status() == status
     with pytest.raises(ValueError, match="partial path"):
         chain.performance_curve(spec["strategy"], "BASE")
+
+    options = {k: v for k, v in _recovery_args(args, receipt.tip).items()
+               if k not in ("source", "sessions")}
+    record = trial_run.record_linked_incident
+    with pytest.raises(ValueError, match="incident specification"):
+        record(chain, dict(spec, predecessor="0" * 64), chain_tip=pinned, **options)
+    substitute = Gate.create(tmp_path / "other.grogrisk", args["gate"].policy)
+    with pytest.raises(ValueError, match="original receipt binding"):
+        record(chain, spec, chain_tip=pinned, **(options | {"gate": substitute}))
+    assert chain.tip() == pinned
+    original = args["gate"].path.read_bytes()
+    registry = args["registry"].path.read_bytes()
+    tip = record(chain, spec, chain_tip=pinned, **options)
+    assert args["gate"].path.read_bytes() == original
+    assert args["registry"].path.read_bytes() == registry and args["gate"].status() == status
+    state, trace = chain.verified_trace(tip)
+    row = state["chains"][spec["strategy"], "BASE", spec["account"]]
+    assert row["halted"] and row["blocked"] and row["open"] is None and row["index"] == 3
+    incident, blocked, last = row["slots"]
+    assert [s["window"] for s in row["slots"]] == ["first", "roll", "last"]
+    assert [s["status"] for s in row["slots"]] == ["incident", "blocked", "blocked"]
+    assert blocked["tip"] == last["tip"] == incident["tip"] == tip
+    assert all("cash" not in s for s in row["slots"])
+    assert incident["receipt"]["artifact"] == receipt.artifact
+    assert incident["risk_at_record"]["reserved_units"] == status.reserved
+    assert incident["risk_at_record"]["state"] == "UNKNOWN"
+    assert [event["schema"] for _, event in trace] == ["study-child-v1", "study-incident-v1"]
+    assert not chain.confirmed_series()
+    with pytest.raises(ValueError, match="incident path"):
+        chain.performance_curve(spec["strategy"], "BASE")
+    with pytest.raises(ValueError, match="missing incident binding"):
+        record(chain, spec, chain_tip=tip, **options)
+    with pytest.raises(ValueError, match="roster complete"):
+        trial_run.run_linked_forward(chain, next_spec, book=next_book, quote=q,
+                                     now=q.stamp.received_time_ms, chain_tip=tip, **later)
+    assert later["gate"].status().attempts == 0 and chain.tip() == tip
+    item = WindowEvidence(args["registry"], args["attempt"], receipt.tip, args["artifacts"],
+                          args["gate"], args["source"], args["sessions"])
+    for evidence in ({}, {"first": item}):
+        report = continuous_report(chain, expected_tip=tip, strategy=spec["strategy"],
+                                   scenario="BASE", evidence=evidence)
+        assert report["incident"] and not report["continuity_verified"]
+        assert report["performance"] is None and not report["qualified"]
+        failed, *suffix = report["windows"]
+        assert failed["status"] == "recorded unresolved incident"
+        assert failed["original_receipt_verified"] is bool(evidence)
+        assert all(s["status"] == "blocked" for s in suffix)
+    with pytest.raises(ValueError, match="original receipt binding"):
+        continuous_report(chain, expected_tip=tip, strategy=spec["strategy"], scenario="BASE",
+                          evidence={"first": replace(item, gate=substitute)})
+    with pytest.raises(ValueError, match="noncontiguous forward evidence"):
+        continuous_report(chain, expected_tip=tip, strategy=spec["strategy"], scenario="BASE",
+                          evidence={"roll": item})
