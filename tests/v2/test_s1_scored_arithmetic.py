@@ -8,8 +8,8 @@ from test_s1_warmup_arithmetic import row
 
 from grog.v2.domain import _digest
 from grog.v2.s1_scored import (
-    _ScoredCoverage,
     _scored_steps,
+    _ScoredCoverage,
     check_first_entry,
     validate_scored_terminal,
 )
