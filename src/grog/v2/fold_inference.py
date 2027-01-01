@@ -1,6 +1,6 @@
 """Preregistered synthetic BASE H1 inference over authenticated forward accounts."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 
 from grog.domain.ids import canonical_json, sha256_hex
@@ -104,7 +104,7 @@ def configuration_pin(manifest, plan, policy):
                   _wire(data)])
 
 
-def _registered_cell(item, fold, strategy, design):
+def _registered_cell(item, fold, strategy, design, *, simulator=None, reference_simulator=None):
     from grog.v2.research import Evidence, Phase
 
     plan = item.registry.plan
@@ -115,10 +115,15 @@ def _registered_cell(item, fold, strategy, design):
     _require(len(matches) == 1 and matches[0].key == item.attempt, "inference unique cell")
     manifest = matches[0]
     part = plan.partition(manifest.phase, manifest.fold)
+    normalized = manifest
+    if simulator is not None:
+        _require(dict(manifest.pins)["simulator"] == simulator, "inference simulator")
+        normalized = replace(manifest, pins=tuple(
+            (k, reference_simulator if k == "simulator" else v) for k, v in manifest.pins))
     _require(plan.protocol == design.parent_protocol and manifest.parent is None
              and manifest.evidence is Evidence.SYNTHETIC and part.digest == fold.input_digest
              and (part.window.start, part.window.end) == (fold.start, fold.end)
-             and configuration_pin(manifest, plan, item.gate.policy) == fold.configuration,
+             and configuration_pin(normalized, plan, item.gate.policy) == fold.configuration,
              "uncommitted fold configuration")
 
 
@@ -188,6 +193,12 @@ def _paired(expected, left, right):
 
 def multi_fold_report(chain, *, expected_tip, design, evidence):
     """Report all predeclared BASE paths; never accept arbitrary summary dictionaries."""
+    _require(type(design) is InferenceDesign, "inference evidence")
+    return _base_report(chain, expected_tip=expected_tip, design=design, evidence=evidence,
+                        protocol=design.key)
+
+
+def _base_report(chain, *, expected_tip, design, evidence, protocol):
     from grog.v2.account_chain import ChainLog
     from grog.v2.continuous_performance import WindowEvidence, continuous_report
     from grog.v2.research import require_study_capacity
@@ -197,7 +208,7 @@ def multi_fold_report(chain, *, expected_tip, design, evidence):
              "inference evidence")
     state, _ = chain.verified_trace(expected_tip)
     template = chain.template()
-    _require(template["protocol"] == design.key and not state["placeholders"],
+    _require(template["protocol"] == protocol and not state["placeholders"],
              "uncommitted inference design")
     require_study_capacity(sum(len(row["windows"]) for row in state["chains"].values()))
     roster = {s: row for (s, scenario, _), row in state["chains"].items() if scenario == "BASE"}
