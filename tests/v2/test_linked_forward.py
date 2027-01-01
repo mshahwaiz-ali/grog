@@ -97,10 +97,31 @@ def test_linked_forward_derives_cash_and_binds_mark_reasons(tmp_path):
     assert body["capacity"] == CAPACITY
     assert body["qualified"] is False and body["mark_evidence"]["bound"] is True
     assert body["mark_evidence"]["schema"] == "mark-v2"
-    assert body["cost_explanation"]["qualified"] is False
-    assert body["cost_explanation"]["shortfall"] == "1/5"
-    assert body["cost_explanation"]["reconciliation_residual"] == "0"
-    assert {row["status"] for row in body["cost_explanation"]["attribution"]} == {"explained"}
+    cost = body["cost_explanation"]
+    assert cost["qualified"] is False
+    assert body["cost_schema"] == "cost-attribution-v4"
+    # The scheduled closeout is timer-driven: no authenticated exit decision quote.
+    # Arrival-to-fill execution remains known; do not invent the missing benchmark.
+    assert cost["shortfall"] == "unknown"
+    assert cost["reconciliation_residual"] == "0"
+    entry, exit_row = cost["attribution"]
+    assert (entry["action"], exit_row["action"]) == ("ENTRY", "EXIT")
+    assert entry["decision_kind"] == "entry"
+    assert entry["shortfall"] is not None
+    assert Fraction(entry["spread"]) == (
+        Fraction(entry["decision_ask"] - entry["decision_bid"], 2)
+        * entry["quantity"] * Fraction(entry["multiplier"])
+    )
+    assert all(exit_row[key] is None for key in (
+        "decision_kind", "decision_seq", "decision_at", "decision_quote_at",
+        "decision_bid", "decision_ask", "spread", "delay", "shortfall",
+    ))
+    assert exit_row["execution"] is not None
+    assert cost["coverage"] == dict(spread=1, delay=1, execution=2, complete=1, fills=2)
+    assert cost["known_components"] == dict(
+        spread=entry["spread"], delay=entry["delay"],
+        execution=str(Fraction(entry["execution"]) + Fraction(exit_row["execution"])),
+    )
     curve = log.performance_curve(spec["strategy"], "BASE")
     assert curve["qualified"] is False and curve["cash"] == body["cash"]
     assert curve["cash"] != template["genesis_equity"]
