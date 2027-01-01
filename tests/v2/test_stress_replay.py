@@ -1,4 +1,4 @@
-"""Actual checked H1 latency comparisons on identical synthetic input bytes."""
+"""Actual checked H1 stress comparisons on identical synthetic input bytes."""
 
 from dataclasses import replace
 from fractions import Fraction
@@ -8,6 +8,8 @@ from test_trial_entry import H
 from test_trial_run import args_for
 
 from grog.v2 import research as r
+from grog.v2.depth_evidence import depth_report
+from grog.v2.evaluation import Stress
 from grog.v2.ledger import create_empty
 from grog.v2.risk import Gate
 from grog.v2.strategy import SessionWindow
@@ -17,7 +19,8 @@ from grog.v2.trial_run import run_trial
 from grog.v2.trial_study import run_study
 
 
-def test_registered_latency_pair_keeps_winning_and_losing_misses(tmp_path):
+@pytest.mark.parametrize("combined", [False, True])
+def test_registered_latency_pair_keeps_winning_and_losing_misses(tmp_path, combined):
     calendar = tuple(SessionWindow(start, start + 101 * H, start + 100 * H + 10)
                      for start in (0, 102 * H))
     parts, manifests, fixtures, frictions = [], [], {}, {}
@@ -32,6 +35,8 @@ def test_registered_latency_pair_keeps_winning_and_losing_misses(tmp_path):
         fixtures[phase] = args
         base = args["friction"]
         delayed = replace(base, latency_ms=5)
+        if combined:
+            delayed = replace(delayed, case=Stress.ADVERSE, depth_den=2)
         pins = tuple((k, simulator_pin(delayed, args["short_allowed"], checked=True)
                       if k == "simulator" else v) for k, v in manifest.pins)
         shocked = replace(manifest, pins=pins)
@@ -52,6 +57,8 @@ def test_registered_latency_pair_keeps_winning_and_losing_misses(tmp_path):
     with pytest.raises(ValueError, match="unfinished stress matrix"):
         matched_stress_report(active, tip, artifacts=folder, design=design)
 
+    executed = {}
+
     def execute(registry, manifest, before):
         args = fixtures[manifest.phase].copy()
         policy = args["gate"].policy
@@ -59,20 +66,36 @@ def test_registered_latency_pair_keeps_winning_and_losing_misses(tmp_path):
         create_empty(ledger, policy.book)
         args.update(artifacts=folder, ledger=ledger, friction=frictions[manifest.profile],
                     gate=Gate.create(tmp_path / f"{manifest.attempt}.grogrisk", policy))
+        executed[manifest.key] = args
         return run_trial(registry, manifest.key, expected_tip=before, **args).tip
 
     tip, inventory = run_study(active, tip, execute, artifacts=folder,
                                inventory=tmp_path / "inventory.jsonl")
     assert inventory.complete == 4 and inventory.failed == 0
     report = matched_stress_report(active, tip, artifacts=folder, design=design)
-    assert report["dimensions"] == ["latency"] and report["ranking"] is None
+    axes = ["spread", "latency", "depth"] if combined else ["latency"]
+    assert report["dimensions"] == axes and report["ranking"] is None
     assert not report["qualified"] and not report["continuity_verified"]
     assert [pair["phase"] for pair in report["pairs"]] == list(r.Phase)
     for pair in report["pairs"]:
         assert pair["status"] == "compared" and pair["reference"]["filled_steps"] == 2
         assert pair["stressed"]["submitted"] == 1 and pair["stressed"]["filled_steps"] == 0
-        assert pair["stressed"]["missed_steps"] == 2 and pair["stressed"]["net"] == "0"
+        assert pair["stressed"]["missed_steps"] == (1 if combined else 2)
+        assert pair["stressed"]["net"] == "0"
         assert pair["opportunity_net"] is None and not pair["opportunity_in_cash"]
+    if combined:
+        for record in active.view(tip).attempts:
+            key = record.manifest.key
+            args = executed[key]
+            found = depth_report(active, key, expected_tip=tip, artifacts=folder,
+                                 gate=args["gate"], root=args["root"], max_bytes=args["max_bytes"],
+                                 source=args["source"], sessions=args["sessions"])
+            assert found["coverage"] == "matched marked observations"
+            cycle, = found["observations"]["cycles"]
+            pending = cycle["pending_side"]
+            assert pending["observations"] > 0 and pending["min_raw_steps"] == 2
+            assert pending["min_modeled_steps"] == (
+                1 if record.manifest.profile == design.stressed_profile else 2)
     assert Fraction(report["pairs"][0]["reference_minus_stressed"]) > 0
     assert Fraction(report["pairs"][1]["reference_minus_stressed"]) == Fraction(-39, 5)
     with pytest.raises(ValueError, match="uncommitted stress design"):
