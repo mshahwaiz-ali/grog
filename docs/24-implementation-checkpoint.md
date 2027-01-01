@@ -1,5 +1,11 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · R3-A native verification passed
+
+Owner-local [b0de84b](https://github.com/mshahwaiz-ali/grog/commit/b0de84bf278c1b897cd02706375fb10957e002b1): touched-file Ruff PASS; `tests/v2/test_paired_operator.py` **26 passed in 30.47 s**, zero reported failures. Retained logs: `~/data_drive/test-evidence/grog/r3a.SN0O8hKa`. Disk-backed ext4 reported 144G available, 13,757,618 free inodes. Owner wrapper compared ordered stash hashes with no reported difference; original local logs and native artifacts have not been independently reopened. This verifies R3-A on the stated source tree, not actual power-loss durability, cross-release migration or independent R3 sign-off. No runtime changes in this evidence entry.
+
+Next R3-B: combine protected exposure, stale observation, failed protection replacement, competing writer, interrupted recovery storage, persistent halt and original risk controls in a single bounded synthetic scenario. R3-C remains original evidence reconciliation and independent disposition. Formal 8/15 acceptance, B3a partial, G01 draft, V0 open and 72-cell ceiling unchanged.
+
 ## 2 January 2027 · R3 independent review and R3-A recovery candidate
 
 Independent review of [917f98b](https://github.com/mshahwaiz-ali/grog/commit/917f98bc945991b5870d0e5c02779f407ad56215) accepted the consolidated regression and synthetic arithmetic, but withheld R3/B3a sign-off. Reviewer reported source/lock identity and original stash match, 2 independent cold-start/seal-refusal checks passed, and 72 cells (60 complete, 12 halted/rejected). The paired synthetic net H1 +13.66 / S1 -6.32 and fees 24 / 16 were reconciled; these are engineered fixtures, not evidence of an edge. Original reviewer logs: `~/data_drive/test-evidence/grog/review.krPmTULb`. Full R0–R2/O1–O4 and operational acceptance remain outstanding.
