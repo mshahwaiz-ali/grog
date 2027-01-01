@@ -1441,7 +1441,7 @@ def record_linked_incident(chain, spec, *, chain_tip, registry, attempt, expecte
         return chain._record_incident(spec, expected_tip=chain_tip, receipt=receipt, risk=risk)
 
 
-def _finish_link(chain, spec, trial, book, chain_tip):
+def _finish_link(chain, spec, trial, book, chain_tip, *, retain_incident=False):
     registry = trial["registry"]
     receipt = read_receipt(registry, trial["attempt"], expected_tip=trial["result_tip"],
                            artifacts=trial["artifacts"])
@@ -1457,9 +1457,11 @@ def _finish_link(chain, spec, trial, book, chain_tip):
         _verify_claim(registry, trial["attempt"], body)
     history = None
     if body["outcome"] == Outcome.FAILED and body.get("unresolved") is True:
-        record_linked_incident(
+        incident = record_linked_incident(
             chain, spec, chain_tip=chain_tip, registry=trial["registry"], attempt=trial["attempt"],
             expected_tip=trial["result_tip"], artifacts=trial["artifacts"], gate=trial["gate"])
+        if retain_incident:
+            return incident
     _require(body["reason"] != "explicit capacity stop", "explicit capacity stop")
     if body["reason"] == "no signal":
         cash = Fraction(book.initial)
@@ -1632,11 +1634,11 @@ def _execute_linked(trial, snapshot):
 
 
 def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
-                       previous_evidence=None, **trial):
+                       previous_evidence=None, retain_incident=False, **trial):
     """Bind the forward window, derive its opening, run the registered trial, then carry cash."""
     from grog.v2.account_chain import ChainLog
 
-    _require(type(chain) is ChainLog, "linked chain")
+    _require(type(chain) is ChainLog and type(retain_incident) is bool, "linked chain")
     state, trace = chain.verified_trace(chain_tip)
     trial["capacity"] = _linked_capacity(state, spec, trial)
     key = (spec["strategy"], spec["scenario"], spec["account"])
@@ -1657,7 +1659,7 @@ def run_linked_forward(chain, spec, *, book, quote, now, side="BUY", chain_tip,
     receipt = _execute_linked(trial, snapshot)
     trial = {**trial, "result_tip": receipt.tip, "artifact": receipt.artifact,
              "expected_tip": receipt.tip}
-    link = _finish_link(chain, spec, trial, book, bound)
+    link = _finish_link(chain, spec, trial, book, bound, retain_incident=retain_incident)
     return receipt, link
 
 

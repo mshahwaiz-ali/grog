@@ -2,6 +2,44 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
+## 1 January 2027 — Autonomous paired forward controller (source candidate)
+
+Baseline main: `5c1183ac4810b9f795af6a91c8d176522e324c8f`. Linked execution at
+`4b4526640bab307afae1a3129858320c8be46d6d` has owner-local 68/68 evidence.
+The subsequent common-scored opportunity-coverage changes and this controller
+remain pending consolidated regression.
+
+- Add `paired_forward.PairedForwardEpoch`, `freeze_paired_forward` and
+  `run_paired_forward` as an offline controller over the existing chain,
+  registered trial runner, ledger, risk gate and common-scored report.
+  Freeze both ordered forward paths and every static cell/capacity commitment
+  before reading development bytes. Require one shared sealed holdout, matching
+  synthetic input metadata and economic controls, nonoverlapping epochs and
+  permitted contract transitions. This does not release or read the holdout.
+- Resolve both per-cell profiles from each account's own verified opening cash;
+  derive the first observation from digest-verified development input and
+  subsequent sizing from the existing causal execution machinery. Create
+  separate dedicated registry, ledger, artifact and risk stores for every
+  started cell. Retain the original evidence and reconcile the paired result.
+- Resume only an ordered prefix backed by the original committed receipts
+  and current chain tip. Reject missing evidence, an open binding or abandoned
+  cell directory; require explicit recovery rather than resetting a store or
+  retrying an uncertain execution. A committed unresolved incident blocks its
+  own frozen suffix and permits the independent paired path to continue.
+  The existing linked-run API retains its exception behavior by default.
+- New native tests exercise three ordered contract epochs, authenticated idle
+  carry, report-only reinspection, omitted original evidence, contained
+  bad-input incidents, blocked descendants, changed holdout/capacity and
+  abandoned work. They are authored but not yet executed. Existing filled
+  H1/S1 continuity and rotation tests remain in the regression selection.
+
+This is a controller for one matched synthetic H1/S1 forward pair, not the
+full expanded G01 matrix. No new risk rule, capacity ceiling, qualification,
+external execution route, broker/data access or acceptance change. The
+672-cell roster remains blocked by the 72-cell ceiling. B3a partial,
+8/15 accepted; G01 draft; V0 unresolved. Full repository regression and
+independent acceptance remain pending.
+
 ## 1 January 2027 — Common-scored opportunity coverage integration (source candidate)
 
 Baseline owner-verified main: `4b4526640bab307afae1a3129858320c8be46d6d`.
