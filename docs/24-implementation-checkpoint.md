@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · R3 consolidated regression passed; independent decision pending
+
+Owner-local consolidated verification on [c913ae8](https://github.com/mshahwaiz-ali/grog/commit/c913ae8fe590abf48b21dec3091878b478c6778d), tree `d5be42daca2c2541e82f68292632f24dd9b3e899`: **2,055 passed, 19 skipped, zero failures; full Ruff PASS**. All 19 skips are optional desktop tests requiring unavailable PySide6. Pytest elapsed 1,778.33 s (29m38s); measured wall time 29m40.48s; peak reported RSS 544,768 KiB (532 MiB); command exit status 0. Python 3.11.16, Ruff 0.17.3. Preflight ext4 reported 146 GiB available (df display 146G), 13,778,764 free inodes; available RAM 1.1 GiB and swap almost full. Quota utility unavailable. Retained run directory `~/data_drive/grog-r3.CyGesC6s`, reported size 1.5G. The wrapper completed without a reported stash mismatch. Earlier interrupted/errored attempt and restored Trash folders are not passing evidence; exact cause of the earlier setup errors was not established.
+
+- Consolidated result supersedes the need for separate routine focused reruns on the unchanged runtime tree. Original owner-local logs, environment/lock digest, stash records and native artifacts remain on the owner's machine; they have not been independently read here.
+- Independent R3 review remains pending. Give the reviewer the pinned runtime tree, original R0–R2/O1–O4 and R3 evidence, and existing acceptance contracts. Require independent cash/fee/carry/coverage reconciliation, cold restart, synthetic seal-refusal checks and explicit exclusions. Do not self-certify or repeat the entire full suite merely to publish this evidence-only update.
+- Owner storage convention: new runs use `~/data_drive/temporary/grog/` for isolated scratch and `~/data_drive/test-evidence/grog/` for durable logs and selected native evidence. No scattered run directories in the drive root. Preserve original evidence and its paths until review; do not automatically delete or relocate path-bound artifacts.
+- Formal acceptance unchanged: 8/15, B3a partial, G01 draft, V0 open. The 672 logical-cell roster still exceeds the 72-cell execution ceiling. No historical/holdout, venue or order authority. No runtime code or frozen strategy/risk configuration changes in this publication.
+
+
 ## 2 January 2027 · O4 focused verification complete; R3 consolidation next
 
 Owner-local [00db678](https://github.com/mshahwaiz-ali/grog/commit/00db678a0d28148fea1dd76e7417b1ea32c75869): touched-file Ruff PASS; corrected `test_unfinished_filled_claim_recovery_contains_original_exposure`: **1 passed in 10.15 s**. Evidence directory `~/data_drive/grog-o4fix.3rmUVBDQ`. Together with four passing cases at c791c19, all five selected O4 cases have passing split-run evidence. Retain the original failure log as well. The owner wrapper compared five ordered stash IDs; the supplied output contains no diff. Local evidence files were not independently accessed.
