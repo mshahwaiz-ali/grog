@@ -81,9 +81,12 @@ def _open_position_fault(events, fault, origin):
     quote older than the policy age, and later receipts stay monotonic.
     """
     entered = origin + 105 * H
-    if fault == "liquidity":
-        return [replace(event, bid_size_steps=0) if event.stamp.event_time_ms > entered else event
-                for event in events]
+    if fault in ("liquidity", "gap-liquidity"):
+        events = [replace(event, bid_size_steps=0) if event.stamp.event_time_ms > entered else event
+                  for event in events]
+        if fault == "liquidity":
+            return events
+        fault = "gap"
     start = next((i for i, event in enumerate(events)
                   if event.stamp.event_time_ms > entered), None)
     if start is None:
@@ -746,3 +749,37 @@ def test_open_gap_stale_feed_and_vanished_liquidity(tmp_path, fault):
         assert receipt.outcome is Outcome.FAILED
         assert receipt.reason == "unresolved exposure" and body["position"] != 0
         assert body["unresolved"] is True and body["halted"] is True and "cash" not in body
+
+
+def test_combined_gap_and_vanished_liquidity_retains_unresolved_position(tmp_path):
+    from test_trial_run import args_for
+
+    from grog.v2.recovery_pin import recovery_pin
+    from grog.v2.research import Outcome
+    from grog.v2.trial_run import read_receipt, run_trial
+
+    # Both faults are fixed in the input before registration, not injected after a result.
+    args = args_for(tmp_path, time_stop=True, open_fault="gap-liquidity")
+    receipt = run_trial(**args)
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    gate = args["gate"]
+    assert receipt.outcome is Outcome.FAILED and receipt.reason == "unresolved exposure"
+    assert body["halted"] and body["unresolved"] and not body["qualified"]
+    assert body["position"] == 2 and body["trips"] == [] and "cash" not in body
+    assert gate.status().halted and gate.status().attempts == 1
+    # Observe the actual gap while exposure remains, not a hypothetical stop fill.
+    assert any(row[5] == 2 and row[6:8] == [50, 51] for row in _open_marks(gate))
+    with gate._transaction() as db:
+        token, = db.execute("SELECT token FROM outbox").fetchone()
+    from grog.v2.lifecycle import Lifecycle
+
+    life = Lifecycle(gate, token)
+    view = life.view()
+    assert view.triggered and view.position == view.protected == 2
+    assert body["store"] == recovery_pin(life)
+    assert read_receipt(args["registry"], args["attempt"], expected_tip=receipt.tip,
+                        artifacts=args["artifacts"]) == receipt
+    with pytest.raises(ValueError, match="terminal"):
+        run_trial(**(args | {"expected_tip": receipt.tip}))
+    assert body["store"] == recovery_pin(life)
+    assert gate.status().attempts == 1

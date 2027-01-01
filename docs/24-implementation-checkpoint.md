@@ -1,5 +1,13 @@
 # Implementation checkpoint — GROG V2
 
+## 1 January 2027 · R2 freeze and fee replay verified; remaining synthetic evidence
+
+Published R1 `21d2523` and R2 [7117409](https://github.com/mshahwaiz-ali/grog/commit/7117409f6a028a7511806464957925cf3be02fa6). Owner-reported R2 run: 2 passed, 1 failed, 45 deselected in 1.24 s; Ruff passed. Failure was a test assertion treating the existing pytest `home` sandbox as an unexpected artifact. The corrected test compares the directory against its pre-export entries plus the new freeze file; targeted retest 1 passed in 0.31 s. No production or safety change. Ordered five-stash comparison passed before the owner published both commits. R1 and R2 results are split-run evidence, not consolidated final-tree regression.
+
+The freeze record preserves all 672 logical cells, a 72-cell limit and a shortfall of 600, with no execution or holdout release. The changed-fee test uses identical synthetic quotes: two steps at USD 4 round-trip per step versus one at USD 150. Gross USD 0.20 / 0.10, fees USD 8 / 150, net USD -7.80 / -149.90 respectively. The independently registered policy/cost pins differ; no fixed-fill counterfactual is presented as causal replay.
+
+Next source increment adds a predeclared open-position gap plus vanished-liquidity test and a two-case independent statement check (expected USD -7.80 and +1.80 on distinct synthetic paths). These new cases await targeted local execution; do not report them as passed. Combined severe G01 stress, empirical costs, historical data, feasible full-roster capacity, same-study coverage, independent review and seal release remain blocked or unverified. No changes to strategy, risk, execution authority, acceptance or limits. B3a partial; 8/15 accepted; G01 draft; V0 open. Use [33](33-b3a-implementation-plan.md) for exact exclusions and R3 independent review. No repeat of unchanged R1/R2 tests before the next integration gate.
+
 ## 1 January 2027 · R1 split-run verification; proceed to R2
 
 Baseline `175b7717ecf61ad9b714d3691b938c66d64ba9aa`. R0's independent consolidated result remains 2,017 passed, 19 optional desktop skips, zero failures. R1 modifies `src/grog/v2/paired_forward.py`, `tests/v2/test_linked_scoring.py` and `tests/v2/test_paired_forward.py` (B3a, [19](19-module-disposition.md) N08 / B3 research runner). No strategy, risk ceiling, venue, dependency or capacity changes. `restore_paired_prefix` reconstructs original evidence using retained receipt tips and the frozen roster; abandoned/open/extra cells fail closed. Existing explicit recovery APIs handle committed terminals.

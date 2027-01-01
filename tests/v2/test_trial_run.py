@@ -563,3 +563,45 @@ def test_causal_changed_fee_replay_resizes_and_reconciles_original_quotes(tmp_pa
     assert base[2].request.intent == expensive[2].request.intent
     assert base[2].snapshot.equity == expensive[2].snapshot.equity == 10000000
     assert base[1]["cash"] != expensive[1]["cash"]
+
+
+@pytest.mark.parametrize(("exit_bid", "expected_net"), [(112, "-39/5"), (160, "9/5")])
+def test_native_winning_and_losing_statement_against_independent_oracle(
+        tmp_path, exit_bid, expected_net):
+    from fractions import Fraction as F
+
+    from grog.v2.accounting import Kind
+    from grog.v2.cycle_history import read_history
+    from grog.v2.economic_statement import RULE, Charge, FeeRule, Fill, Terms, statement_report
+
+    args = args_for(tmp_path, closeout=True, closeout_bid=exit_bid)
+    receipt = run_trial(**args)
+    assert receipt.outcome is Outcome.COMPLETE
+    assert read_receipt(args["registry"], args["attempt"], expected_tip=receipt.tip,
+                        artifacts=args["artifacts"]) == receipt
+    body = json.loads((args["artifacts"] / receipt.artifact).read_bytes())
+    history = read_history(args["gate"], expected_tip=body["archive"])
+    cycle, = history.cycles
+    # Check the two executable sides against the fixture, not the reported P&L.
+    entry, exit_ = cycle.closed.facts
+    assert entry.kind is exit_.kind is Kind.FILL
+    assert (entry.steps, entry.ticks, exit_.steps, exit_.ticks) == (2, 111, -2, exit_bid)
+    assert F(entry.fee) == F(exit_.fee) == 4
+    assert entry.at < exit_.at
+    terms = Terms("USD", "USD", "USD", "USD", "USD", "USD",
+                  F(1, 10), F(1, 100), RULE, "half-away")
+    fee = FeeRule(2, 0, F(1, 100))
+    events = (Fill("entry", entry.at, "open", "OPEN", 2, 111),
+              Charge("entry-fee", entry.at, "open", fee),
+              Fill("exit", exit_.at, "close", "CLOSE", 2, exit_bid),
+              Charge("exit-fee", exit_.at, "close", fee))
+    oracle = statement_report(terms, opening_cash=100000, side="BUY",
+                              events=events, as_of=exit_.at)
+    economics = body["economics"]
+    assert oracle["status"] == "illustrated" and oracle["position"] == 0
+    for key in ("gross", "fees", "net"):
+        assert F(oracle[key]) == F(economics[key])
+    assert F(oracle["net"]) == F(expected_net)
+    assert F(oracle["cash"]) == F(body["cash"]) == history.cash == F(body["marks"]["last"])
+    assert body["execution"]["closed"] == body["execution"]["full"] == 1
+    assert not oracle["qualified"] and not body["qualified"]
