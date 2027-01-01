@@ -17,7 +17,7 @@ from grog.v2.trial_entry import simulator_pin
 from grog.v2.trial_run import commit_trial, prepare_s1_trial, run_trial
 
 
-def _pair(tmp_path, events, opening=None):
+def _pair(tmp_path, events, opening=None, *, alignment=False):
     options, manifests = {}, {}
     primary = Strategy(Rule.S2)
     for role in ("H1", "S1"):
@@ -38,7 +38,8 @@ def _pair(tmp_path, events, opening=None):
     h1, s1 = manifests["H1"], manifests["S1"]
     base = replace(options["H1"]["registry"].plan, trials=(primary.key,), primary=primary.key,
                    profiles=(h1.profile,))
-    design = S1ComparisonDesign(base, h1.phase, h1.fold, s1.profile, DELAY, FRICTION, True)
+    design = S1ComparisonDesign(base, h1.phase, h1.fold, s1.profile, DELAY, FRICTION, True,
+                                alignment=alignment)
     for role in ("H1", "S1"):
         args = options[role]
         plan = design.plan(role)

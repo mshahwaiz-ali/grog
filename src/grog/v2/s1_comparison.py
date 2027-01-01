@@ -21,6 +21,7 @@ class S1ComparisonDesign:
     friction: object
     short_allowed: bool
     event_bound: bool = False
+    alignment: bool = False
 
     def __post_init__(self):
         from grog.v2.evaluation import Friction
@@ -36,14 +37,16 @@ class S1ComparisonDesign:
                  and self.s1_profile != self.base.profiles[0], "S1 comparison profile")
         strategy_pin(self.delay_ms)
         _require(type(self.friction) is Friction and type(self.short_allowed) is bool
-                 and type(self.event_bound) is bool, "S1 comparison execution")
+                 and type(self.event_bound) is bool and type(self.alignment) is bool,
+                 "S1 comparison execution")
         require_study_capacity(2)
 
     @property
     def key(self):
         from grog.v2.domain import _digest
 
-        return _digest(["separate-s1-h1-cell-v1", self.base.key, self.phase, self.fold,
+        schema = "separate-s1-h1-warmup-v1" if self.alignment else "separate-s1-h1-cell-v1"
+        return _digest([schema, self.base.key, self.phase, self.fold,
                         self.s1_profile, self.delay_ms, asdict(self.friction),
                         self.short_allowed, self.event_bound])
 
