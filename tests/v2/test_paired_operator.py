@@ -677,6 +677,7 @@ def test_combined_operational_recovery_preserves_carried_risk(tmp_path, monkeypa
         assert bases[0] >= carry.peak
         assert bases[1:3] == (carry.daily_base, carry.weekly_base)
         initial = read_execution(self.gate.path)
+        assert not initial["halted"]
         now = max(view.at, initial["clock"], *(row[2] for row in initial["quotes"]))
         stop = view.stop + (1 if view.position > 0 else -1)
         requested = self.apply(Report(
@@ -692,8 +693,14 @@ def test_combined_operational_recovery_preserves_carried_risk(tmp_path, monkeypa
         assert rejected.breach and rejected.replacement is None
         unchanged_exposure(view, rejected)
         evidence = read_execution(self.gate.path)
-        assert_no_new_dispatch(
-            initial | {"reports": evidence["reports"]}, evidence)
+        prefix = initial["reports"]
+        assert evidence["reports"][:len(prefix)] == prefix
+        actions = tuple(json.loads(body)[3] for _, body in evidence["reports"][len(prefix):])
+        assert actions[0] == "REPLACE_REQUEST" and actions[-1] == "REPLACE_REJECTED"
+        assert actions.count("REDUCE") == 1
+        assert set(actions[1:-1]) <= {"EXPIRED", "CANCEL_REQUEST", "REDUCE"}
+        # Only the explicitly injected observations/timer reports may extend history.
+        assert_no_new_dispatch(initial | {"reports": evidence["reports"]}, evidence)
         assert controls(self.gate) == bases
         prior, bound = observed[-1], boundaries[-1]
         assert prior["ordinal"] == 2
