@@ -28,6 +28,7 @@ from grog.v2.cycle_history import read_history
 from grog.v2.paired_forward import (
     PairedForwardEpoch,
     freeze_paired_forward,
+    inspect_paired_forward,
     restore_paired_prefix,
     run_paired_forward,
 )
@@ -458,3 +459,66 @@ def test_paired_controller_refuses_extra_cell_before_any_execution(tmp_path):
         restore_paired_prefix(chain, expected_tip=tip, epochs=epochs, work_root=work,
                               receipt_tips={role: {} for role in ROLES})
     assert chain.tip() == tip and not (work / "000-H1").exists()
+
+
+def test_paired_inspection_never_executes_pending_suffix(tmp_path, monkeypatch):
+    epochs, work, header = _configuration(tmp_path)
+    chain = freeze_paired_forward(work / "chain.sqlite", epochs, header=header)
+    genesis = chain.tip()
+    pins = {role: {} for role in ROLES}
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("inspection attempted execution")
+
+    def inspect(tip):
+        before = _tree_bytes(tmp_path)
+        with monkeypatch.context() as patch:
+            patch.setattr(paired_forward, "_execute_cell", forbidden)
+            found = inspect_paired_forward(
+                chain, expected_tip=tip, epochs=epochs, work_root=work, receipt_tips=pins)
+        assert before == _tree_bytes(tmp_path)
+        assert chain.tip() == tip
+        assert not found["continuity_verified"] and not found["qualified"]
+        assert found["observed_h1_minus_s1_net"] is None
+        return found
+
+    fresh = inspect(genesis)
+    assert all(row["status"] == "not started" for path in fresh["paths"].values()
+               for row in path["windows"])
+    execute = paired_forward._execute_cell
+
+    def after_link(*args, **kwargs):
+        item, _ = execute(*args, **kwargs)
+        pins["H1"]["C0"] = item.expected_tip
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(paired_forward, "_execute_cell", after_link)
+        with pytest.raises(InterruptedError):
+            run_paired_forward(chain, expected_tip=genesis, epochs=epochs, work_root=work)
+    prefix = inspect(chain.tip())
+    assert prefix["paths"]["H1"]["windows"][0]["status"] == "linked flat terminal"
+    assert prefix["paths"]["H1"]["windows"][1]["status"] == "not started"
+    assert prefix["paths"]["S1"]["windows"][0]["status"] == "not started"
+    assert not (work / "000-S1").exists()
+    with pytest.raises(ValueError, match="original paired receipt tips"):
+        inspect_paired_forward(chain, expected_tip=chain.tip(), epochs=epochs, work_root=work,
+                               receipt_tips={role: {} for role in ROLES})
+
+
+@pytest.mark.parametrize("incident", [False, True])
+def test_paired_inspection_reconciles_terminal_and_incident(tmp_path, monkeypatch, incident):
+    epochs, work, header = _configuration(tmp_path, incident=incident)
+    chain = freeze_paired_forward(work / "chain.sqlite", epochs, header=header)
+    tip, evidence, report = run_paired_forward(
+        chain, expected_tip=chain.tip(), epochs=epochs, work_root=work)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("inspection attempted execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    before = _tree_bytes(tmp_path)
+    found = inspect_paired_forward(
+        chain, expected_tip=tip, epochs=epochs, work_root=work, receipt_tips=_pins(evidence))
+    assert found == report and found["incident"] is incident
+    assert before == _tree_bytes(tmp_path)

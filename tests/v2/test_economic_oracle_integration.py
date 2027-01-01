@@ -14,6 +14,7 @@ from grog.v2.economic_statement import (
     Charge,
     FeeRule,
     Fill,
+    Fixing,
     Settlement,
     Terms,
     statement_report,
@@ -71,3 +72,47 @@ def test_independent_size_and_reservation_arithmetic_agree_on_shared_rules(side)
             assert row["fits"]
             for name in ("risk", "notional", "margin"):
                 assert F(row[name]) == getattr(result, name) * quantum
+
+
+@pytest.mark.parametrize(("side", "stop", "loss", "minimum"), [
+    ("BUY", 90, 39, 23600), ("SELL", 110, 42, 24800),
+])
+def test_minimum_ticket_reconciles_adverse_fx_and_fee_statement(side, stop, loss, minimum):
+    # These deliberately invented economics are not an enabled account or venue.
+    terms = Terms("USD", "USD", "PKR", "EUR", "GBP", "PKR", 1, 1, RULE, "signed-floor")
+    ticket = Ticket(side, 99, 100, 1, stop, 2, 1, 1, 1, 1, 1, 1000)
+    fee = FeeRule(1, 2, 1)
+    rates = (
+        Fixing("USD", "PKR", 10, 10, 2, 3),
+        Fixing("USD", "EUR", 10, 10, 1, 2),
+        Fixing("EUR", "PKR", 10, 10, 2, 3),
+        Fixing("GBP", "PKR", 10, 10, 4, 5),
+    )
+
+    def worksheet(equity):
+        return size_report(
+            terms, ticket=ticket,
+            capital=Capital(equity, equity, equity, equity, 0, 0, equity, 0, False),
+            tiers=(MarginTier(1, F(1, 10), F(1, 20), 0),),
+            entry_fee=fee, exit_fee=fee, collateral_quantum=1, fx=rates, at=10)
+
+    blocked, allowed = worksheet(minimum - 1), worksheet(minimum)
+    assert blocked["quantity"] == 0 and "per_entry_risk" in blocked["binding"]
+    assert allowed["quantity"] == 1 and allowed["minimum_ticket_capital"] == str(minimum)
+    row = allowed["rows"][0]
+    assert row["gap_loss"] == str(loss) and row["fees"] == "20"
+    assert row["risk"] == str(loss + 20)
+    events = (
+        Fill("open", 1, "a", "OPEN", 1, ticket.entry),
+        Charge("fee-a", 2, "a", fee, replace(rates[3], effective=2, published=2)),
+        Fill("close", 10, "b", "CLOSE", 1, ticket.gap_price, rates[0]),
+        Charge("fee-b", 10, "b", fee, rates[3]),
+    )
+    result = statement_report(terms, opening_cash=minimum, side=side, events=events, as_of=10)
+    assert result["gross"] == str(-loss) and result["fees"] == "20"
+    assert result["net"] == str(-(loss + 20))
+    assert result["cash"] == str(minimum - loss - 20) and result["position"] == 0
+    assert result["conversions"] == 3
+    assert all(posting["conversions"] == 1 for posting in result["postings"])
+    assert allowed["entry_enabled"] is allowed["currency_enabled"] is False
+    assert result["qualified"] is result["entry_enabled"] is False

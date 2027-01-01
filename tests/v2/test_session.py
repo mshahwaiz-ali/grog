@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -274,3 +275,92 @@ def test_forged_or_empty_paths_rejected(tmp_path):
         session.status(alias)
     with pytest.raises(ValueError):
         session.halt(alias)
+
+
+def test_preflight_checks_storage_before_writes(tmp_path, monkeypatch):
+    path = tmp_path / "new"
+    report = session.preflight(path, "gap")
+    assert report["mode"] == "OFFLINE" and report["account"] == session.CONTRACT.account
+    assert report["policy"] == session.POLICY.key and len(report["manifest_sha256"]) == 64
+    assert report["available_bytes"] > 0 and report["available_inodes"] > 0
+    assert report["quota_verified"] is report["entry_enabled"] is False
+    assert not path.exists()
+    for blocks, inodes in ((0, 1), (1, 0)):
+        with monkeypatch.context() as patch:
+            patch.setattr(session.os, "statvfs", lambda _: SimpleNamespace(
+                f_bavail=blocks, f_frsize=4096, f_favail=inodes))
+            with pytest.raises(ValueError, match="storage exhausted"):
+                session.run(path, "gap")
+        assert not path.exists()
+    with pytest.raises(ValueError, match="unknown fixture"):
+        session.preflight(path, "LIVE")
+    path.mkdir()
+    with pytest.raises(FileExistsError):
+        session.preflight(path, "gap")
+
+
+@pytest.mark.parametrize("scenario", session.SCENARIOS)
+def test_checked_export_rebuilds_from_original_and_restore(tmp_path, scenario):
+    path = tmp_path / "run"
+    original = session.run(path, scenario)
+    (path / "report.json").write_text('{"cash_cents":999}')
+    before = {p.name: p.read_bytes() for p in path.iterdir()}
+    result = session.export_statement(path)
+    for name in ("token", "market_chain", "tip", "gross_cents", "fees_cents",
+                 "net_cents", "cash_cents", "position", "attempts", "reserved_cents",
+                 "halted", "restored", "statement"):
+        assert result[name] == original[name]
+    assert result["entry_enabled"] is result["qualified"] is False
+    assert before == {p.name: p.read_bytes() for p in path.iterdir()}
+    with session.lease(path), pytest.raises(BlockingIOError):
+        session.export_statement(path)
+    with sqlite3.connect(path / "restore.grogrisk") as db:
+        db.execute("DELETE FROM reports WHERE seq=1")
+    with pytest.raises(ValueError, match="history mismatch"):
+        session.export_statement(path)
+
+
+def test_checked_export_refuses_incomplete_or_changed_evidence(tmp_path, monkeypatch):
+    path = tmp_path / "interrupted"
+    original = session.Lifecycle.quote
+
+    def interrupt(self, *args):
+        view = original(self, *args)
+        if view.position:
+            raise InterruptedError
+        return view
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session.Lifecycle, "quote", interrupt)
+        with pytest.raises(InterruptedError):
+            session.run(path, "gap")
+    before = {p.name: p.read_bytes() for p in path.iterdir()}
+    with pytest.raises(ValueError):
+        session.export_statement(path)
+    assert before == {p.name: p.read_bytes() for p in path.iterdir()}
+    assert session.status(path)["attempts"] == 1
+    complete = tmp_path / "complete"
+    session.run(complete, "trail")
+    with sqlite3.connect(complete / "market.grog2") as db:
+        db.execute("UPDATE deliveries SET raw=X'00' WHERE seq=1")
+    with pytest.raises(ValueError):
+        session.export_statement(complete)
+
+
+def test_preflight_and_checked_export_cli(tmp_path):
+    path = tmp_path / "case"
+
+    def command(action, *args):
+        proc = subprocess.run(
+            [sys.executable, "-m", "grog.v2.session", action, str(path), *args],
+            capture_output=True, text=True, timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return json.loads(proc.stdout)
+
+    preflight = command("preflight", "--scenario", "gap")
+    assert not path.exists()
+    run = command("run", "--scenario", "gap")
+    result = command("export")
+    assert result["manifest_sha256"] == preflight["manifest_sha256"]
+    assert result["tip"] == run["tip"] and result["net_cents"] == -22800

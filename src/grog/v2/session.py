@@ -330,8 +330,106 @@ def recover(path: Path):
         return status(path)
 
 
-def run(path: Path, scenario: str):
+def preflight(path: Path, scenario: str):
+    """Inspect a proposed new synthetic run; never reserve space or create a store."""
     _check(scenario in SCENARIOS, "unknown fixture")
+    if path.exists() or path.is_symlink():
+        raise FileExistsError(path)
+    parent = path.parent
+    _check(parent.is_dir() and not parent.is_symlink(), "unsafe run parent")
+    _check(os.access(parent, os.W_OK | os.X_OK), "run parent not writable")
+    space = os.statvfs(parent)
+    available = space.f_bavail * space.f_frsize
+    _check(available > 0 and space.f_favail > 0, "storage exhausted")
+    manifest = _release(scenario)
+    return dict(
+        schema="offline-preflight-v1",
+        mode="OFFLINE",
+        scenario=scenario,
+        account=CONTRACT.account,
+        instrument=GRID.identity.contract_id,
+        policy=POLICY.key,
+        manifest_sha256=sha256(manifest.encode()).hexdigest(),
+        available_bytes=available,
+        available_inodes=space.f_favail,
+        quota_verified=False,
+        entry_enabled=False,
+    )
+
+
+def _checked_store(path, token, snapshot, proof):
+    """Reconstruct a closed fixture from a read-only risk-store transaction."""
+    _check(path.is_file() and not path.is_symlink(), "missing or unsafe risk store")
+    gate = Gate(path, POLICY)
+    marker = gate._quarantine_path()
+    _check(not marker.exists() and not marker.is_symlink(), "session quarantine")
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db, db:
+        db.execute("BEGIN")
+        _check(
+            db.execute("PRAGMA application_id").fetchone() == (1196577585,)
+            and db.execute("PRAGMA user_version").fetchone() == (1,)
+            and db.execute("PRAGMA journal_mode").fetchone() == ("delete",),
+            "schema or journal",
+        )
+        _check(
+            db.execute("SELECT policy,halted FROM control WHERE id=1").fetchone()
+            == (POLICY.key, 1)
+            and db.execute("SELECT count(*) FROM attempts").fetchone() == (1,),
+            "closed session controls",
+        )
+        closed = Lifecycle(gate, token)._closed_cycle(db, proof)
+        _check(
+            closed.halted and closed.request == ORDER and closed.snapshot == snapshot
+            and closed.attempted_at == 1000,
+            "closed session binding",
+        )
+
+
+def export_statement(path: Path):
+    """Export checked synthetic cash from original stores, never from report.json."""
+    _check(path.is_dir() and not path.is_symlink(), "unsafe directory")
+    with lease(path):
+        for name in ("scenario", "market.grog2", "opening.grogledger"):
+            _check(not (path / name).is_symlink(), "unsafe export input")
+        scenario = (path / "scenario").read_text()
+        _check_release(path, scenario)
+        chain = _validate_market(path, scenario)
+        pin, quote, _ = next(_frames(scenario))
+        snapshot = _evidence(path, pin, quote, preflight=False)
+        token = _digest(
+            [POLICY.key, canonical_json(asdict(ORDER)), canonical_json(asdict(snapshot)), 1000]
+        )
+        proof, rows, gross, fees = _independent(token, scenario)
+        for name in ("orders.grogrisk", "restore.grogrisk"):
+            _checked_store(path / name, token, snapshot, proof)
+        return dict(
+            schema="checked-offline-statement-v1",
+            mode="OFFLINE",
+            scenario=scenario,
+            account=CONTRACT.account,
+            instrument=GRID.identity.contract_id,
+            manifest_sha256=sha256(_release(scenario).encode()).hexdigest(),
+            policy=POLICY.key,
+            token=token,
+            market_chain=chain,
+            tip=proof.tip,
+            gross_cents=gross,
+            fees_cents=fees,
+            net_cents=gross - fees,
+            cash_cents=rows[-1]["cash_cents"],
+            position=0,
+            attempts=1,
+            reserved_cents=0,
+            halted=True,
+            restored=True,
+            statement=rows,
+            qualified=False,
+            entry_enabled=False,
+        )
+
+
+def run(path: Path, scenario: str):
+    preflight(path, scenario)
     path.mkdir(mode=0o700)
     with lease(path):
         (path / "scenario").write_text(scenario)
@@ -412,17 +510,19 @@ def _execute(path, gate, scenario):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for action in ("run", "status", "halt", "recover"):
+    for action in ("run", "status", "halt", "recover", "preflight", "export"):
         sub = commands.add_parser(action, allow_abbrev=False)
         sub.add_argument("path", type=Path)
-        if action == "run":
+        if action in ("run", "preflight"):
             sub.add_argument("--scenario", required=True, choices=SCENARIOS)
     args = parser.parse_args()
     try:
-        if args.command == "run":
-            result = run(args.path, args.scenario)
+        if args.command in ("run", "preflight"):
+            result = {"run": run, "preflight": preflight}[args.command](args.path, args.scenario)
         else:
-            result = {"status": status, "halt": halt, "recover": recover}[args.command](args.path)
+            actions = {"status": status, "halt": halt, "recover": recover,
+                       "export": export_statement}
+            result = actions[args.command](args.path)
     except (ValueError, OSError, sqlite3.Error) as exc:
         print(f"Offline operation blocked: {exc}", file=sys.stderr)
         return 1

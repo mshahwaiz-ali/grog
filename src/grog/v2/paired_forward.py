@@ -375,6 +375,37 @@ def restore_paired_prefix(chain, *, expected_tip, epochs, work_root, receipt_tip
     return evidence
 
 
+def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_tips):
+    """Rebuild an authenticated prefix report without starting an unexecuted cell.
+
+    Pending slots remain visible; an open binding or abandoned directory requires
+    explicit recovery. The caller must supply independently retained tips.
+    """
+    evidence = restore_paired_prefix(
+        chain, expected_tip=expected_tip, epochs=epochs, work_root=work_root,
+        receipt_tips=receipt_tips)
+    state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
+    balances = dict.fromkeys(_ROLES, state["genesis"])
+    slots = {role: {slot["window"]: slot for slot in state["chains"][key]["slots"]}
+             for role, key in keys.items()}
+    designs = {}
+    for epoch, window in zip(epochs, windows, strict=True):
+        name = window["id"]
+        design, manifests, policies = _resolve(epoch, balances)
+        designs[name] = design
+        for role in _ROLES:
+            item = evidence[role].get(name)
+            if item is None:
+                continue
+            _require(item.registry.plan == design.plan(role) and item.attempt == manifests[role].key
+                     and item.gate.policy == policies[role], "changed original paired cell")
+            slot = slots[role][name]
+            if slot["status"] == "finished":
+                balances[role] = Fraction(slot["cash"])
+    return linked_scored_report(
+        chain, expected_tip=expected_tip, designs=designs, evidence=evidence)
+
+
 def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None):
     """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
 

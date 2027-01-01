@@ -4,7 +4,9 @@ Functionality precedes presentation. Existing desktop and terminal signal tools 
 
 ## Intended workflow and present limits
 
-The scripted offline session already supports run, status, halt and disarmed recovery. The paired research API is separate. See the [journey matrix](32-v2-reassessment.md) for outstanding operator, strategy and venue integrations. The complete workflow below remains a target.
+The scripted offline session already supports run, status, halt and disarmed recovery. The O source increment adds `preflight PATH --scenario {gap,trail}` and `export PATH` to `python -m grog.v2.session`. Preflight checks an unused path, local filesystem free blocks/inodes, source/lock identity and explicit synthetic mode; it cannot establish quota or guarantee future writes. Export leases the original directory, reconstructs the pinned market, opening journal, independent statement and both closed risk stores without trusting report.json, recovery or new execution. Unresolved, changed or missing original evidence blocks export. These additions await local execution.
+
+The paired research API is separate. `inspect_paired_forward` now accepts the exact frozen epochs and independently retained chain and receipt tips, returning authenticated prefix coverage without starting a missing cell. An open binding, orphan directory or missing receipt refuses inspection and requires explicit recovery. This is a source candidate for the headless boundary, not a complete persisted plan CLI or unattended supervisor. See the [journey matrix](32-v2-reassessment.md) for outstanding operator, strategy and venue integrations. The complete workflow below remains a target.
 
 1. Inspect configuration, code version, mode, account identity, contract, data health and storage; do not connect for order placement yet.
 2. Ingest/version data; generate a reproducible research manifest; simulate with the same risk and event semantics as demo.

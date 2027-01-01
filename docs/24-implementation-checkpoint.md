@@ -1,5 +1,14 @@
 # Implementation checkpoint — GROG V2
 
+## 1 January 2027 · R2 verification and O operator boundary (source candidate)
+
+Baseline [04680dc3](https://github.com/mshahwaiz-ali/grog/commit/04680dc376f9cc3e9db5db7d5adfcddea7335418). Owner-reported targeted R2: 3 passed, Ruff passed (combined exposure fault and independent winning/losing statements). No separate full final-tree or independent review yet. All nine criteria in [33](33-b3a-implementation-plan.md) retain the documented evidence/exclusions. B3a partial, 8/15 accepted, G01 draft, V0 open.
+
+- O: session preflight and checked export; inspect retained paired prefix without executing pending cells. Preserve explicit recovery, no automatic rearm, original source pins and one-writer controls. Read-only export does not trust report.json or write a new statement into the run directory; CLI emits JSON. Free space/inodes are observations, not quota or durability guarantees.
+- V0: add an independent synthetic cross-currency minimum-ticket/statement comparison for BUY and SELL with fee floors, adverse FX and exact zero-size veto immediately below the threshold. No new currency or venue is enabled.
+- Verification pending: focused session, paired inspection and minimum-ticket integration tests plus touched-file Ruff. R3 dossier and independent consolidated review instructions in [31](31-b3a.md). Full persisted paired-plan CLI, unattended health/recovery rehearsal, storage fault qualification and external evidence remain outstanding. No claim of completed O or V0.
+
+
 ## 1 January 2027 · R2 freeze and fee replay verified; remaining synthetic evidence
 
 Published R1 `21d2523` and R2 [7117409](https://github.com/mshahwaiz-ali/grog/commit/7117409f6a028a7511806464957925cf3be02fa6). Owner-reported R2 run: 2 passed, 1 failed, 45 deselected in 1.24 s; Ruff passed. Failure was a test assertion treating the existing pytest `home` sandbox as an unexpected artifact. The corrected test compares the directory against its pre-export entries plus the new freeze file; targeted retest 1 passed in 0.31 s. No production or safety change. Ordered five-stash comparison passed before the owner published both commits. R1 and R2 results are split-run evidence, not consolidated final-tree regression.
