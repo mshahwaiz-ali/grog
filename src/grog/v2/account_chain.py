@@ -195,8 +195,17 @@ class ChainLog:
     def _replay(self):
         return self._walk()[0]
 
-    def _walk(self):
+    def verified_trace(self, expected_tip):
+        """Return a pinned chain snapshot for artifact-bound reporting."""
+        _require(self.path.is_file() and not self.path.is_symlink(), "chain store")
+        trace = []
+        state, tip = self._walk(trace)
+        _require(tip == expected_tip == self.tip(), "stale chain tip")
+        return state, tuple(trace)
+
+    def _walk(self, trace=None):
         with closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN")
             template = self._template(db)
             tip = _digest(["study-template-v1", template])
             state = _genesis(template)
@@ -207,6 +216,10 @@ class ChainLog:
                 tip = _digest([tip, seq, payload])
                 _require(tip == stored, "chain history")
                 _apply(state, payload, tip)
+                if trace is not None:
+                    trace.append((tip, payload))
+            _require(tip == db.execute("SELECT tip FROM meta WHERE id=1").fetchone()[0],
+                     "chain tip")
             return state, tip
 
     def _binding(self, state, spec, book, quote, supplied, previous):

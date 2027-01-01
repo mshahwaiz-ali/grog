@@ -125,12 +125,13 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None,
     """Recheck the registry and group forward exit sessions by profile and strategy."""
     if isinstance(continuity, bool):
         raise ValueError("continuity is derived")
-    confirmed = frozenset()
     if continuity is not None:
         from grog.v2.account_chain import ChainLog
 
         _require(type(continuity) is ChainLog, "continuity is derived")
-        confirmed = continuity.confirmed_series()
+        # A matching profile/strategy/scenario does not bind these actual artifacts.
+        # Only continuous_report can establish artifact-bound continuity.
+        continuity.verify()
     plan = registry.plan
     _require(scope_pin(source) == plan.scope and calendar_pin(
         source, calendar, event_calendar=event_calendar) == plan.calendar,
@@ -138,7 +139,6 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None,
     _require(not _matrix(registry, tip, artifacts), "unfinished study")
     cells = []
     executions = {}
-    stresses = {}
     forward = defaultdict(dict)
     for record in registry.view(tip).attempts:
         m = record.manifest
@@ -161,7 +161,6 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None,
         if event_calendar is not None:
             row.update(calendar=body["calendar"], event_calendar=body["event_calendar"])
         cells.append(row)
-        stresses[m.profile, strategy] = body["stress"]
         group = forward[m.profile, strategy]
         sessions = _report_cell(row, body, part.window, calendar)
         if m.phase is Phase.FORWARD and record.outcome is Outcome.COMPLETE:
@@ -173,10 +172,9 @@ def study_report(registry, tip, *, artifacts, source, calendar, continuity=None,
         # share risk history. Keep estimates separate until that chain is verified.
         individual = [dict(fold=i, intervals=_estimates((groups[i],))) for i in sorted(groups)]
         estimates = individual[0]["intervals"] if complete and len(individual) == 1 else None
-        linked = complete and (profile, strategy, stresses[profile, strategy]) in confirmed
         series.append(dict(profile=profile, strategy=strategy, complete=complete,
                            intervals=estimates, seed=4201, fold_estimates=individual,
-                           continuity_verified=linked,
+                           continuity_verified=False,
                            missing_folds=sorted(set(range(len(plan.folds))) - groups.keys())))
     order = [(fold, phase, profile, strategy) for fold in range(len(plan.folds))
              for phase in (Phase.TRAIN, Phase.FORWARD)

@@ -4,7 +4,7 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from itertools import chain
 
@@ -243,9 +243,9 @@ def summarize_window(start, end, opening, cash, tick, sessions, cycles, marks, *
                          worst_day_net=worst(days), worst_week_net=worst(weeks), tail=_tail(rows))
 
 
-def performance_report(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
-                       event_calendar=None, segments=None):
-    """Reconstruct a claimed synthetic terminal from its original read-only store."""
+def _performance_evidence(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
+                          event_calendar=None, segments=None):
+    """Return the report and private proof from the same original-store snapshot."""
     from grog.v2.cycle_history import _load
     from grog.v2.cycle_statement import _flows
     from grog.v2.domain import _digest
@@ -254,7 +254,7 @@ def performance_report(registry, attempt, *, expected_tip, artifacts, gate, sour
     from grog.v2.recovery_pin import _checkpoint, idle_pin
     from grog.v2.research import input_pin
     from grog.v2.research_input import _segment_sources, calendar_pin, contract_pin, scope_pin
-    from grog.v2.risk import Gate
+    from grog.v2.risk import CarriedRisk, Gate
     from grog.v2.trial_run import (
         _identity,
         _registered,
@@ -283,8 +283,9 @@ def performance_report(registry, attempt, *, expected_tip, artifacts, gate, sour
                   artifact=receipt.artifact,
                   registry=expected_tip, outcome=receipt.outcome, reason=body["reason"],
                   coverage="unavailable", performance=None, qualified=False)
+    proof = dict(body=body, claim=claim, manifest=registered)
     if body.get("store") is None or claim.get("schema") != "trial-claim-v2":
-        return result
+        return result, proof
     _require(not gate.path.is_symlink() and claim["gate"] == _identity(gate.path)
              and claim["policy"] == gate.policy.key, "performance original store identity")
     policy = gate.policy
@@ -307,6 +308,18 @@ def performance_report(registry, attempt, *, expected_tip, artifacts, gate, sour
                  and db.execute("PRAGMA user_version").fetchone() == (1,)
                  and db.execute("SELECT policy FROM control").fetchall() == [(policy.key,)],
                  "performance original store identity")
+        raw, clock = db.execute("SELECT carried,clock FROM control WHERE id=1").fetchone()
+        carry = CarriedRisk.from_json(raw) if raw is not None else None
+        data = asdict(carry) if carry else None
+        if data is not None and data["risk_anchor_ms"] is None:
+            data.pop("risk_anchor_ms")
+        _require(body["opening_carry"] == _digest(["trial-carry-v1", data]),
+                 "performance carry binding")
+        if carry is not None and carry.prior_end_ms is not None:
+            _require(carry.next_scope == policy.book.scope
+                     and type(clock) is int and clock >= max(carry.prior_end_ms,
+                                                            carry.risk_anchor_ms or 0),
+                     "performance carry scope or clock")
         if body["reason"] == "no signal":
             _require(body["store"] == idle_pin(db, policy.key), "performance store mismatch")
             _require(_bound_marks(db, policy.key)["count"] == 0, "performance idle marks")
@@ -319,7 +332,7 @@ def performance_report(registry, attempt, *, expected_tip, artifacts, gate, sour
             if ("economics" not in body or view.position or view.pending or view.unknown
                     or view.breach or body.get("unresolved")
                     or body.get("mark_schema") != "mark-v2"):
-                return result
+                return result, proof
             history = _load(db, gate, body["archive"])
             _require(history.cycles and history.cycles[-1].closed.proof.token == life.token
                      and life._closed_cycle(db, history.cycles[-1].closed.proof)
@@ -350,6 +363,15 @@ def performance_report(registry, attempt, *, expected_tip, artifacts, gate, sour
     if "economics" in body:
         _require(all(performance["totals"][k] == body["economics"][k]
                      for k in ("gross", "fees", "net", "turnover")), "performance total mismatch")
-    return result | dict(coverage="verified flat terminal", performance=performance,
-                         currency=policy.book.contract.account_currency,
-                         carried=body["opening_carry"] != _digest(["trial-carry-v1", None]))
+    report = result | dict(coverage="verified flat terminal", performance=performance,
+                           currency=policy.book.contract.account_currency,
+                           carried=carry is not None)
+    return report, proof | dict(opening=opening, cash=cash, marks=marks, carry=carry)
+
+
+def performance_report(registry, attempt, *, expected_tip, artifacts, gate, source, sessions,
+                       event_calendar=None, segments=None):
+    """Reconstruct a claimed synthetic terminal from its original read-only store."""
+    return _performance_evidence(
+        registry, attempt, expected_tip=expected_tip, artifacts=artifacts, gate=gate,
+        source=source, sessions=sessions, event_calendar=event_calendar, segments=segments)[0]

@@ -209,13 +209,23 @@ def _segment_sources(source, segments):
 
 @contextmanager
 def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, sessions,
-                replay, on_duplicate=None, segments=None, event_calendar=None):
+                replay, on_duplicate=None, segments=None, event_calendar=None,
+                _terminal_artifacts=None):
     policy = scope_pin(source)
     plan = registry.plan
+    if _terminal_artifacts is not None:
+        from grog.v2.trial_run import read_receipt
+
+        receipt = read_receipt(registry, attempt, expected_tip=expected_tip,
+                               artifacts=_terminal_artifacts)
+        if receipt.outcome != "COMPLETE" or not replay or on_duplicate is not None:
+            raise ValueError("completed terminal observation replay required")
     matches = [a.manifest for a in registry.view(expected_tip).attempts
-               if a.manifest.key == attempt and a.outcome is None]
+               if a.manifest.key == attempt
+               and ((a.outcome is None) == (_terminal_artifacts is None))]
     if len(matches) != 1:
-        raise ValueError("active registered attempt required")
+        raise ValueError("active registered attempt required" if _terminal_artifacts is None
+                         else "registered terminal attempt required")
     registered = matches[0]
     registered.check(plan)
     partition = plan.partition(registered.phase, registered.fold)
@@ -236,7 +246,7 @@ def _open_epoch(registry, attempt, *, expected_tip, root, max_bytes, source, ses
         raise ValueError("partition crosses contract validity or known-at boundary")
     selected, expected = _schedule(window, sessions)
     with TemporaryDirectory() as temp, ExitStack() as stack:
-        if len(manifests) == 1:
+        if len(manifests) == 1 and _terminal_artifacts is None:
             files = [stack.enter_context(open_development(
                 registry, attempt, expected_tip=expected_tip, root=root, max_bytes=max_bytes))]
         else:
