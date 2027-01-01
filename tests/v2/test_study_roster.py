@@ -4,11 +4,19 @@ from dataclasses import replace
 from hashlib import sha256
 
 import pytest
+from test_s1_replay import source_for
 
 from grog.v2 import research as r
 from grog.v2.evaluation import Friction, Stress
-from grog.v2.strategy import HOUR, Rule, Strategy
-from grog.v2.study_roster import RosterDesign, h1_strategies, logical_roster
+from grog.v2.research_input import calendar_pin, scope_pin
+from grog.v2.strategy import HOUR, Rule, SessionWindow, Strategy
+from grog.v2.study_roster import (
+    PartitionInput,
+    RosterDesign,
+    h1_strategies,
+    logical_roster,
+    roster_feasibility,
+)
 from grog.v2.trial_entry import simulator_pin
 
 
@@ -115,3 +123,104 @@ def test_roster_refuses_missing_controls_wrong_primary_and_invalid_assumptions()
         replace(design, short_allowed=1)
     with pytest.raises(ValueError, match="G01 logical H1 roster"):
         _design(9)
+
+
+def _bound_roster(*, unaligned=False):
+    design = _design(1)
+    sessions = (SessionWindow(int(unaligned), 300 * HOUR, 299 * HOUR),
+                SessionWindow(301 * HOUR, 601 * HOUR, 600 * HOUR))
+    source = source_for(sessions)
+    plan = replace(design.schedule, scope=scope_pin(source),
+                   calendar=calendar_pin(source, sessions))
+    design = replace(design, schedule=plan, event_bound=False)
+    inputs = {
+        (fold, phase.value): PartitionInput(replace(source, input_sha256=part.digest), sessions)
+        for fold, phase, part in r.development_cells(plan)
+    }
+    report = logical_roster(design)
+    budget = dict(attempts=1, cycles=8, bars=300, archive_bytes=10000,
+                  terminal_bytes=10000, claim_bytes=1000)
+    allocations = {c["cell"]: dict(budget)
+                   for c in report["cells"] + report["aligned_h1_companions"]}
+    return design, inputs, allocations
+
+
+def test_roster_preflight_does_not_shard_or_drop_missing_cells():
+    design = _design()
+    found = roster_feasibility(design, inputs={}, allocations={})
+    assert found["status"] == "blocked"
+    assert len(found["cells"]) == found["expanded_cells"] == 672
+    assert found["existing_cell_limit"] == 72 and found["minimum_cell_shortfall"] == 600
+    assert found["supplied_allocations"] == 0
+    assert found["blockers"] == [
+        "explicit study capacity stop", "unresolved or over-budget cells",
+    ]
+    assert all(row["reasons"] == ["missing partition metadata", "missing cell allocation"]
+               and row["scheduled_bars"] is None for row in found["cells"])
+    assert not any(found[k] for k in ("chunking", "measured_resources", "bytes_verified",
+                                      "execution_authorized", "qualified",
+                                      "holdout_access_authorized"))
+
+
+def test_valid_partition_metadata_and_budgets_still_cannot_admit_one_complete_fold():
+    design, inputs, allocations = _bound_roster()
+    found = roster_feasibility(design, inputs=inputs, allocations=allocations)
+    assert found == roster_feasibility(design, inputs=inputs, allocations=allocations)
+    assert found["minimum_cell_shortfall"] == 12 and found["supplied_allocations"] == 84
+    assert found["status"] == "blocked"
+    assert found["blockers"] == ["explicit study capacity stop"]
+    assert all(row["status"] == "declared within limits" and not row["reasons"]
+               and row["scheduled_bars"] == 300 for row in found["cells"])
+    assert found["allocated_totals"] == dict(
+        attempts=84, cycles=672, bars=25200, archive_bytes=840000,
+        terminal_bytes=840000, claim_bytes=84000)
+    assert not found["execution_authorized"] and not found["bytes_verified"]
+    assert not found["measured_resources"]
+
+
+def test_underallocated_bars_and_over_limit_cycles_remain_visible():
+    design, inputs, allocations = _bound_roster()
+    first, second, third, *_ = allocations
+    allocations[first]["bars"] = 299
+    allocations[second]["cycles"] = 129
+    del allocations[third]
+    found = roster_feasibility(design, inputs=inputs, allocations=allocations)
+    rows = {row["cell"]: row for row in found["cells"]}
+    assert rows[first]["reasons"] == ["scheduled bars exceed cell allocation"]
+    assert rows[second]["reasons"] == ["explicit capacity stop"]
+    assert rows[second]["exceeded"] == ["cycles"]
+    assert rows[third]["reasons"] == ["missing cell allocation"]
+    assert len(rows) == 84 and found["supplied_allocations"] == 83
+
+
+def test_actual_session_alignment_blocks_both_comparison_roles_only():
+    design, inputs, allocations = _bound_roster(unaligned=True)
+    found = roster_feasibility(design, inputs=inputs, allocations=allocations)
+    blocked = [row for row in found["cells"] if row["status"] == "blocked"]
+    assert len(blocked) == 6
+    assert all(row["phase"] == "TRAIN" and row["model"] != "H1"
+               and row["scheduled_bars"] == 299
+               and row["reasons"] == ["S1 requires aligned sessions"] for row in blocked)
+    assert all(row["status"] == "declared within limits" for row in found["cells"]
+               if row["model"] == "H1")
+
+
+def test_roster_rejects_substituted_metadata_sealed_segment_and_unknown_slots():
+    design, inputs, allocations = _bound_roster()
+    key = (0, "TRAIN")
+    item = inputs[key]
+    with pytest.raises(ValueError, match="roster partition binding"):
+        roster_feasibility(design, inputs=inputs | {key: replace(
+            item, source=replace(item.source, input_sha256="f" * 64))}, allocations=allocations)
+    sealed = replace(item.source, input_sha256=design.schedule.holdout.digest)
+    with pytest.raises(ValueError, match="holdout segment"):
+        roster_feasibility(design, inputs=inputs | {key: replace(
+            item, segments=(item.source, sealed))}, allocations=allocations)
+    with pytest.raises(ValueError, match="unexpected roster partition"):
+        roster_feasibility(design, inputs=inputs | {(0, "HOLDOUT"): item}, allocations={})
+    with pytest.raises(ValueError, match="unexpected roster allocation"):
+        roster_feasibility(design, inputs=inputs, allocations=allocations | {"0" * 64: {}})
+    first = next(iter(allocations))
+    allocations[first]["bars"] = True
+    with pytest.raises(ValueError, match="invalid roster allocation"):
+        roster_feasibility(design, inputs=inputs, allocations=allocations)

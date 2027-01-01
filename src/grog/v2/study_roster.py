@@ -126,3 +126,133 @@ def logical_roster(design):
                             "per-window resource budgets and full matrix verification"),
                 event_bound=design.event_bound, planning_only=True, execution_authorized=False,
                 ranking=None, qualified=False, holdout_access_authorized=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionInput:
+    """Declared B1 metadata for feasibility only; not proof of input bytes."""
+
+    source: object
+    sessions: tuple
+    segments: tuple | None = None
+    event_calendar: object = None
+
+
+def _partition_feasibility(design, partition, item):
+    from grog.v2.boundary import Manifest
+    from grog.v2.research import input_pin
+    from grog.v2.research_input import _schedule, _segment_sources, calendar_pin, scope_pin
+    from grog.v2.s1_replay import CANONICAL_SYMBOL, _closures
+
+    if item is None:
+        return dict(bars=None, reason="missing partition metadata", comparison_reason=None)
+    _require(type(item) is PartitionInput and type(item.source) is Manifest,
+             "roster partition metadata")
+    source = item.source
+    manifests, rewarm = _segment_sources(source, item.segments)
+    plan = design.schedule
+    digests = tuple(m.input_sha256 for m in manifests)
+    _require(plan.holdout.digest not in digests, "holdout segment")
+    _require(input_pin(digests) == partition.digest and scope_pin(source) == plan.scope
+             and calendar_pin(source, item.sessions, segments=item.segments,
+                              event_calendar=item.event_calendar) == plan.calendar
+             and (item.event_calendar is not None) == design.event_bound,
+             "roster partition binding")
+    window, contract = partition.window, source.contract
+    reason = comparison_reason = None
+    bars = None
+    if not max(contract.valid_from, contract.known_at) <= window.start < window.end <= (
+            manifests[-1].contract.valid_until):
+        reason = "partition crosses contract validity or known-at boundary"
+    elif rewarm is not None:
+        reason = "separate contract epoch required"
+    else:
+        _require(all(scope_pin(m) == plan.scope for m in manifests), "roster segment scope")
+        try:
+            _, starts = _schedule(window, item.sessions)
+            bars = len(starts)
+        except ValueError as exc:
+            reason = str(exc)
+    if reason is None:
+        if contract.grid.identity.symbol != CANONICAL_SYMBOL:
+            comparison_reason = "S1 requires explicit synthetic XAUUSD identity"
+        else:
+            try:
+                _closures(source, window)
+            except ValueError as exc:
+                comparison_reason = str(exc)
+    return dict(bars=bars, reason=reason, comparison_reason=comparison_reason)
+
+
+def roster_feasibility(design, *, inputs, allocations):
+    """Check all frozen cells without reading data, registering attempts or sharding a study.
+
+    Inputs use (fold, phase.value) keys. Allocations use logical cell IDs and the
+    existing window_capacity fields. Allocated bytes are not measured disk usage.
+    """
+    from grog.v2.path_exercise import forecast, window_capacity
+    from grog.v2.research import development_cells
+    from grog.v2.strategy import WARMUP
+
+    roster = logical_roster(design)
+    cells = roster["cells"] + roster["aligned_h1_companions"]
+    partitions = {(fold, phase.value): part for fold, phase, part in
+                  development_cells(design.schedule)}
+    _require(type(inputs) is dict and all(
+        type(key) is tuple and len(key) == 2 and type(key[0]) is int
+        and type(key[1]) is str and key in partitions for key in inputs),
+        "unexpected roster partition")
+    _require(type(allocations) is dict and set(allocations) <= {c["cell"] for c in cells},
+             "unexpected roster allocation")
+    limits = forecast(attempts=0, cycles=0, bars=0, archive_bytes=0,
+                      terminal_bytes=0, claim_bytes=0)["limits"]
+    metadata = {key: _partition_feasibility(design, part, inputs.get(key))
+                for key, part in partitions.items()}
+    totals = dict.fromkeys(limits, 0)
+    rows = []
+    for cell in cells:
+        found = metadata[cell["fold"], cell["phase"]]
+        bars = found["bars"]
+        reasons = []
+        for reason in (cell["unsupported"], found["reason"],
+                       found["comparison_reason"] if cell["model"] != "H1" else None):
+            if reason is not None and reason not in reasons:
+                reasons.append(reason)
+        allocation = allocations.get(cell["cell"])
+        exceeded = []
+        if cell["cell"] not in allocations:
+            reasons.append("missing cell allocation")
+        else:
+            _require(type(allocation) is dict and set(allocation) == set(limits)
+                     and all(type(v) is int and v > 0 for v in allocation.values()),
+                     "invalid roster allocation")
+            exceeded = [name for name, limit in limits.items() if allocation[name] > limit]
+            if exceeded:
+                reasons.append("explicit capacity stop")
+            else:
+                window_capacity(allocation)
+            if bars is not None and bars > allocation["bars"]:
+                reasons.append("scheduled bars exceed cell allocation")
+            for name, value in allocation.items():
+                totals[name] += value
+            allocation = dict(allocation)
+        rows.append(dict(cell=cell["cell"], group=cell["group"], fold=cell["fold"],
+                         phase=cell["phase"], scenario=cell["scenario"], model=cell["model"],
+                         scheduled_bars=bars, allocation=allocation, exceeded=exceeded,
+                         scheduled_bars_meet_h1_minimum=None if bars is None else bars >= WARMUP,
+                         reasons=reasons,
+                         status="blocked" if reasons else "declared within limits"))
+    cap = roster["capacity"]["existing_cell_limit"]
+    blockers = []
+    if len(cells) > cap:
+        blockers.append("explicit study capacity stop")
+    if any(row["reasons"] for row in rows):
+        blockers.append("unresolved or over-budget cells")
+    return dict(schema="synthetic-g01-roster-feasibility-v1", design=design.key,
+                cells=rows, expanded_cells=len(cells), existing_cell_limit=cap,
+                minimum_cell_shortfall=max(0, len(cells) - cap),
+                limits=limits, supplied_allocations=len(allocations),
+                allocated_totals=totals, blockers=blockers,
+                status="blocked" if blockers else "declared forecasts only",
+                measured_resources=False, bytes_verified=False, chunking=False,
+                execution_authorized=False, qualified=False, holdout_access_authorized=False)
