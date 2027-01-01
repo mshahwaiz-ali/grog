@@ -205,6 +205,11 @@ def test_paired_scored_roll_carries_realized_cash_and_rewarms(tmp_path):
     assert report["windows"][1]["status"] == "insufficient warmup"
     assert report["paths"]["H1"]["performance"]["closing"] != "100000"
     assert report["paths"]["S1"]["performance"]["closing"] == "100000"
+    h1_first, h1_second = report["paths"]["H1"]["windows"]
+    assert h1_first["eligibility"]["totals"]["candidate_observations"] == 1
+    assert h1_first["eligibility"]["totals"]["submitted_on_candidate"] == 1
+    assert h1_second["eligibility"]["totals"]["candidate_observations"] == 0
+    assert h1_second["eligibility"]["sessions"][0]["status"] == "warmup"
 
 
 def test_linked_s1_rotates_from_its_own_archive(tmp_path):

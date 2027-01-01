@@ -74,6 +74,9 @@ def terminal_eligibility(evidence):
     receipt = read_receipt(evidence.registry, evidence.attempt,
                            expected_tip=evidence.expected_tip, artifacts=evidence.artifacts)
     body = _verify_artifact(evidence.artifacts, evidence.attempt, receipt, evidence.registry.plan)
+    if "common_scoring" in body:
+        return dict(coverage="unavailable", reason="matched common-scored evidence required",
+                    qualified=False)
     if body["schema"] != "checked-h1-result-v1":
         return dict(coverage="unavailable", reason="H1 eligibility only", qualified=False)
     if body["outcome"] != "COMPLETE":

@@ -11,6 +11,7 @@ from grog.v2.s1_scored import (
     _scored_steps,
     _ScoredCoverage,
     check_first_entry,
+    scored_role_eligibility,
     validate_scored_terminal,
 )
 from grog.v2.s1_warmup import AlignmentTracker
@@ -98,7 +99,7 @@ def _coverage_fixture(*, bad_entry=False, omit_entry=False, flat_periods=True):
     observations = (
         (row(1, 0), None),
         (row(2, h, frame=True, eligible=True, signal=True, warm=True), 0),
-        (row(3, 3 * h, frame=True, warm=True), h),
+        (row(3, 3 * h, frame=True, eligible=True, signal=True, warm=True), h),
         (row(4, 3 * h + 1, warm=True, ready=1, admissible=1), None),
         (row(5, 4 * h, frame=True, warm=True), 3 * h),
         (row(6, 4 * h + 1, warm=True, ready=1, admissible=1), None),
@@ -174,3 +175,18 @@ def test_calendar_coverage_does_not_invent_unavailable_period_money():
     assert found["complete_scored_risk_days"] == 1
     assert all(r["observed_scored_net_difference"] is None for r in found["risk_days"])
     assert all(r["observed_scored_net_difference"] is None for r in found["sessions"])
+
+
+def test_scored_opportunities_match_actual_submission_at_its_observation():
+    coverage = _coverage_fixture()
+    h1 = scored_role_eligibility(coverage, "H1")
+    s1 = scored_role_eligibility(coverage, "S1")
+    assert h1["totals"] == {
+        "candidate_observations": 2, "submitted": 1, "submitted_on_candidate": 1,
+        "unsubmitted_candidate_observations": 1, "submitted_without_diagnostic_candidate": 0,
+    }
+    assert h1["sessions"][1]["unsubmitted_candidate_observations"] == 1
+    assert h1["sessions_with_unsubmitted_candidates"] == 1
+    assert s1["totals"]["submitted_on_candidate"] == 2
+    assert s1["totals"]["unsubmitted_candidate_observations"] == 0
+    assert not h1["qualified"] and not s1["qualified"]

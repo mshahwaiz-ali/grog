@@ -199,6 +199,9 @@ def linked_scored_report(chain, *, expected_tip, designs, evidence):
             design, registries={r: item.registry for r, item in items.items()},
             expected_tips={r: item.expected_tip for r, item in items.items()}, evidence=items)
         row.update(report=result, status=result["status"])
+        if result["scored_opportunities"] is not None:
+            for role in keys:
+                paths[role]["windows"][i]["eligibility"] = result["scored_opportunities"][role]
     continuity = all(p["continuity_verified"] for p in paths.values())
     incident = any(p["incident"] for p in paths.values())
     covered = all(row["status"] in ("verified common-boundary replay", "insufficient warmup")

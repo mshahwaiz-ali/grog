@@ -138,7 +138,8 @@ class _ScoredCoverage:
                                   full=(start, end) == (session.start, session.end),
                                   scheduled_bars=max(0, (end - first) // HOUR),
                                   finalized_bars=0, before=_counts(), after=_counts(),
-                                  entries={"H1": 0, "S1": 0}))
+                                  entries={"H1": 0, "S1": 0},
+                                  matched_candidates={"H1": 0, "S1": 0}))
         self.starts = [r["start"] for r in self.rows]
         self.outside = {"before": _counts(), "after": _counts()}
         self.pending = {}
@@ -172,6 +173,9 @@ class _ScoredCoverage:
                      and entry["quote_digest"] == _digest(step.observation.canonical_record()),
                      "scored entry observation mismatch")
             row["entries"][role] += 1
+            # Match an actual archived submission to the candidate at its own observation.
+            candidate = observation[4] if role == "H1" else observation[7]
+            row["matched_candidates"][role] += int(candidate)
 
     def finish(self, alignment, comparison):
         _require(not self.pending, "missing scored entry observation")
@@ -214,6 +218,11 @@ class _ScoredCoverage:
             else:
                 status = "complete scored calendar"
             row["status"] = status
+            row["opportunities"] = {
+                role: _opportunity_counts(row["after"][field], row["entries"][role],
+                                          row["matched_candidates"][role])
+                for role, field in (("H1", "h1_signals"), ("S1", "s1_timing_candidates"))
+            }
             row["observed_net"] = {role: None if items is None else items[start, end]["net"]
                                    for role, items in finances.items()}
             row["observed_scored_net_difference"] = _period_difference(
@@ -244,6 +253,32 @@ class _ScoredCoverage:
                     qualified=False)
 
 
+def _opportunity_counts(candidates, submitted, matched):
+    _require(0 <= matched <= min(candidates, submitted), "scored candidate coverage")
+    return dict(candidate_observations=candidates, submitted=submitted,
+                submitted_on_candidate=matched,
+                unsubmitted_candidate_observations=candidates - matched,
+                submitted_without_diagnostic_candidate=submitted - matched)
+
+
+def scored_role_eligibility(coverage, role):
+    """Use the reconstructed paired stream, never standalone pre-boundary H1 readiness."""
+    _require(role in ("H1", "S1"), "scored role")
+    field = "h1_signals" if role == "H1" else "s1_timing_candidates"
+    rows = [dict(start=r["start"], end=r["end"], status=r["status"],
+                 eligible_h1_frames=r["after"]["h1_eligible"] if role == "H1" else None,
+                 **r["opportunities"][role]) for r in coverage["sessions"]]
+    total = {key: sum(r[key] for r in rows) for key in _opportunity_counts(0, 0, 0)}
+    return dict(schema="synthetic-common-scored-opportunity-v1",
+                coverage="observed common-scored candidates", role=role, sessions=rows,
+                outside_session_candidates=coverage["outside"]["after"][field],
+                totals=total,
+                sessions_with_unsubmitted_candidates=sum(
+                    r["unsubmitted_candidate_observations"] > 0 for r in rows),
+                scope="candidate observations before occupancy and risk; not missed fills",
+                qualified=False)
+
+
 def _period_difference(values, complete):
     if not complete or any(value is None for value in values.values()):
         return None
@@ -263,7 +298,8 @@ def common_scored_report(design, *, registries, expected_tips, evidence):
     result = dict(schema="synthetic-common-boundary-replay-v1", design=design.key,
                   readiness=report, common_scored_start=None,
                   observed_scored_h1_minus_s1_net=None, first_entries=None,
-                  scored_entries=None, scored_coverage=None, paired_net_difference=None,
+                  scored_entries=None, scored_coverage=None, scored_opportunities=None,
+                  paired_net_difference=None,
                   ranking=None, qualified=False, holdout_access_authorized=False)
     if source is None:
         return result | dict(status="insufficient", reason=report["reason"])
@@ -294,7 +330,9 @@ def common_scored_report(design, *, registries, expected_tips, evidence):
     scored = coverage.finish(alignment, comparison)
     report = _finish_warmup(report, design, options, alignment)
     result.update(readiness=report, first_entries=first, scored_entries=entries,
-                  scored_coverage=scored)
+                  scored_coverage=scored,
+                  scored_opportunities={role: scored_role_eligibility(scored, role)
+                                        for role in ("H1", "S1")})
     if boundary is None:
         return result | dict(status="insufficient warmup", reason="no joint ready observation")
     return result | dict(status="verified common-boundary replay", common_scored_start=boundary,
