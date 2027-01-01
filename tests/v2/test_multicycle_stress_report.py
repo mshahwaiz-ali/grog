@@ -17,7 +17,6 @@ from grog.v2.fold_inference import InferenceDesign
 from grog.v2.scenario_inference import ScenarioDesign
 from grog.v2.study_criteria import study_criteria_report
 
-
 # Raw executable pairs are 111 -> 100 and 121 -> 114. Each tick is 0.10 USD
 # per step and round-trip fees are 4 USD per step. Widening moves each side
 # out one tick; severe additionally halves the available two-step depth.
