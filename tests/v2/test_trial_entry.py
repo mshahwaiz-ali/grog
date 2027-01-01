@@ -107,6 +107,34 @@ def _open_position_fault(events, fault, origin):
     return events
 
 
+def _risk_day_stream(events, origin):
+    """Preserve 101 hourly bars; spread them over 20 pinned synthetic risk days."""
+    day = 24 * H
+    assert origin % day == 0
+    sessions = [SessionWindow(origin, origin + 2 * H, origin + 2 * H - 100),
+                SessionWindow(origin + 2 * H, origin + 5 * H, origin + 5 * H - 100)]
+    for i in range(1, 19):
+        start = origin + i * day
+        sessions.append(SessionWindow(start, start + 5 * H, start + 5 * H - 100))
+    last = origin + 20 * day - 6 * H
+    sessions.append(SessionWindow(last, last + 6 * H, last + 5 * H + 10))
+    periods = ((0, 0),) + tuple((i, i // 7) for i in range(20))
+    shifted = []
+    for event in events:
+        stamp = event.stamp
+        elapsed = stamp.event_time_ms - origin
+        if elapsed < 95 * H:
+            d, within = divmod(elapsed, 5 * H)
+            at = origin + d * day + within
+        else:
+            at = last + elapsed - 95 * H
+        delta = at - stamp.event_time_ms
+        shifted.append(replace(event, stamp=replace(
+            stamp, event_time_ms=at, received_time_ms=stamp.received_time_ms + delta,
+            source_available_ms=stamp.source_available_ms + delta)))
+    return shifted, tuple(sessions), periods, sessions[-1].end
+
+
 def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=False,
           checked=False, early=False, closeout=False, partial=False, tie=False,
           trailing=False, trailing_peak=121, race_depth=None, initial=None, origin=0,
@@ -114,7 +142,7 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
           carried_from=None, contract_id=None, calendar=None, second_flat=False,
           stress=Stress.BASE, contract_from=None, contract_until=None, time_stop=False,
           short=False, stop_out=False, quiet=None, periods=(), open_fault=None,
-          event_calendar=None, event_ticks=(), closeout_bid=112):
+          event_calendar=None, event_ticks=(), closeout_bid=112, risk_days=False):
     held = time_stop or short
     if quiet is None:
         span = 116 if held else 104 if stop_out else 102 if repeated or trailing else 101
@@ -185,6 +213,10 @@ def setup(tmp_path, *, breakout=True, duplicate=False, repeated=False, silence=F
     for offset, bid, bid_size, ask_size in event_ticks:
         events.append(replace(tick(len(events) + 1, origin + 100 * H + offset, bid),
                               bid_size_steps=bid_size, ask_size_steps=ask_size))
+    if risk_days:
+        assert closeout and end - origin == 101 * H and calendar is None and not periods
+        assert quiet is None and not duplicate and event_calendar is None
+        events, sessions, periods, end = _risk_day_stream(events, origin)
     changes = {}
     if contract_id:
         started = origin if contract_from is None else contract_from

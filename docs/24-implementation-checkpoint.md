@@ -2,6 +2,15 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
+## 1 January 2027 — B3a follow-through: native paired risk-day fixture (candidate)
+
+Parent `34063fc55e071b79b84273fc170d07031d1f8b39`. The logical roster is owner verified; 8/15 accepted, B3a partial, G01 draft, V0 unresolved.
+
+- Reuse the original registered H1, risk, linked-account, eligibility, performance and scenario reporting paths. Add an opt-in test-only calendar transformation of the existing 101-hour closeout fixture: 20 risk days and 21 scheduled sessions per contract window, including two sessions on the first day. Shift all original event and receipt clocks together and preserve the quote order, economics, contract identity rules and 128-bar fixture forecast. Two adjacent synthetic contract windows, four independent paths (primary BASE, flat control, ADVERSE and SEVERE), eight attempted cells within the existing 72-cell cap.
+- Expected first-window synthetic losses from the executable-side prices and two-step fee charges are USD 7.80 BASE and USD 8.20 ADVERSE/SEVERE. The second window is entirely idle and must carry each path's actual cash and marked peak. Compare 42 exit sessions separately from 40 complete risk days; check all boundaries, exact daily returns, risk ratios and identical 5/10/20-day paired bootstrap coverage (10,000 draws). The 20-day block has a deterministic mean. Missing severe suffix must retain the loss but withhold paired inference, and an altered original calendar must reject.
+- Isolated Python 3.13.5 compiled the new test and the calendar helper. Independent fixture arithmetic checked 101 scheduled bars, exact receipt offsets, all observations in their sessions, risk-label ordering, flat cutoff, two calendar shapes and expected daily variance. Native test execution and Ruff remain pending owner verification. Expected net values and native outcomes are assertions, not observed results.
+- No runtime changes, new execution authority, cap changes, data access, or strategy qualification. Complete native verification before additional fault interactions, full scored opportunity coverage, and consolidated B3a acceptance review.
+
 ## 1 January 2027 — B3a follow-through: full logical study roster (owner verified)
 
 Parent `d7354b55499d66a1967cf806a4e20fb38169e15b`. Common-boundary synthetic replay is owner verified (76 passed in 46.24s). B3a partial; eight of 15 cards accepted (53.3%), G01 draft, V0 unresolved.
