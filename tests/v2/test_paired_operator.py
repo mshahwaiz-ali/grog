@@ -424,6 +424,22 @@ def test_torn_checkpoint_publication_reconciles_original_link(tmp_path, monkeypa
         assert target.read_bytes() == b""
         assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]
         assert [p.read_bytes() for p in target.parent.glob("*.torn")] == [original]
+        # A rename followed by a directory-sync failure must also be retryable.
+        sync = paired_operator._sync_directory
+
+        def fail_sync(directory):
+            if directory == target.parent:
+                assert not target.exists()
+                raise OSError("checkpoint evidence directory sync")
+            return sync(directory)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(paired_operator, "_sync_directory", fail_sync)
+            with pytest.raises(OSError, match="checkpoint evidence directory sync"):
+                paired_operator.reconcile_checkpoint(work, checkpoint, **options)
+        assert not target.exists()
+        assert sorted(p.read_bytes() for p in target.parent.glob("*.torn")) == sorted(retained)
+        assert paired_operator.status(work, expected_sha256=pin)["halt_requested"]
     repaired = paired_operator.reconcile_checkpoint(work, checkpoint, **options)
     assert repaired["state"] == "CHECKPOINT_RECONCILED_STOPPED"
     assert not repaired["entry_enabled"] and not repaired["qualified"]
@@ -443,6 +459,27 @@ def test_torn_checkpoint_publication_reconciles_original_link(tmp_path, monkeypa
     assert _tree_bytes(tmp_path) == before
     with pytest.raises(FileExistsError):
         paired_operator.start(path, expected_sha256=pin, work_root=work)
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "directory", "oversize"])
+def test_checkpoint_repair_refuses_unsafe_original_file(tmp_path, kind):
+    target = tmp_path / "001.json"
+    raw = b'{"checkpoint":"authenticated"}\n'
+    other = tmp_path / "other"
+    other.write_bytes(raw[:8])
+    if kind == "symlink":
+        target.symlink_to(other)
+    elif kind == "hardlink":
+        target.hardlink_to(other)
+    elif kind == "directory":
+        target.mkdir()
+    else:
+        target.write_bytes(b"x" * (paired_operator.MAX_CHECKPOINT_BYTES + 1))
+    before = _tree_bytes(tmp_path)
+    with pytest.raises((ValueError, OSError)):
+        paired_operator._reconcile_checkpoint_record(target, raw)
+    assert _tree_bytes(tmp_path) == before
+    assert not list(tmp_path.glob("*.torn"))
 
 
 def test_checkpoint_reconciliation_after_link_and_storage_failure(tmp_path, monkeypatch):

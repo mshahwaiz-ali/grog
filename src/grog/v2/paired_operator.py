@@ -110,7 +110,8 @@ def _reconcile_checkpoint_record(path, raw):
             return pin
         # The caller owns the exclusive run lease and has authenticated the link.
         retained = path.with_name(f"{path.stem}-{sha256(found).hexdigest()}-{uuid4().hex}.torn")
-        _require(not retained.exists() and not retained.is_symlink(), "checkpoint evidence collision")
+        _require(not retained.exists() and not retained.is_symlink(),
+                 "checkpoint evidence collision")
         path.rename(retained)
     # The same-directory rename must be durable before creating the replacement.
     # Also sync on a retry after a previous rename or directory-sync failure.
