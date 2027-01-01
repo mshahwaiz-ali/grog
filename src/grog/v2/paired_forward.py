@@ -19,6 +19,7 @@ from grog.v2.research import (
     Outcome,
     Phase,
     Registry,
+    _pin,
     copy_verified,
     input_pin,
     require_study_capacity,
@@ -35,7 +36,12 @@ from grog.v2.s1_comparison import S1ComparisonDesign
 from grog.v2.s1_replay import _closures, strategy_pin
 from grog.v2.strategy import Rule, Strategy
 from grog.v2.trial_entry import simulator_pin
-from grog.v2.trial_run import authenticate_opening, run_linked_forward
+from grog.v2.trial_run import (
+    authenticate_opening,
+    record_linked_incident,
+    recover_linked_terminal,
+    run_linked_forward,
+)
 
 _ROLES = ("H1", "S1")
 _PRIMARY = Strategy(Rule.S2)
@@ -229,7 +235,7 @@ def _cell_path(root, index, role):
     return root / f"{index:03d}-{role}"
 
 
-def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
+def _existing_prefix(chain, tip, state, keys, windows, root, evidence, *, recovering=None):
     """Resume only from original completed or contained receipts, never an open claim."""
     allowed = {_cell_path(root, index, role).name
                for index in range(len(windows)) for role in keys}
@@ -238,7 +244,11 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
              "unexpected paired cell")
     for role, key in keys.items():
         row = state["chains"][key]
-        _require(row["open"] is None, "explicit linked recovery required")
+        if recovering is not None and role == recovering[0]:
+            _require(row["open"] is not None and row["open"]["window"] == recovering[1],
+                     "missing recovery binding")
+        else:
+            _require(row["open"] is None, "explicit linked recovery required")
         recorded = {s["window"]: s for s in row["slots"]}
         originals = {name for name, slot in recorded.items()
                      if slot["status"] in ("finished", "incident")}
@@ -252,6 +262,8 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
                          and type(item) is WindowEvidence and item.registry.path == (
                     path / "cell.grogresearch") and item.gate.path == path / "cell.grogrisk"
                     and item.artifacts == path / "artifacts", "original paired cell location")
+            elif recovering == (role, name):
+                _require(path.is_dir() and not path.is_symlink(), "original recovery cell")
             else:
                 _require(not path.exists() and not path.is_symlink(),
                          "abandoned paired cell; explicit recovery required")
@@ -268,6 +280,7 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
     # All previously executed cells must be an ordered prefix, ignoring only
     # descendants explicitly blocked by the original chain. Check before new exposure.
     unstarted = False
+    first_missing = None
     for window in windows:
         for role, key in keys.items():
             name = window["id"]
@@ -275,7 +288,10 @@ def _existing_prefix(chain, tip, state, keys, windows, root, evidence):
                 _require(not unstarted, "noncontiguous paired execution prefix")
             elif not any(s["window"] == name and s["status"] == "blocked"
                          for s in state["chains"][key]["slots"]):
+                if first_missing is None:
+                    first_missing = (role, name)
                 unstarted = True
+    _require(recovering is None or first_missing == recovering, "recovery prefix order")
     _require(chain.tip() == tip, "stale chain tip")
 
 
@@ -345,13 +361,24 @@ def restore_paired_prefix(chain, *, expected_tip, epochs, work_root, receipt_tip
     Do not derive a trusted receipt tip from the registry being verified, create a
     replacement store, replay a trial, or automatically repair a possibly sent order.
     """
+    return _restore_original_prefix(
+        chain, expected_tip=expected_tip, epochs=epochs, work_root=work_root,
+        receipt_tips=receipt_tips)
+
+
+def _restore_original_prefix(chain, *, expected_tip, epochs, work_root, receipt_tips,
+                             recovering=None):
     state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     _require(type(receipt_tips) is dict and set(receipt_tips) == set(_ROLES)
              and all(type(v) is dict for v in receipt_tips.values()), "paired receipt tips")
     slots = {}
     for role, key in keys.items():
         row = state["chains"][key]
-        _require(row["open"] is None, "explicit linked recovery required")
+        if recovering is not None and role == recovering[0]:
+            _require(row["open"] is not None and row["open"]["window"] == recovering[1],
+                     "missing recovery binding")
+        else:
+            _require(row["open"] is None, "explicit linked recovery required")
         slots[role] = {slot["window"]: slot for slot in row["slots"]
                        if slot["status"] in ("finished", "incident")}
         _require(set(receipt_tips[role]) == set(slots[role]), "original paired receipt tips")
@@ -376,8 +403,64 @@ def restore_paired_prefix(chain, *, expected_tip, epochs, work_root, receipt_tip
                 segments=epoch.segments, root=epoch.root, max_bytes=epoch.max_bytes)
             if slot["status"] == "finished":
                 balances[role] = Fraction(slot["cash"])
-    _existing_prefix(chain, expected_tip, state, keys, windows, work_root, evidence)
+    _existing_prefix(chain, expected_tip, state, keys, windows, work_root, evidence,
+                     recovering=recovering)
     return evidence
+
+
+def recover_paired_receipt(chain, *, expected_tip, prior_tip, epochs, work_root,
+                           receipt_tips, role, window, terminal_tip, kind):
+    """Link one original committed receipt; never replay, rearm or manufacture cash.
+
+    The current binding must immediately follow the independently retained prefix.
+    The caller supplies the terminal registry tip; no tip is inferred from a store.
+    Incident containment is explicit and cannot be substituted for a flat terminal.
+    """
+    _require(role in _ROLES and kind in ("terminal", "incident"), "paired recovery kind")
+    _pin(prior_tip)
+    _pin(terminal_tip)
+    state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
+    _, trace = chain.verified_trace(expected_tip)
+    key = keys[role]
+    row = state["chains"][key]
+    binding = row["open"]
+    _require(binding is not None and binding["window"] == window and trace
+             and trace[-1] == (expected_tip, binding), "missing current recovery binding")
+    before = trace[-2][0] if len(trace) > 1 else make_template(chain.template())[1]
+    _require(before == prior_tip, "recovery predecessor checkpoint")
+    evidence = _restore_original_prefix(
+        chain, expected_tip=expected_tip, epochs=epochs, work_root=work_root,
+        receipt_tips=receipt_tips, recovering=(role, window))
+    index = row["index"]
+    frozen = windows[index]
+    epoch = epochs[index]
+    _require(frozen["id"] == window, "recovery window")
+    balances = {r: (evidence[r][window].gate.policy.book.initial
+                    if window in evidence[r] else state["chains"][k]["cash"])
+                for r, k in keys.items()}
+    design, manifests, policies = _resolve(epoch, balances)
+    manifest, policy = manifests[role], policies[role]
+    path = _cell_path(work_root, index, role)
+    _require(scoring_cell_pin(design, manifest, policy) == frozen["scoring_cell"],
+             "recovery scoring cell")
+    registry = Registry(path / "cell.grogresearch", design.plan(role))
+    gate = Gate(path / "cell.grogrisk", policy)
+    spec = dict(strategy=key[0], scenario=key[1], account=key[2], window=window,
+                phase="FORWARD", start=frozen["start"], end=frozen["end"],
+                contract=frozen["contract"], book_scope=policy.book.scope,
+                policy_key=policy.key, predecessor=row["last_forward"],
+                profile=manifest.profile, scoring_cell=frozen["scoring_cell"])
+    options = dict(chain_tip=expected_tip, registry=registry, attempt=manifest.key,
+                   expected_tip=terminal_tip, artifacts=path / "artifacts", gate=gate)
+    if kind == "terminal":
+        _, after = recover_linked_terminal(
+            chain, spec, **options, source=epoch.source, sessions=epoch.sessions,
+            event_calendar=epoch.event_calendar, segments=epoch.segments)
+    else:
+        after = record_linked_incident(chain, spec, **options)
+    pins = {r: items.copy() for r, items in receipt_tips.items()}
+    pins[role][window] = terminal_tip
+    return after, pins
 
 
 def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_tips):
@@ -412,7 +495,7 @@ def inspect_paired_forward(chain, *, expected_tip, epochs, work_root, receipt_ti
 
 
 def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
-                       on_commit=None):
+                       on_commit=None, before_cell=None):
     """Execute or resume a fixed pair; no supplied balances, snapshots or automatic retries.
 
     Return the retained chain tip, original evidence and independently reconstructed report.
@@ -420,8 +503,10 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
     handled by the explicit recovery APIs before this controller may resume.
     An optional receipt-only observer runs after each verified committed link.
     Failure to retain a checkpoint stops before another cell, without retrying.
+    The optional before-cell control can veto admission before any new cell work.
     """
     _require(on_commit is None or callable(on_commit), "paired checkpoint observer")
+    _require(before_cell is None or callable(before_cell), "paired admission control")
     state, keys, windows = _verified_roster(chain, expected_tip, epochs, work_root)
     if evidence is None:
         evidence = {role: {} for role in _ROLES}
@@ -461,6 +546,8 @@ def run_paired_forward(chain, *, expected_tip, epochs, work_root, evidence=None,
             previous = evidence[role].get(windows[index - 1]["id"]) if index else None
             _require((previous is None) == (row["last_forward"] is None),
                      "missing paired predecessor")
+            if before_cell is not None:
+                before_cell(tip, role, name)
             if opening is None:
                 opening = _first_quote(epoch)
             item, tip = _execute_cell(

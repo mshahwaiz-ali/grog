@@ -87,7 +87,7 @@ After R1, reuse session.run/status/halt/recover with the paired controller, risk
 
 ⚠️ `grog_verify_batch tests/v2/test_{session,watchdog,lifecycle,management,trial_crash,paired_forward}.py`
 
-O source increment adds the existing session's preflight and checked export plus paired prefix inspection; the first increment has owner-local 31/31 focused verification at 591a240. The persisted paired operator candidate adds a bounded JSON plan and per-committed-cell checkpoint retention plus one-shot CLI; targeted verification is pending. Require cold-start to closed statement without hand-edited state, readable halt reason, one writer, stale quote refusal, gap exit, failed stop replacement, disk fault and restart disarmed. Unknown outcomes block exposure. No acceptance credit for an untested CLI. Feed this evidence into B4 preparation.
+O source increment adds the existing session's preflight and checked export plus paired prefix inspection; the first increment has owner-local 31/31 focused verification at 591a240. The persisted paired operator with bounded JSON plans and per-cell checkpoints has owner-local 36/36 focused verification at 113ae1b. The next candidate serializes persistent stop versus admission, exposes observational status, and links independently pinned committed terminal/incident receipts without execution; local verification is pending. Require cold-start to closed statement without hand-edited state, readable halt reason, one writer, stale quote refusal, gap exit, failed stop replacement, disk fault and restart disarmed. Unknown outcomes block exposure. No acceptance credit for an untested CLI. Feed this evidence into B4 preparation.
 
 ### V0 · P0 feasibility in parallel, external work blocked
 

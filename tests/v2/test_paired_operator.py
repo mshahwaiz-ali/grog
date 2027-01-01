@@ -11,12 +11,12 @@ from types import SimpleNamespace
 import pytest
 from test_paired_forward import _configuration, _tree_bytes
 
-from grog.v2 import paired_operator
+from grog.v2 import paired_forward, paired_operator, trial_run
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar, ScheduledRelease
 
 
-def _plan(tmp):
-    epochs, _, header = _configuration(tmp)
+def _plan(tmp, *, incident=False):
+    epochs, _, header = _configuration(tmp, incident=incident)
     path, work = tmp / "plan.json", tmp / "operator"
     pin = paired_operator.write_plan(path, epochs, header=header)
     return epochs, path, work, pin["plan_sha256"]
@@ -121,6 +121,9 @@ def test_checkpoint_storage_failure_retains_committed_cell(tmp_path, monkeypatch
                                   announce=observed.append)
     assert len(observed) == 1 and (work / "000-H1").is_dir()
     assert not (work / "000-S1").exists() and not (work / "result.json").exists()
+    health = paired_operator.status(work, expected_sha256=pin)
+    assert health["reconciliation_required"] is True
+    assert health["observed_checkpoint_count_mismatch"]
     before = _tree_bytes(tmp_path)
     with pytest.raises(ValueError, match="stale chain tip"):
         paired_operator.inspect(work, work / "checkpoints/000.json",
@@ -148,3 +151,148 @@ def test_plan_capacity_rejected_before_any_publication(tmp_path):
     with pytest.raises(ValueError, match="explicit capacity stop"):
         paired_operator.write_plan(path, epochs * 13, header=header)
     assert not path.exists()
+
+
+@pytest.mark.parametrize("after_admission", [False, True])
+def test_persistent_boundary_halt_from_separate_process(tmp_path, monkeypatch, after_admission):
+    _, path, work, pin = _plan(tmp_path)
+    observed = []
+
+    def request_stop():
+        state, _ = _cli("status", work, "--sha256", pin)
+        assert state["writer_active"] and not state["halt_requested"]
+        assert state["observed_admissions"] == int(after_admission)
+        assert not state["exposure_verified"]
+        result, _ = _cli("halt", work, "--sha256", pin)
+        assert result["halt_requested"] and not result["flat_verified"]
+
+    def announce(record):
+        observed.append(record)
+        if not after_admission and record["ordinal"] == 0:
+            request_stop()
+
+    original = paired_forward._execute_cell
+
+    def interrupted(*args, **kwargs):
+        request_stop()
+        return original(*args, **kwargs)
+
+    if after_admission:
+        monkeypatch.setattr(paired_forward, "_execute_cell", interrupted)
+    result = paired_operator.start(path, expected_sha256=pin, work_root=work, announce=announce)
+    assert result["state"] == "STOPPED_AT_BOUNDARY"
+    assert result["checkpoint"]["ordinal"] == int(after_admission)
+    assert len(observed) == 1 + int(after_admission)
+    assert (work / "000-H1").exists() is after_admission
+    assert not (work / "000-S1").exists()
+    assert not result["report"]["continuity_verified"]
+    checkpoint = result["checkpoint"]
+    before = _tree_bytes(tmp_path)
+    state, _ = _cli("status", work, "--sha256", pin)
+    assert not state["writer_active"] and state["halt_requested"]
+    assert not state["exposure_verified"] and not state["integrity_verified"]
+    found, _ = _cli("inspect", work, checkpoint["path"], "--sha256", checkpoint["sha256"])
+    assert found == result["report"]
+    _cli("halt", work, "--sha256", pin)
+    assert _tree_bytes(tmp_path) == before
+    with pytest.raises(FileExistsError):
+        paired_operator.start(path, expected_sha256=pin, work_root=work)
+
+
+def test_failed_admission_write_stops_before_execution(tmp_path, monkeypatch):
+    _, path, work, pin = _plan(tmp_path)
+    original = paired_operator._write_record
+
+    def fail(destination, raw):
+        if destination.name.startswith("admitted-"):
+            raise OSError("synthetic admission fault")
+        return original(destination, raw)
+
+    monkeypatch.setattr(paired_operator, "_write_record", fail)
+    with pytest.raises(OSError, match="admission fault"):
+        paired_operator.start(path, expected_sha256=pin, work_root=work)
+    assert not (work / "000-H1").exists() and not (work / "result.json").exists()
+    state = paired_operator.status(work, expected_sha256=pin)
+    assert not state["writer_active"] and not state["exposure_verified"]
+    assert state["observed_checkpoints"] == 1 and state["observed_admissions"] == 0
+
+
+def test_invalid_halt_record_cannot_allow_new_admission(tmp_path):
+    _, path, work, pin = _plan(tmp_path)
+
+    def announce(record):
+        if record["ordinal"] == 0:
+            (work / "control/halt.json").write_bytes(b"partial")
+
+    result = paired_operator.start(path, expected_sha256=pin, work_root=work, announce=announce)
+    assert result["state"] == "STOPPED_AT_BOUNDARY"
+    assert not (work / "000-H1").exists()
+    before = _tree_bytes(tmp_path)
+    with pytest.raises(ValueError, match="record digest mismatch"):
+        paired_operator.halt(work, expected_sha256=pin)
+    assert _tree_bytes(tmp_path) == before
+
+
+@pytest.mark.parametrize("kind", ["terminal", "incident"])
+def test_explicit_receipt_recovery_without_replay(tmp_path, monkeypatch, kind):
+    incident = kind == "incident"
+    _, path, work, pin = _plan(tmp_path, incident=incident)
+    captured, observed = {}, []
+    finish = trial_run._finish_link
+    window = "C1" if incident else "C0"
+
+    def interrupt(chain, spec, trial, book, bound, *, retain_incident=False):
+        if spec["window"] == window:
+            captured.update(chain_tip=bound, terminal_tip=trial["result_tip"])
+            raise InterruptedError
+        return finish(chain, spec, trial, book, bound, retain_incident=retain_incident)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trial_run, "_finish_link", interrupt)
+        with pytest.raises(InterruptedError):
+            paired_operator.start(path, expected_sha256=pin, work_root=work,
+                                  announce=observed.append)
+    prior = observed[-1]
+    index = 1 if incident else 0
+    active = work / f"{index:03d}-H1"
+    original = _tree_bytes(active)
+    options = dict(expected_sha256=prior["sha256"], role="H1", window=window,
+                   kind=kind, **captured)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("recovery entered execution")
+
+    monkeypatch.setattr(paired_forward, "_execute_cell", forbidden)
+    with pytest.raises(ValueError, match="stale chain tip"):
+        paired_operator.recover(work, work / "checkpoints" / f'{prior["ordinal"]:03d}.json',
+                                **(options | {"chain_tip": prior["chain_tip"]}))
+    checkpoint_path = work / "checkpoints" / f'{prior["ordinal"]:03d}.json'
+    with pytest.raises(ValueError):
+        paired_operator.recover(work, checkpoint_path, **(options | {"terminal_tip": "0" * 64}))
+    assert _tree_bytes(active) == original
+    admission = work / "control" / f'admitted-{prior["ordinal"] + 1:03d}.json'
+    original_admission = admission.read_bytes()
+    admission.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="record digest mismatch"):
+        paired_operator.recover(work, checkpoint_path, **options)
+    assert _tree_bytes(active) == original
+    admission.write_bytes(original_admission)
+    recovered = paired_operator.recover(work, checkpoint_path, **options)
+    assert recovered["state"] == "RECOVERED_STOPPED" and not recovered["qualified"]
+    assert recovered["report"]["incident"] is incident
+    status = recovered["report"]["paths"]["H1"]["windows"][index]["status"]
+    assert status == ("recorded unresolved incident" if incident else "linked flat terminal")
+    assert _tree_bytes(active) == original
+    assert not (work / f"{index:03d}-S1").exists()
+    checkpoint = recovered["checkpoint"]
+    assert checkpoint["ordinal"] == prior["ordinal"] + 1
+    observed_state = paired_operator.status(work, expected_sha256=pin)
+    assert observed_state["halt_requested"] and not observed_state["writer_active"]
+    assert not observed_state["observed_checkpoint_count_mismatch"]
+    assert observed_state["reconciliation_required"] is None
+    assert paired_operator.inspect(work, work / "checkpoints" / f'{checkpoint["ordinal"]:03d}.json',
+                                   expected_sha256=checkpoint["sha256"]) == recovered["report"]
+    before = _tree_bytes(tmp_path)
+    with pytest.raises(ValueError, match="stale chain tip"):
+        paired_operator.recover(work, checkpoint_path, **options)
+    assert _tree_bytes(tmp_path) == before

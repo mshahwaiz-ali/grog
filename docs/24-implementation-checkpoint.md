@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · Persisted operator verified; safe admission/receipt recovery candidate
+
+Owner-local fast-forward to [113ae1b](https://github.com/mshahwaiz-ali/grog/commit/113ae1b986d126e651aaef6065aef732f5dd8b04). Touched-file Ruff passed; focused paired operator/session/controller checks: **36 passed, 9 deselected in 12.50 s**. Retained evidence `~/data_drive/grog-o2.JOoDYqcp`. The supplied successful wrapper output contains no stash diff; the actual local stash files are not independently accessible. The previous source candidate is owner-verified, not independently accepted or full-regression verified.
+
+- New O increment: short control-directory lease serializes a persistent stop marker and durable per-cell admission records; no later cell admitted after a successful stop. The already admitted synthetic cell is permitted to complete its existing lifecycle. Partial report and original checkpoint remain inspectable. Status is observational and never claims flatness or integrity.
+- Explicit stopped recovery validates a prior independent checkpoint, exactly one immediate original open binding, matching admission record and a separately retained terminal receipt. Reuses native committed flat-terminal recovery or explicit unresolved incident containment, then publishes a fresh checkpoint. No quote execution/retry, no clearing halt or fabricating a closed account. Uncommitted trials remain a native containment escalation.
+- New tests cover cross-process stop before/after admission, failed admission persistence, malformed halt record, committed terminal and incident recovery, stale tip rejection, original store preservation and no suffix execution. Candidate verification pending; see [31](31-b3a.md). Next gate: integrated operator/fault rehearsal and R3 consolidation, not automatic rearm or venue access.
+- Formal acceptance unchanged: 8/15, B3a partial, G01 draft, V0 open, 72-cell ceiling intact. Active-cell emergency control, independent reconciliation of uncommitted work, actual power-loss durability, continuous monitoring/alerts and external venue qualification remain outstanding.
+
+
 ## 2 January 2027 · O focused verification and persisted paired plan (source candidate)
 
 Owner-local fast-forward to [591a240](https://github.com/mshahwaiz-ali/grog/commit/591a2408300f56848a981e0fc29ce57e20646821), correcting the two test-only Ruff B023 closures from 6085974. Touched-file Ruff passed; focused session, paired inspection and minimum-ticket tests: **31 passed, 14 deselected in 9.18 s**. Retained evidence directory `~/data_drive/grog-o.U7pfQBvZ`. The supplied output contains no stash diff; the wrapper compared ordered stash hashes, but independent inspection of the local files is not available. The new candidate below is not covered by those results.

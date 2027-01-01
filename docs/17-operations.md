@@ -23,6 +23,9 @@ Preflight code/config, mode/account, lease, clock/NTP, disk and DB integrity, in
 
 ## Observability and evidence
 
+The offline paired operator candidate (see [02](02-workflows-and-ux.md)) observes the writer lease and persistent stop/admission/checkpoint metadata without claiming account or storage integrity. Its stop is serialized at the next cell-admission boundary, not an emergency active-position control. A malformed existing stop marker blocks further admissions; a failed marker creation reports failure and cannot guarantee that a separate running process has stopped. Keep the original plan and independently retained checkpoint digests. Explicit recovery may link only a proven committed original terminal or an explicitly selected, already halted unresolved incident; no rearm, fabricated flatness, or implicit retry. The current stop/recovery source is pending focused execution, not a power-loss or unattended supervision qualification.
+
+
 Structured append-only audit events with UTC, monotonic timing where relevant, account alias, mode, instrument, intent/order/deal IDs, reason codes, versions and data lineage. Metrics: quote/account age, sequence gaps, decision/order latency, execution costs, errors/retries, outstanding/unknown orders, protection and exposure, equity/drawdown, CPU/RAM/disk and reconciliation age. Alerts deduplicated and delivery tested before unattended demo. Separate operational logs from authoritative ledger; rotate logs safely without deleting evidence. Access control and privacy for account data.
 
 ## Backup, restore and release
