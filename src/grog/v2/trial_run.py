@@ -1466,6 +1466,71 @@ def recover_linked_forward(chain, spec, *, book, quote, now, side="BUY", **trial
     return receipt, link
 
 
+def recover_linked_terminal(chain, spec, *, chain_tip, registry, attempt, expected_tip,
+                            artifacts, gate, source, sessions, event_calendar=None,
+                            segments=None):
+    """Finish an interrupted account link using only its original committed flat result.
+
+    A retained terminal registry tip and current chain tip are required. This path
+    never opens development quotes, resumes an order, clears a halt, or reruns a trial.
+    """
+    from grog.v2.account_chain import ChainLog
+    from grog.v2.window_performance import _performance_evidence
+
+    _require(type(chain) is ChainLog and type(gate) is Gate, "linked recovery")
+    state, _ = chain.verified_trace(chain_tip)
+    _forecast_roster(state)
+    key = (spec["strategy"], spec["scenario"], spec["account"])
+    _require(key in state["chains"] and not state["placeholders"], "linked recovery")
+    row = state["chains"][key]
+    binding = row["open"]
+    _require(binding is not None and binding["window"] == spec["window"],
+             "missing binding")
+    _require(not row["halted"] and not row["blocked"]
+             and row["index"] < len(row["windows"]), "halted or complete path")
+    window = row["windows"][row["index"]]
+    book = gate.policy.book
+    _require(binding["phase"] == spec["phase"] == "FORWARD"
+             and (spec["start"], spec["end"]) == (window["start"], window["end"])
+             and binding["predecessor"] == spec["predecessor"]
+             and binding["contract"] == spec["contract"] == book.contract.grid.identity.contract_id
+             and binding["book_scope"] == spec["book_scope"] == book.scope
+             and binding["policy_key"] == spec["policy_key"] == gate.policy.key
+             and key[2] == book.contract.account, "terminal recovery binding")
+    _hex64(binding.get("opening_quote"), "terminal opening quote binding")
+    with _exclusive(registry), gate._transaction() as db:
+        receipt = read_receipt(registry, attempt, expected_tip=expected_tip, artifacts=artifacts)
+        _require(receipt.outcome is Outcome.COMPLETE, "complete linked terminal required")
+        report, proof = _performance_evidence(
+            registry, attempt, expected_tip=expected_tip, artifacts=artifacts, gate=gate,
+            source=source, sessions=sessions, event_calendar=event_calendar, segments=segments)
+        body, claim = proof["body"], proof["claim"]
+        _require(body["schema"] == "checked-h1-result-v1"
+                 and body["strategy"] == key[0] and body["stress"] == key[1]
+                 and body["phase"] == "FORWARD" and body["profile"] == spec["profile"]
+                 and body["window"] == {"start": window["start"], "end": window["end"]}
+                 and body.get("capacity") == binding.get("capacity") == window["capacity"]
+                 and body["claim"] == binding.get("trial_claim")
+                 and claim.get("schema") == "trial-claim-v2"
+                 and not artifacts.is_symlink() and claim["folder"] == _identity(artifacts)
+                 and claim["gate"] == _identity(gate.path), "terminal recovery binding")
+        _require(report["coverage"] == "verified flat terminal"
+                 and db.execute("SELECT halted FROM control").fetchone() == (0,),
+                 "unreconciled or halted linked terminal")
+        # Recheck the whole-store pin and economic attribution under the original
+        # gate lock. The independent reader supplies the archive and timed marks.
+        _check_prepared_store(db, gate, body)
+        history = proof["history"]
+        facts = () if history is None else history.facts
+        cash, opening = proof["cash"], proof["opening"]
+        marks = ((window["start"], opening), *proof["marks"], (window["end"] - 1, cash))
+        _require(opening == Fraction(book.initial) == row["cash"], "terminal opening cash")
+        tip = chain.finish(
+            {**spec, "halted": False, "reason": body["reason"], "external_flow": "0"},
+            expected_tip=chain_tip, book=book, facts=facts, marks=marks)
+    return receipt, tip
+
+
 @contextmanager
 def _prepared_guard(prepared, claim, body):
     """Guard first publication only. A lost reply resolves from the registry."""
