@@ -2,6 +2,28 @@
 
 31 December 2026. B2d accepted at acaae9d3. Eight of 15 cards accepted. B3a partial, G01 draft, V0 open. [31](31-b3a.md) records dated synthetic work. All regression counts below belong to their stated revisions.
 
+## 1 January 2027 — B3a consolidated source/evidence review and flat-halt containment (candidate)
+
+Audit baseline `f914166e68e65292007b8f0c4c3d4a1229afd599`; source candidate `4c17a6b91279b5c00ed21ae1420fb83514873895`. Roster feasibility is owner verified (36 passed in 0.34s). Formal acceptance remains 8/15; B3a partial, G01 draft, V0 unresolved.
+
+**Scope and disposition.** Re-read the governing risk, validation, module-disposition, G01, card, reassessment and implementation-plan contracts (07/08/19/21/22/32/33), current checkpoint evidence (24/31), repository source/test inventory and material implementations in strategy, research, trial/run, account chain, continuous performance, missed execution/opportunity, scored comparison and roster preflight. This is a consolidated source and recorded-test-evidence review, not a freshly executed full suite, independent reviewer sign-off or proof of all branches.
+
+| Requirement | Current synthetic disposition | Remaining condition |
+|---|---|---|
+| Causal strategy intents, controls, preregistration, holdout exclusion | Implemented; pure strategy module and bounded registered development paths inspected; prior targeted evidence retained | Consolidated regression, frozen executable study design and independent acceptance review |
+| Continuous accounts, original predecessor risk, idle periods, marked equity, paired risk-day inference | Native targeted evidence recorded, including 20/20 paired-day, 60/60 recovery and 31/31 carry checks | Broader fault/epoch combinations; flat halted terminal containment addressed below |
+| Unknown exposure, recovery and descendants | 66/66 targeted containment tests owner verified | Do not treat unresolved or unauthenticated states as financial terminals |
+| Common scored H1/S1 | 61/61 single-cell/archive coverage tests owner verified | Cross-contract/gap rewarm and continuous scored paths are not established; native multi-risk-day scored evidence incomplete |
+| Monetary opportunity | Signed pro-rata single-cycle matched reference implemented; source explicitly refuses multi-cycle pricing | General multi-cycle matched reference and explicit unsubmitted-opportunity coverage remain incomplete; no hypothetical money in cash |
+| Complete roster and resource feasibility | 36/36 preflight tests owner verified | Full 672-cell matrix exceeds 72-cell limit by 600; even one expanded fold exceeds by 12. No sharding, cap relaxation or inferred resource measurements |
+| Real economics, frozen G01 and historical/holdout qualification | Blocked / not undertaken | V0-quality evidence, preregistration and separate authority; historical outcome belongs to B3b, not a synthetic B3a pass |
+
+**Actionable gap.** A flat, financially reconciled protective halt already prevents additional dispatch, but the newer linked controller previously needed separate manual block events to account for descendants. A crash after the FAILED flat receipt also could not finish the link using the recovery-only API. Add opt-in atomic suffix containment to the existing terminal event: retain the real financial terminal, original halt and every blocked descendant under one expected-tip append. The replay validates the exact frozen suffix. No synthetic cash or marks for blocked slots; old terminal events and explicit legacy block calls remain readable. The newer linked path enables this on halt. Recovery additionally accepts only a committed FAILED protective halt with independently verified flat economics, original claim/store and matching durable halt; unresolved failures remain rejected and no execution is replayed. The older registered-forward flat-failure behavior is unchanged.
+
+**Candidate verification.** Four changed source/test paths inspected and fast-forward ancestry checked. Adapt the existing native halt case and add direct/restart cases with two blocked descendants, exact prefix loss, unchanged original risk/registry bytes on recovery, missing evidence and no confirmed series. Native Ruff and pytest are pending owner verification. No strategy, risk, capacity, data-access or execution permission changes. No acceptance claimed.
+
+**Next decision.** Finish the focused regression for this correction, then resolve the material scored-carry and opportunity gaps with bounded native traces. Treat full-roster execution as explicitly blocked under the current cap, not as a missing button or a reason to silently split a preregistered study. Consolidated full regression and independent card decision remain required. Do not advance to B3b, external history, holdout, demo or funded execution.
+
 ## 1 January 2027 — B3a follow-through: full logical roster feasibility preflight (owner verified)
 
 Source candidate `3829012700ca919391cb007bc46e35591087be76`; parent `edf2a76df4a852097b687e7802d0aee72ec1e304`. Common scored coverage is owner verified (61 passed in 359.57s). B3a remains partial, 8/15 accepted, G01 draft, V0 unresolved.
