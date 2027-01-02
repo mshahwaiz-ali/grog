@@ -41,6 +41,7 @@ from grog.v2.paired_operator import _bytes, _directory, _read_record, _sync_dire
 from grog.v2.risk import _require
 from grog.v2.session import release_identity
 from grog.v2.strategy import Action, SessionWindow, Strategy
+from grog.v2.stream_model import StreamModelPlan, project_stream, stream_review
 
 SCHEMA = "indicative-replay-v1"
 
@@ -61,7 +62,7 @@ class IndicativeReplay:
     """Regenerate one bounded modeled input from the original sealed capture."""
 
     capture_directory: Path
-    plan: IndicativePlan
+    plan: IndicativePlan | StreamModelPlan
     expected_model_sha256: str
     capture_seal_sha256: str
     first_current_sequence: int
@@ -79,10 +80,13 @@ class IndicativeReplay:
         root = _directory(self.capture_directory)
         object.__setattr__(self, "capture_directory", root)
         series = self._original()
-        body, _ = _read_record(
-            root / "capture-plan.json", self.plan.capture_plan_sha256, 65536,
-        )
-        review = body["review"]
+        if type(self.plan) is StreamModelPlan:
+            review = stream_review(root, self.plan)
+        else:
+            body, _ = _read_record(
+                root / "capture-plan.json", self.plan.capture_plan_sha256, 65536,
+            )
+            review = body["review"]
         evidence = review["evidence"]
         _uint("first modeled current sequence", self.first_current_sequence, 1)
         _uint("modeled maximum age", self.max_age_ms, 1)
@@ -145,6 +149,12 @@ class IndicativeReplay:
         return self.policy.stream.stream_id
 
     def _original(self):
+        if type(self.plan) is StreamModelPlan:
+            return project_stream(
+                self.capture_directory, self.plan,
+                expected_model_sha256=self.expected_model_sha256,
+                capture_seal_sha256=self.capture_seal_sha256,
+            ).series
         return project_biquote(
             self.capture_directory, self.plan,
             expected_model_sha256=self.expected_model_sha256,
@@ -241,6 +251,9 @@ def _run_body(model, economics, sessions, strategy, calendar, start_at, short_al
         strategy=strategy.key, start_at=start_at, short_allowed=short_allowed,
         max_cycles=1, release=release_identity(),
     )
+    if type(model.plan) is StreamModelPlan:
+        body["sampling"] = "first-received-snapshot-per-source-second"
+        body["source_format"] = "sealed-biquote-signalr"
     if model.history_proof is not None:
         body["history"] = asdict(model.history_proof)
         body["history_key"] = model.history.key

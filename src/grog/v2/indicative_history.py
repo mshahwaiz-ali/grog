@@ -16,6 +16,7 @@ from grog.v2.market_review import EVIDENCE, MAX_SAMPLE_BYTES
 from grog.v2.paired_operator import _directory, _read_record, _record_stream
 from grog.v2.risk import _require
 from grog.v2.strategy import HOUR, SessionWindow
+from grog.v2.stream_model import StreamModelPlan, project_stream
 
 SCHEMA = "indicative-history-v1"
 MAX_SEGMENTS = 256
@@ -24,14 +25,14 @@ MAX_SEGMENTS = 256
 @dataclass(frozen=True, slots=True)
 class HistorySegment:
     directory: Path
-    plan: IndicativePlan
+    plan: IndicativePlan | StreamModelPlan
     model_sha256: str
     seal_sha256: str
 
     def __post_init__(self):
         object.__setattr__(self, "directory", _directory(self.directory))
-        _require(type(self.plan) is IndicativePlan and self.model_sha256 == self.plan.key,
-                 "history model pin")
+        _require(type(self.plan) in (IndicativePlan, StreamModelPlan)
+                 and self.model_sha256 == self.plan.key, "history model pin")
         _sha(self.seal_sha256)
         _require(self.seal_sha256 != "0" * 64, "history seal pin")
 
@@ -63,6 +64,11 @@ class _Loaded:
 
 
 def _load(segment):
+    if type(segment.plan) is StreamModelPlan:
+        return project_stream(
+            segment.directory, segment.plan, expected_model_sha256=segment.model_sha256,
+            capture_seal_sha256=segment.seal_sha256,
+        )
     series = project_biquote(
         segment.directory, segment.plan, expected_model_sha256=segment.model_sha256,
         capture_seal_sha256=segment.seal_sha256,
@@ -153,7 +159,8 @@ class WarmupHistory:
         tip = self.key
         last_history = None
         for i, segment in enumerate(segments):
-            _require(segment.plan.reference == reference
+            _require(type(segment.plan) is type(active.plan)
+                     and segment.plan.reference == reference
                      and segment.plan.depth_steps == depth
                      and segment.plan.quantity_step == step, "history source or model drift")
             loaded = _load(segment)

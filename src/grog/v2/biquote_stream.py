@@ -96,7 +96,8 @@ class Protocol:
     def receive(self, raw, wall, mono):
         _require(self.handshake_sent and 1 <= len(raw) <= MAX_MESSAGE
                  and raw.endswith(SEP), "hub framing")
-        for part in raw[:-1].split(SEP):
+        ticks = []
+        for part_index, part in enumerate(raw[:-1].split(SEP), 1):
             message = json.loads(
                 part.decode("utf-8"), parse_float=Decimal, parse_constant=_constant,
                 object_pairs_hook=_unique_pairs,
@@ -122,6 +123,8 @@ class Protocol:
                      and "invocationId" not in message and type(args) is list
                      and len(args) == 1 and type(args[0]) is dict, "unexpected hub invocation")
             self._tick(args[0], wall, mono)
+            ticks.append((part_index, part, args[0]))
+        return ticks
 
     def _tick(self, row, wall, mono):
         _require(row.get("symbol") == "XAUUSD" and row.get("source") == self.reference.upstream,
@@ -305,6 +308,11 @@ def capture_stream(directory: Path, output: Path, *, expected_sha256: str, right
 
 def inspect_stream(directory: Path, *, expected_sha256: str, seal_sha256: str):
     """Verify every segment, raw application message, ordering and diagnostic result."""
+    return _inspect_stream(directory, expected_sha256=expected_sha256, seal_sha256=seal_sha256)
+
+
+def _inspect_stream(directory, *, expected_sha256, seal_sha256, consume=None):
+    # Internal projection visitor. Discard provisional state on any failure.
     root = _directory(directory)
     body, _, reference, _ = _plan(root, expected_sha256)
     seal, _ = _read_record(root / "stream-seal.json", seal_sha256, 65536)
@@ -355,7 +363,10 @@ def inspect_stream(directory: Path, *, expected_sha256: str, seal_sha256: str):
                     elif direction == "send":
                         protocol.send(raw)
                     elif direction == "recv":
-                        protocol.receive(raw, wall, mono)
+                        ticks = protocol.receive(raw, wall, mono)
+                        if consume is not None:
+                            for part_index, part, tick in ticks:
+                                consume(seq, part_index, raw, part, tick, wall, mono)
                     else:
                         raise ValueError("unexpected stream direction")
                 previous = wall, mono

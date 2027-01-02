@@ -2,16 +2,24 @@
 
 import json
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from hashlib import sha256
 from types import ModuleType
 
 import pytest
 
 from grog.v2 import biquote_stream as stream
+from grog.v2.indicative_history import HistorySegment, WarmupHistory
+from grog.v2.indicative_model import BiquoteReference
+from grog.v2.indicative_replay import IndicativeReplay
+from grog.v2.market_ingress import DeliveryMode, MarketJournal
 from grog.v2.market_review import EVIDENCE
 from grog.v2.market_supervisor import StepClock
 from grog.v2.paired_operator import _bytes
+from grog.v2.strategy import HOUR, SessionWindow
+from grog.v2.stream_model import StreamModelPlan, project_stream
 
 BASE = 1798800000000
 UPSTREAM = "fixture.example"
@@ -74,12 +82,13 @@ class Socket:
         except StopIteration:
             self.clock.advance_to(self.clock.now_ms() + round(timeout * 1000))
             raise TimeoutError from None
-        self.clock.advance_to(self.clock.now_ms() + 100)
+        delay, message = message if isinstance(message, tuple) else (100, message)
+        self.clock.advance_to(self.clock.now_ms() + delay)
         return message
 
 
-def fake(monkeypatch, messages):
-    clock = StepClock(BASE)
+def fake(monkeypatch, messages, *, clock=None):
+    clock = clock if clock is not None else StepClock(BASE)
     socket = Socket(clock, messages)
     monkeypatch.setattr(stream, "SystemClock", lambda: clock)
     monkeypatch.setattr(stream, "_system_elapsed_ms", clock.elapsed_ms)
@@ -227,3 +236,119 @@ def test_transport_dependency_and_fixed_verified_endpoint(monkeypatch):
     with pytest.raises(ValueError, match="reviewed websockets"):
         stream._connect({"open_timeout_ms": 1000})
     assert len(calls) == 1
+
+
+def fresh_tick(at=BASE, bid=4000.001, **changes):
+    fields = dict(
+        timestamp=datetime.fromtimestamp(at // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        marketState="open", stale=False, quoteAgeSeconds=0,
+    )
+    fields.update(changes)
+    return tick(bid, **fields)
+
+
+def modeled(root, output, pin, report):
+    model = StreamModelPlan(
+        BiquoteReference(UPSTREAM, "fixture", Decimal(".001")), pin,
+        2, Decimal(".01"), 2, 6000, 10,
+    )
+    return model, report["seal_sha256"]
+
+
+def test_sealed_stream_model_uses_first_received_price_and_original_hashes(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path, max_records=16)
+    first, second = fresh_tick(), fresh_tick(bid=4000.002)
+    third = fresh_tick(BASE + 1000, bid=4000.002)
+    fake(monkeypatch, [*handshake(), first, second, (900, third)])
+    report = capture(root, output, pin)
+    model, seal = modeled(root, output, pin, report)
+    before = {p.name: p.read_bytes() for p in output.iterdir()}
+    result = project_stream(output, model, expected_model_sha256=model.key,
+                            capture_seal_sha256=seal)
+    rows = result.series.observations
+    assert result.observed_ticks == 3 and result.sampled_out == 1
+    assert [r.source_event_ms for r in rows] == [BASE, BASE + 1000]
+    assert [r.received_ms for r in rows] == [BASE + 300, BASE + 1300]
+    assert [r.bid_ticks for r in rows] == [4000001, 4000002]
+    assert rows[0].original_raw_sha256 == sha256(first.encode()).hexdigest()
+    assert rows[0].original_payload_sha256 == sha256(first[:-1].encode()).hexdigest()
+    assert rows[0].hypothetical_bid_steps == rows[1].hypothetical_ask_steps == 2
+    assert not result.series.qualified and not result.series.external_entry_enabled
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == before
+
+    replay = IndicativeReplay(output, model, model.key, seal, 1, 2000, 6000)
+    clock = StepClock()
+    journal = MarketJournal.create(
+        tmp_path / "modeled.grogmarket", replay.policy, clock, clock.elapsed_ms, model=replay,
+    )
+    for frame in replay.frames:
+        clock.advance_to(frame.quote.stamp.received_time_ms)
+        receipt = journal.append(*frame.delivery, DeliveryMode.CURRENT)
+        assert receipt.status == "current"
+    assert journal.verify().sequence == 2
+    with pytest.raises(ValueError, match="original indicative model"):
+        MarketJournal(journal.path, replay.policy, clock, clock.elapsed_ms)
+    file = output / "raw-0002.jsonl"
+    file.write_bytes(file.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="stream raw digest"):
+        replay.verify_origin()
+
+
+@pytest.mark.parametrize("bad,reason", [
+    (tick(), "explicit fresh open quote"),
+    (fresh_tick(stale=True), "explicit fresh open quote"),
+    (fresh_tick(marketState="closed"), "explicit fresh open quote"),
+    (fresh_tick(quoteAgeSeconds=3), "explicit fresh open quote"),
+    (fresh_tick(bid=4000.003), "stream model spread"),
+    (fresh_tick(ask=4000.020), "stream model spread"),
+])
+def test_stream_model_vetoes_even_sampled_out_faults(tmp_path, monkeypatch, bad, reason):
+    root, output, pin = plan(tmp_path, max_records=16)
+    fake(monkeypatch, [*handshake(), fresh_tick(), bad, (900, fresh_tick(BASE + 1000))])
+    report = capture(root, output, pin)
+    model, seal = modeled(root, output, pin, report)
+    with pytest.raises(ValueError, match=reason):
+        project_stream(output, model, expected_model_sha256=model.key, capture_seal_sha256=seal)
+
+
+def test_stream_model_rejects_bad_pin_and_early_capacity_cutoff(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path, max_records=8, end_ms=BASE + 10000)
+    fake(monkeypatch, [*handshake(), fresh_tick(), (900, fresh_tick(BASE + 1000))])
+    report = capture(root, output, pin)
+    model, seal = modeled(root, output, pin, report)
+    with pytest.raises(ValueError, match="stream model pin"):
+        project_stream(output, model, expected_model_sha256="a" * 64, capture_seal_sha256=seal)
+    with pytest.raises(ValueError, match="stream model closing coverage"):
+        project_stream(output, model, expected_model_sha256=model.key, capture_seal_sha256=seal)
+
+
+def test_stream_history_rebuild_keeps_active_receipt_bound(tmp_path, monkeypatch):
+    clock = StepClock(BASE)
+    originals = []
+    for i in range(2):
+        parent = tmp_path / str(i)
+        parent.mkdir()
+        at = BASE + i * 6000
+        root, output, pin = plan(
+            parent, start_ms=at, end_ms=at + 6000, max_records=16,
+        )
+        fake(monkeypatch, [*handshake(), fresh_tick(at), (900, fresh_tick(at + 1000))],
+             clock=clock)
+        report = capture(root, output, pin)
+        model, seal = modeled(root, output, pin, report)
+        originals.append(HistorySegment(output, model, model.key, seal))
+    previous, active = originals
+    history = WarmupHistory(
+        (previous,), (SessionWindow(BASE, BASE + HOUR, BASE + HOUR),),
+        BASE, 6000, 2000, 1,
+    )
+    replay = IndicativeReplay(
+        active.directory, active.plan, active.model_sha256, active.seal_sha256,
+        1, 2000, 6000, history=history,
+    )
+    assert replay.history_proof.rows == 2
+    assert len(replay.frames) == 2 and replay.frames[0].quote.stamp.arrival_sequence == 1
+    assert replay.history_proof.last_event_ms == BASE + 1000
+    wrong = replace(history, max_gap_ms=4000)
+    with pytest.raises(ValueError, match="history quality bounds"):
+        replace(replay, history=wrong)
