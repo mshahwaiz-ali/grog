@@ -218,8 +218,10 @@ def test_missing_source_availability_blocks_decisions(tmp_path):
     assert not runtime.watchdog()
 
 
-def opening_fixture(tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1):
-    runtime, clock, sessions, _ = fixture(tmp_path, complete=True, role=role)
+def opening_fixture(tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1, sessions=None):
+    runtime, clock, sessions, _ = fixture(
+        tmp_path, complete=True, role=role, sessions=sessions,
+    )
     contract = Contract(
         runtime.journal.policy.grid, "LOCAL-PAPER-TEST", "USD", "USD", Decimal(1),
         1, 10, 1, 10_000, 0, sessions[-1].end, 0,
@@ -306,3 +308,31 @@ def test_preview_freshness_fence_and_reference_only(tmp_path):
         preview_first_entry(runtime, economics, ledger)
     with pytest.raises(ValueError, match="unsupported local paper source"):
         checked_current(runtime.journal, result.receipt, economics)
+
+
+@pytest.mark.parametrize("advance_wall", [True, False])
+def test_preview_enforces_risk_age_after_receipt(tmp_path, advance_wall):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    if advance_wall:
+        clock.wall += 9
+    else:
+        clock.mono += 9
+    assert preview_first_entry(runtime, economics, ledger).quantity == 2
+    if advance_wall:
+        clock.wall += 1
+    else:
+        clock.mono += 1
+    assert runtime.watchdog()  # Ingress permits 100 ms; economics permits only 10 ms.
+    with pytest.raises(ValueError, match="stale current receipt"):
+        preview_first_entry(runtime, economics, ledger)
+    assert not runtime.watchdog()
+
+
+def test_preview_refuses_expired_latency_horizon(tmp_path):
+    sessions = (SessionWindow(0, 102 * HOUR, 100 * HOUR + 6),)
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path, sessions=sessions)
+    assert preview_first_entry(runtime, economics, ledger).quantity == 2
+    clock.mono += 3  # Effective UTC reaches expiry minus the two-ms latency.
+    assert runtime.watchdog()
+    with pytest.raises(ValueError, match="decision expired during preview"):
+        preview_first_entry(runtime, economics, ledger)

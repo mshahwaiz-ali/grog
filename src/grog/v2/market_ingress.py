@@ -251,7 +251,7 @@ class MarketJournal:
         self._clock = clock
         self._monotonic_ms = monotonic_ms
         self._last_clock: tuple[int, int] | None = None
-        self._fresh: tuple[int, int, int, int] | None = None
+        self._fresh: tuple[int, str, int, int, int] | None = None
         self.verify()
 
     @classmethod
@@ -363,24 +363,43 @@ class MarketJournal:
             )
             _save(db, self.policy, state)
         if status == "current" and state.sequence < self.policy.max_deliveries:
-            self._fresh = (state.sequence, quote.stamp.event_time_ms, wall, mono)
+            self._fresh = (state.sequence, state.chain, quote.stamp.event_time_ms, wall, mono)
         return MarketReceipt(state.sequence, quote, mode, status, state.chain)
 
-    def fresh(self) -> bool:
-        """Ephemeral data health only; a restart or replay never restores freshness."""
+    def fresh(
+        self, *, max_age_ms: int | None = None, before_ms: int | None = None,
+        receipt: MarketReceipt | None = None,
+    ) -> bool:
+        """Ephemeral health, optionally narrowed by risk age and an exclusive deadline.
+
+        A tighter caller limit can only reduce eligibility. A failure invalidates
+        this process's freshness; restart or replay never restores it.
+        """
+        if max_age_ms is not None:
+            _uint("consumer maximum age", max_age_ms, 1)
+        if before_ms is not None:
+            _uint("consumer deadline", before_ms)
+        if receipt is not None and type(receipt) is not MarketReceipt:
+            raise ValueError("invalid consumer receipt")
         if self._fresh is None:
             return False
-        seq, event, start_wall, start_mono = self._fresh
+        seq, chain, event, start_wall, start_mono = self._fresh
+        age = self.policy.max_age_ms
+        if max_age_ms is not None:
+            age = min(age, max_age_ms)
         try:
-            wall, mono = self._clocks()
             state = self.snapshot()
+            wall, mono = self._clocks()
             elapsed = mono - start_mono
+            effective_utc = max(wall, start_wall + elapsed)
             healthy = (
-                state.sequence == seq
+                (state.sequence, state.chain) == (seq, chain)
                 and state.fault is None
                 and seq < self.policy.max_deliveries
                 and elapsed <= self.policy.max_silence_ms
-                and max(wall - event, start_wall - event + elapsed) <= self.policy.max_age_ms
+                and effective_utc - event <= age
+                and (before_ms is None or effective_utc < before_ms)
+                and (receipt is None or (receipt.sequence, receipt.chain) == (seq, chain))
             )
         except (ValueError, sqlite3.Error, OSError):
             healthy = False

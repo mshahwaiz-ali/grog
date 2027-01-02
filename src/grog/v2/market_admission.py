@@ -89,7 +89,6 @@ def checked_current(
         state.fault is not None or actual != receipt
         or (state.sequence, state.chain) != (receipt.sequence, receipt.chain)
         or receipt.mode is not DeliveryMode.CURRENT or receipt.status != "current"
-        or not journal.fresh()
     ):
         raise ValueError("unverified or stale current receipt")
     q = receipt.quote
@@ -111,6 +110,11 @@ def checked_current(
     policy.book.price(q.bid_ticks)
     policy.book.price(q.ask_ticks)
     policy.book.rate(now, None)
+    if not journal.fresh(
+        max_age_ms=min(policy.max_age, economics.friction.max_age_ms),
+        before_ms=contract.sessions[index].end, receipt=receipt,
+    ):
+        raise ValueError("unverified or stale current receipt")
     return q
 
 
@@ -191,7 +195,20 @@ def preview_first_entry(
         order = replace(order, quantity=quantity)
         profile.check_request(p, order, snapshot, now)
         budget = assess(p, order, snapshot, now)
-    if runtime.current_decision() != decision:
+    # Never return an apparently usable preview after a tighter risk/friction
+    # age limit, the remaining latency horizon, or a calendar change has passed.
+    # Receipt time authenticates the decision; it is not the current clock.
+    next_calendar_change = runtime.calendar.next_change(now)
+    deadline = expiry - f.latency_ms
+    if next_calendar_change is not None:
+        deadline = min(deadline, next_calendar_change)
+    if (
+        runtime.current_decision() != decision
+        or not runtime.journal.fresh(
+            max_age_ms=min(p.max_age, f.max_age_ms), before_ms=deadline,
+            receipt=decision.receipt,
+        )
+    ):
         raise ValueError("decision expired during preview")
     evidence = _digest([
         "market-admission-preview-v1", runtime.journal.policy.record(),

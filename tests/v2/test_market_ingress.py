@@ -189,3 +189,42 @@ def test_external_evidence_never_self_authorizes():
         Evidence(EvidenceClass.LOCAL_TEST, "invalid", "d" * 64)
     with pytest.raises(ValueError, match="capacity"):
         policy(capacity=MAX_DELIVERIES + 1)
+
+
+@pytest.mark.parametrize("wall,mono", [(1011, 50), (1000, 61)])
+def test_consumer_age_may_only_narrow_freshness(tmp_path, wall, mono):
+    j, c = journal(tmp_path)
+    r = j.append(*frame(j.policy), DeliveryMode.CURRENT)
+    c.wall, c.mono = wall, mono
+    assert j.fresh()
+    assert not j.fresh(max_age_ms=20, receipt=r)
+    assert not j.fresh()
+    assert j.verify().sequence == 1
+
+
+def test_consumer_exclusive_deadline_uses_monotonic_elapsed(tmp_path):
+    j, c = journal(tmp_path)
+    r = j.append(*frame(j.policy), DeliveryMode.CURRENT)
+    c.mono = 54
+    assert j.fresh(before_ms=1005, receipt=r)
+    c.mono = 55
+    assert not j.fresh(before_ms=1005, receipt=r)
+
+
+def test_consumer_cannot_widen_ingress_age(tmp_path):
+    j, c = journal(tmp_path)
+    j.append(*frame(j.policy), DeliveryMode.CURRENT)
+    c.wall = 1091
+    assert not j.fresh(max_age_ms=1000)
+
+
+def test_consumer_receipt_must_match_fresh_tail(tmp_path):
+    j, c = journal(tmp_path)
+    old = j.append(*frame(j.policy), DeliveryMode.CURRENT)
+    c.wall = 1001
+    current = j.append(
+        *frame(j.policy, arrival=2, source=2, receipt=1001, raw=b"next"),
+        DeliveryMode.CURRENT,
+    )
+    assert j.fresh(receipt=current)
+    assert not j.fresh(receipt=old)

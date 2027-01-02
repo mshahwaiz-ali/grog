@@ -1281,3 +1281,7 @@ See [37](37-local-paper-engine.md), M2a. Added incremental H1 projection using t
 ### M2b1 candidate — local-paper first-entry admission
 
 See [37](37-local-paper-engine.md). Original verified observation tail, explicit hypothetical economics, current decision proof and empty opening ledger feed the existing pure risk sizing/profile calculation; no gate mutation or dispatch. Strengthened M2a source availability and current-proposal fence. Native M1/M2a/M2b1 verification pending; M2b2 actual simulated lifecycle binding, continuous account, independent scheduled watchdog and persistent control remain open. Prior P1–P5 evidence preserved; formal acceptance 8/15, real-money HOLD.
+
+### M2b1 verification boundary — tighter current-time freshness
+
+Static review corrected the mismatch between ingress and economics freshness deadlines; see [37](37-local-paper-engine.md). Added focused counterexamples, including no-clock-advance assumptions and expiry-minus-latency. Connector main inspection and source-level checks only; no native PASS or workflow result. Consolidated M1–M2b1 local verification is required before admitting any market-driven simulated order into Gate/Lifecycle. 8/15 formal, prior P1–P5 evidence unchanged, real-money HOLD.
