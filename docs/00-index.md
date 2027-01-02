@@ -1,6 +1,6 @@
 # GROG V2 canonical specification index
 
-**2 January 2027 · Demo-first continuation** — [P1–P5 paper engineering and M1–M4 next plan](37-local-paper-engine.md), [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register](36-gates-and-results.md). Bounded synthetic UAT verified (193 tests); next isolated engineering is M1 market observation ingress. Formal V0 evidence and G01 capacity decisions remain separately open.
+**2 January 2027 · Demo-first continuation** — [P1–P5 and M1–M4 paper engineering](37-local-paper-engine.md), [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register](36-gates-and-results.md). Synthetic UAT (193 tests), bounded M1–M3 runtime and M4a–M4b1 raw capture/review (27 tests) verified. M4 source screening found an indicative reference candidate but no qualified execution feed; external admission and actual market UAT remain blocked. Formal V0 evidence and G01 capacity decisions remain separately open.
 
 **2 January 2027 · [Independent R3-C review](34-independent-r3c.md)** passes bounded offline engineering with historical provenance exceptions. B3a remains partial pending a feasible freeze. Recommended and existing owner-approved count remains 8/15. Next eligible work is V0 evidence review and the G01 feasibility decision. Keep 672 cells blocked at 72. Earlier pending entries below describe their own revisions.
 

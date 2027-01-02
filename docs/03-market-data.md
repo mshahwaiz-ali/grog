@@ -35,3 +35,8 @@ Instrument identity, tick/quantity rules, session and expiry, freshness/sequence
 | [ALFRED](https://fred.stlouisfed.org/docs/api/fred/alfred.html) | Historical release/revision vintages | Slow macro context; confirm intraday release availability separately |
 
 Acquire a small sample first; verify contract identity, time basis, missing intervals, quote vs trade semantics, spread/depth and rights before committing resources to full history. Source availability and quality are not yet tested. Do not claim that data is free or suitable simply because a public export page exists.
+
+## Candidate screening update (2027-01-02)
+
+See [37](37-local-paper-engine.md#m4am4b1-verified-m4b2-source-qualification-review--2027-01-02) for the source-document review and M4 disposition. [Biquote](https://biquote.io/docs/) offers public indicative XAUUSD bid/ask and streaming, with internal use and storage addressed in its [terms](https://biquote.io/terms.html), subject to upstream rights. Its sampled feed has no native sequence and no order-book depth; it is not executable liquidity, a PMEX proxy or an admitted source. No source has been qualified. Retain unknown facts as unknown; do not synthesize them to pass the admission gates. No actual quotes were acquired in this review.
+

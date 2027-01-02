@@ -1313,3 +1313,8 @@ Owner-local `1e79f16`: Ruff PASS, **88/88 PASS** in 76.37s and both OS-paced loc
 ### M4b1 candidate — raw-first source capture
 
 See [37](37-local-paper-engine.md). Added create-only finite capture, actual local UTC/monotonic receipt sampling (injected mode separately identified), original-byte durability before decoding, pinned source/documentation and raw-to-normalized review sealing. No provider acquisition or execution route. M4a/M4b1 focused native checks pending. A real authorized source/sample, verified mapping and actual operational paper clock/custody qualification remain outstanding. Formal 8/15; real-money HOLD.
+
+### M4a–M4b1 verified; M4b2 source screening — 2027-01-02
+
+Owner-local `6d3eb7c14a9103bd7b1158a45efd6bae48843337`: **27/27 focused pytest PASS in 0.25s**, Ruff PASS, clean main after the sample-directory fixture correction. GitHub main independently matched; no push workflow run returned for this SHA. Local logs/stashes not independently accessed in this review. See [37](37-local-paper-engine.md) for the dated source screening and exact limitations. Biquote is a no-signup indicative XAUUSD reference candidate, not a qualified execution feed (no native sequence/depth, lossy sampling, conditional upstream rights). No suitable authorized execution feed was established; no provider adapter, external admission, operational market clock or actual market UAT enabled. No new source/tests or runtime permissions changed. M4a–M4b1 focused engineering verified; M4b2–M4 UAT remain blocked on the source and independent evidence gates. Formal acceptance remains 8/15, V0 open, B3a partial, G01 draft and real-money HOLD. Preserve all existing history, evidence and five local stashes.
+
