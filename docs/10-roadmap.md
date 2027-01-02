@@ -22,7 +22,7 @@ At each milestone: inspect current source, define tests and scope; implement min
 
 ## Next offline work
 
-Use [33](33-b3a-implementation-plan.md) for execution order and [24](24-implementation-checkpoint.md) for the first incomplete gate. Restore regression, prove filled paired execution and restart, close the card evidence, then seek independent B3a review. Rehearse operator controls synthetically. V0 feasibility can proceed in parallel within authorization. Keep the full 672-cell roster blocked at 72. No sharding or unapproved increase. These subdivisions add no acceptance points.
+Follow the [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Use [34](34-independent-r3c.md) for the R3-C disposition. Prepare V0 evidence and the G01 feasibility decision. Keep 672 cells blocked at 72. No sharding or unapproved increase. These subdivisions add no acceptance points.
 
 Continue to require qualified economics and a frozen protocol for B3b. Synthetic runs, vendor claims and public price charts confer no rights to data, holdout or account access.
 

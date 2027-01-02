@@ -1,6 +1,6 @@
 # 22 · Build GROG one chat at a time
 
-**Current handoff.** Read [24](24-implementation-checkpoint.md) and [31](31-b3a.md) first. B2d passed its offline gate. B3a remains partial. Use [32](32-v2-reassessment.md) for the review and [33](33-b3a-implementation-plan.md) for the proposed next implementation batches within the authorized card. Start at the first incomplete gate in 24. R1 must exercise filled paired paths, original-store restart and asymmetric incident handling. Current checkout is ~/data_drive/grog. Older prompts below retain historical paths. Preserve unrelated work and stashes. No external access, qualified edge, demo authority or funded release.
+**Current handoff.** Start with the [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Review [24](24-implementation-checkpoint.md) and [34](34-independent-r3c.md) before selecting a card. R3-C passed bounded offline engineering. B3a still needs a feasible freeze. Use ~/data_drive/grog. Older prompts below are historical.
 
 ## Historical B0 prompt (already completed; repeat only if baseline changes or evidence is invalidated)
 

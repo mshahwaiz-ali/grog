@@ -1,5 +1,9 @@
 # Implementation checkpoint — GROG V2
 
+**2 January 2027 · Continue here** — [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Start with V0 evidence and the G01 capacity decision.
+
+**2 January 2027 · [Independent R3-C review](34-independent-r3c.md)** passes bounded offline engineering with historical provenance exceptions. B3a remains partial pending a feasible freeze. Recommended and existing owner-approved count remains 8/15. Next eligible work is V0 evidence review and the G01 feasibility decision. Keep 672 cells blocked at 72. Earlier pending entries below describe their own revisions.
+
 ## 2 January 2027 · R3-C engineering reconciliation disposition
 
 Owner supplied a second bounded read-only directory/environment inspection at local f6c01c8 (local origin/main was also f6c01c8). Published main a8abdff was two commits ahead of that local tree and changed only docs/24, docs/31 and docs/33, as independently checked through GitHub. Synchronize by ordinary fast-forward; no source divergence was found. Five current ordered stash identities hash to `0b1bf25f5cf4a1e8afbefd4c63718fe9183e75f92d67844ff2197be3c3c5ce22`, exactly matching the before/after files from both recent BASE and economic batches. Do not extend that claim to earlier runs whose ordered records have not been compared.

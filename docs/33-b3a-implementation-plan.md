@@ -1,5 +1,9 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+**2 January 2027 · Continue here** — [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Start with V0 evidence and the G01 capacity decision.
+
+**2 January 2027 · [Independent R3-C review](34-independent-r3c.md)** passes bounded offline engineering with historical provenance exceptions. B3a remains partial pending a feasible freeze. Recommended and existing owner-approved count remains 8/15. Next eligible work is V0 evidence review and the G01 feasibility decision. Keep 672 cells blocked at 72. Earlier pending entries below describe their own revisions.
+
 ## Engineering boundary after R3-C inventory (2 January 2027)
 
 The original R3 commit/tree/lock identity now matches GitHub, and the current ordered five-stash digest matches the recent BASE/economic records. The bounded local inventory is concluded with explicit exceptions in [24](24-implementation-checkpoint.md) and [31](31-b3a.md): extensionless independent reviewer files are located; earlier R0/R2/O1 result-log provenance is not fully reconciled and native-store examination remains pending. Stop repeating generic evidence scans or adding synthetic report features. The next milestone is dated independent R3-C/B3a disposition against retained originals, followed by the existing V0 and feasible G01 protocol decisions. No new operational route, capacity change or historical execution is authorized. Resource records from R3 do not establish feasibility of 672 cells, and the 72-cell ceiling remains binding. No acceptance change.

@@ -1,5 +1,9 @@
 # GROG V2 canonical specification index
 
+**2 January 2027 · Continue here** — [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Start with V0 evidence and the G01 capacity decision.
+
+**2 January 2027 · [Independent R3-C review](34-independent-r3c.md)** passes bounded offline engineering with historical provenance exceptions. B3a remains partial pending a feasible freeze. Recommended and existing owner-approved count remains 8/15. Next eligible work is V0 evidence review and the G01 feasibility decision. Keep 672 cells blocked at 72. Earlier pending entries below describe their own revisions.
+
 Effective 2026-12-31. The following documents form the active engineering specification. They describe target behavior, not a released V2. All implementation and acceptance remain gated by the roadmap. The owner-approved autonomous objective supersedes older product restrictions, but no real-money authorization is granted.
 
 ## Start here
