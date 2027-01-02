@@ -280,9 +280,14 @@ class MarketJournal:
 
     def verify(self) -> MarketCursor:
         """Replay the original bounded journal in order, including quarantined rows."""
+        return self.verified_tail()[0]
+
+    def verified_tail(self) -> tuple[MarketCursor, MarketReceipt | None]:
+        """Return the actual final receipt and reconstructed tip in one read transaction."""
         with _connect(self.path, write=False) as db:
             expected = _load(db, self.policy)
             state = MarketCursor()
+            receipt = None
             for row in db.execute("SELECT * FROM deliveries ORDER BY seq"):
                 receipt = _receipt(row, state.chain)
                 state, status = _advance(
@@ -292,7 +297,7 @@ class MarketJournal:
                     raise ValueError("observation replay mismatch")
             if state != expected:
                 raise ValueError("observation checkpoint replay mismatch")
-            return state
+            return state, receipt
 
     def read_after(
         self, sequence: int, chain: str, *, limit: int = MAX_READ,

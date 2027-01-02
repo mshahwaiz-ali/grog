@@ -139,6 +139,7 @@ class MarketDecisions:
         self._chain = GENESIS
         self._live_seen = False
         self._fault = None
+        self._latest: ObservationDecision | None = None
         tip = journal.verify()
         if tip.fault is not None:
             raise ValueError("journal contains an unresolved observation fault")
@@ -158,6 +159,16 @@ class MarketDecisions:
     def fault(self) -> str | None:
         return self._fault
 
+    @property
+    def sessions(self) -> tuple[SessionWindow, ...]:
+        return self._projection.sessions
+
+    def current_decision(self) -> ObservationDecision | None:
+        """Return only the latest current in-process diagnostic, never a replay result."""
+        if not self.watchdog():
+            self._latest = None
+        return self._latest
+
     def _check_tip(self):
         state = self.journal.snapshot()
         if (
@@ -176,6 +187,8 @@ class MarketDecisions:
                 raise ValueError("observation fault: " + receipt.status)
             if receipt.quote.source_flags:
                 raise ValueError("unverified source flags")
+            if receipt.quote.stamp.source_available_ms is None:
+                raise ValueError("missing source availability")
             if receipt.status == "historical" and receipt.mode is not DeliveryMode.CATCHUP:
                 raise ValueError("stale current observation")
             frame = self._projection.push(receipt.quote)
@@ -201,6 +214,7 @@ class MarketDecisions:
         self, record: str, raw: bytes, payload: str, mode: DeliveryMode,
     ) -> ObservationDecision:
         """Commit, consume exactly one receipt, evaluate only a fresh current frame."""
+        self._latest = None
         if self._fault is not None:
             raise ValueError("decision consumer halted: " + self._fault)
         try:
@@ -222,7 +236,8 @@ class MarketDecisions:
             self._live_seen = True
             if not self.watchdog():
                 return ObservationDecision(receipt, frame, None, "not fresh", None)
-            return self._decision(receipt, frame)
+            self._latest = self._decision(receipt, frame)
+            return self._latest
         except (ValueError, sqlite3.Error, OSError) as exc:
             self._fault = self._fault or str(exc)
             raise

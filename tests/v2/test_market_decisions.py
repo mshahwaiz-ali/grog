@@ -1,10 +1,13 @@
 """M2a causal projection, replay fence, parity, and no-quote health checks."""
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
 
 from grog.domain.ids import sha256_hex
+from grog.v2.accounting import Book
+from grog.v2.boundary import Contract, Session
 from grog.v2.domain import (
     EventStamp,
     InstrumentGrid,
@@ -13,7 +16,10 @@ from grog.v2.domain import (
     SourceStream,
     StreamRole,
 )
+from grog.v2.evaluation import Friction, Stress
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar
+from grog.v2.ledger import create_empty
+from grog.v2.market_admission import HypotheticalEconomics, checked_current, preview_first_entry
 from grog.v2.market_decisions import MarketDecisions
 from grog.v2.market_ingress import (
     DeliveryMode,
@@ -22,6 +28,7 @@ from grog.v2.market_ingress import (
     MarketJournal,
     MarketPolicy,
 )
+from grog.v2.risk import Policy
 from grog.v2.strategy import HOUR, Action, Bar, DecisionFeatures, Rule, SessionWindow, Strategy
 
 
@@ -37,7 +44,7 @@ class Clock:
         return self.mono
 
 
-def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None):
+def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None, complete=False):
     clock = Clock()
     sessions = sessions or (SessionWindow(0, 102 * HOUR, 102 * HOUR),)
     schedule = EventCalendar(
@@ -46,6 +53,11 @@ def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None
     grid = InstrumentGrid(
         InstrumentIdentity("fixture", "GOLD", "test"), "1", "USD", Decimal("0.1"), Decimal(1),
     )
+    if complete:
+        grid = replace(
+            grid, identity=replace(grid.identity, broker="fixture", server="local"),
+            expiry_ms=sessions[-1].end,
+        )
     policy = MarketPolicy(
         SourceStream("local", "test", role), grid,
         Evidence(EvidenceClass.LOCAL_TEST, "a" * 64, "b" * 64),
@@ -59,7 +71,9 @@ def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None
     return runtime, clock, sessions, schedule
 
 
-def observation(runtime, clock, seq, event, price=100, *, depth=2, receipt=None, source=None):
+def observation(
+    runtime, clock, seq, event, price=100, *, depth=2, receipt=None, source=None, available=True,
+):
     raw = f"{seq}:{event}:{price}:{depth}".encode()
     p = runtime.journal.policy
     received = event + 1 if receipt is None else receipt
@@ -67,7 +81,7 @@ def observation(runtime, clock, seq, event, price=100, *, depth=2, receipt=None,
     quote = QuoteEvent(
         EventStamp(
             p.stream, str(seq), event, received, seq, sha256_hex(raw),
-            seq if source is None else source,
+            seq if source is None else source, event if available else None,
         ),
         p.grid, price, price + 1, depth, depth,
     )
@@ -195,3 +209,100 @@ def test_foreign_writer_advance_latches(tmp_path):
     runtime.journal.append(*observation(runtime, clock, 1, 0), DeliveryMode.CATCHUP)
     assert not runtime.watchdog()
     assert runtime.fault == "observation custody changed"
+
+
+def test_missing_source_availability_blocks_decisions(tmp_path):
+    runtime, clock, _, _ = fixture(tmp_path)
+    with pytest.raises(ValueError, match="missing source availability"):
+        deliver(runtime, clock, 1, 0, available=False)
+    assert not runtime.watchdog()
+
+
+def opening_fixture(tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1):
+    runtime, clock, sessions, _ = fixture(tmp_path, complete=True, role=role)
+    contract = Contract(
+        runtime.journal.policy.grid, "LOCAL-PAPER-TEST", "USD", "USD", Decimal(1),
+        1, 10, 1, 10_000, 0, sessions[-1].end, 0,
+        "aggregate-half-up-v1", "zero-v1", "fixed-v1", "variation-v1",
+        "fixture", "bracket", "fixture", tuple(Session(s.start, s.end) for s in sessions),
+    )
+    book = Book(contract, "market-preview-v1", Decimal(100000), Decimal("0.01"), Decimal(25), 10)
+    policy = Policy(book, 10, 10, 400, 0, 10)
+    economics = HypotheticalEconomics(
+        policy, Friction(Stress.BASE, 2, 10, 0, haircut, 1), "c" * 64,
+    )
+    ledger = tmp_path / "paper.grogledger"
+    create_empty(ledger, book)
+    warm(runtime, clock)
+    result = deliver(runtime, clock, 101, 100 * HOUR, 110, mode=DeliveryMode.CURRENT)
+    return runtime, clock, economics, ledger, result
+
+
+@pytest.mark.parametrize("role", [StreamRole.SYNTHETIC, StreamRole.EXECUTION])
+def test_opening_preview_reuses_risk_without_reservation(tmp_path, role):
+    runtime, _, economics, ledger, result = opening_fixture(tmp_path, role=role)
+    original = ledger.read_bytes()
+    preview = preview_first_entry(runtime, economics, ledger)
+    assert preview.quantity == 2 and preview.budget is not None
+    assert preview.adverse_entry == 111 and preview.stop < 110
+    assert preview.receipt_sequence == 101 and preview.receipt_chain == result.receipt.chain
+    assert preview.ledger_tip == economics.policy.book.scope
+    assert preview.intent == result.proposal.identity
+    assert preview_first_entry(runtime, economics, ledger) == preview
+    assert ledger.read_bytes() == original
+    assert not list(tmp_path.glob("*.grogrisk"))
+    assert checked_current(runtime.journal, result.receipt, economics).stamp.stream.role is role
+
+
+def test_preview_zero_haircut_does_not_invent_depth(tmp_path):
+    runtime, _, economics, ledger, _ = opening_fixture(tmp_path, haircut=0)
+    preview = preview_first_entry(runtime, economics, ledger)
+    assert preview.quantity == 0 and preview.budget is None
+
+
+def test_preview_cannot_reuse_old_receipt_or_proposal(tmp_path):
+    runtime, clock, economics, ledger, result = opening_fixture(tmp_path)
+    assert preview_first_entry(runtime, economics, ledger).quantity
+    deliver(runtime, clock, 102, 100 * HOUR + 3, 111, mode=DeliveryMode.CURRENT)
+    with pytest.raises(ValueError, match="no current entry"):
+        preview_first_entry(runtime, economics, ledger)
+    with pytest.raises(ValueError, match="stale current receipt"):
+        checked_current(runtime.journal, result.receipt, economics)
+
+
+def test_preview_rejects_fabricated_tail(tmp_path):
+    runtime, _, economics, _, result = opening_fixture(tmp_path)
+    forged = replace(result.receipt, quote=replace(result.receipt.quote, bid_ticks=109))
+    with pytest.raises(ValueError, match="stale current receipt"):
+        checked_current(runtime.journal, forged, economics)
+
+
+def test_preview_rejects_wrong_grid_and_opening_ledger(tmp_path):
+    runtime, _, economics, ledger, _ = opening_fixture(tmp_path)
+    book = economics.policy.book
+    changed = replace(book.contract, grid=replace(book.contract.grid, version="other"))
+    other = replace(
+        economics, policy=replace(economics.policy, book=replace(book, contract=changed)),
+    )
+    with pytest.raises(ValueError, match="instrument grid"):
+        preview_first_entry(runtime, other, ledger)
+    foreign = tmp_path / "foreign.grogledger"
+    create_empty(foreign, replace(book, run="foreign"))
+    with pytest.raises(ValueError, match="scope or tip"):
+        preview_first_entry(runtime, economics, foreign)
+
+
+def test_preview_freshness_fence_and_reference_only(tmp_path):
+    local = tmp_path / "local"
+    local.mkdir()
+    runtime, clock, economics, ledger, _ = opening_fixture(local)
+    clock.mono = 51
+    with pytest.raises(ValueError, match="no current entry"):
+        preview_first_entry(runtime, economics, ledger)
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    runtime, _, economics, ledger, result = opening_fixture(reference, role=StreamRole.REFERENCE)
+    with pytest.raises(ValueError, match="no current entry"):
+        preview_first_entry(runtime, economics, ledger)
+    with pytest.raises(ValueError, match="unsupported local paper source"):
+        checked_current(runtime.journal, result.receipt, economics)

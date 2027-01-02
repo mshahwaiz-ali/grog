@@ -1277,3 +1277,7 @@ See the M1 candidate entry in [37](37-local-paper-engine.md). New separate obser
 ### M2a candidate — incremental observation-to-decision path
 
 See [37](37-local-paper-engine.md), M2a. Added incremental H1 projection using the M1 original cursor, existing exact features and pure strategy, as-of calendar/depth/reference vetoes, replay fence and callable no-quote health latch. Source-only diagnostic proposals; no new financial or order authority. M1 and M2a native focused verification pending. M2b (authenticated paper simulation/risk/OMS, scheduled watchdog) and M3/M4 remain open. P1–P5 original 193 PASS evidence and 8/15 formal acceptance unchanged; real-money HOLD.
+
+### M2b1 candidate — local-paper first-entry admission
+
+See [37](37-local-paper-engine.md). Original verified observation tail, explicit hypothetical economics, current decision proof and empty opening ledger feed the existing pure risk sizing/profile calculation; no gate mutation or dispatch. Strengthened M2a source availability and current-proposal fence. Native M1/M2a/M2b1 verification pending; M2b2 actual simulated lifecycle binding, continuous account, independent scheduled watchdog and persistent control remain open. Prior P1–P5 evidence preserved; formal acceptance 8/15, real-money HOLD.
