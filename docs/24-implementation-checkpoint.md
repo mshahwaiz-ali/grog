@@ -1330,3 +1330,7 @@ Add original-model-bound journal and create-only finite replay through existing 
 
 Separate sealed multi-segment reference history from bounded active modeled receipts. Original ordered capture, evidence, session coverage and clock consistency checks; causal feature rebuild with history offset bound into replay identity; existing risk/OMS/ledger retained. Fixture tests authored for split 100-bar warmup, stop/reconciliation and adversarial segment boundaries. See [37](37-local-paper-engine.md). Consolidated native I1–I2b validation required before extending the operational path. Formal 8/15; funded HOLD.
 
+### I1–I2b native verification; I3a probe candidate — 2027-01-02
+
+Owner-local `53b4dc81fd9a27c5a734ce3da7ce2a52eca34a60`: Ruff PASS; **243/243 focused pytest PASS in 83.38s**, clean origin/main tracking, five stashes preserved. Evidence `~/data_drive/test-evidence/grog/indicative.iKTHd1`. GitHub baseline matched; local evidence not independently retrieved. I1–I2b bounded native regression verified. I3a adds a separately rights-acknowledged, bounded HTTPS XAUUSD reference probe, raw-first request/response custody and independent timing/linkage inspection. No actual network probe, source rights verdict or execution permission. Fixture regression authored, pending execution. See [37](37-local-paper-engine.md). Streaming, continuous financial supervision and actual market UAT remain open. Formal 8/15, real-money HOLD.
+
