@@ -1,5 +1,9 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+## Engineering boundary after R3-C inventory (2 January 2027)
+
+The original R3 commit/tree/lock identity now matches GitHub, and the current ordered five-stash digest matches the recent BASE/economic records. The bounded local inventory is concluded with explicit exceptions in [24](24-implementation-checkpoint.md) and [31](31-b3a.md): extensionless independent reviewer files are located; earlier R0/R2/O1 result-log provenance is not fully reconciled and native-store examination remains pending. Stop repeating generic evidence scans or adding synthetic report features. The next milestone is dated independent R3-C/B3a disposition against retained originals, followed by the existing V0 and feasible G01 protocol decisions. No new operational route, capacity change or historical execution is authorized. Resource records from R3 do not establish feasibility of 672 cells, and the 72-cell ceiling remains binding. No acceptance change.
+
 ## Current engineering handoff (2 January 2027)
 
 Matched-economic verification at f6c01c8 passed 34 focused tests and touched-file Ruff. The prior BASE verification at 8a9bd02 passed 31. See [24](24-implementation-checkpoint.md) and [31](31-b3a.md) for exact revision-specific evidence and exclusions. Do not expand diagnostics solely to make insufficient criteria appear complete. Reconcile original local evidence in place; independently dispose R3-C and preserve all missing-evidence exceptions. Full same-study work, freeze, qualified historical replay and later venue-dependent cards remain gated by the explicit requirements below. The 672/72 mismatch is an actual blocked execution design, not an instruction to shard or raise the limit.
