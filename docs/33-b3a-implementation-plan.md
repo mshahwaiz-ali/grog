@@ -1,5 +1,9 @@
 # Next offline implementation · from synthetic cells to a defensible experiment
 
+## Current engineering handoff (2 January 2027)
+
+Matched-economic verification at f6c01c8 passed 34 focused tests and touched-file Ruff. The prior BASE verification at 8a9bd02 passed 31. See [24](24-implementation-checkpoint.md) and [31](31-b3a.md) for exact revision-specific evidence and exclusions. Do not expand diagnostics solely to make insufficient criteria appear complete. Reconcile original local evidence in place; independently dispose R3-C and preserve all missing-evidence exceptions. Full same-study work, freeze, qualified historical replay and later venue-dependent cards remain gated by the explicit requirements below. The 672/72 mismatch is an actual blocked execution design, not an instruction to shard or raise the limit.
+
 ## R3 independent review continuation (2 January 2027)
 
 The BASE opening-provenance candidate at 8a9bd02 has owner-local 31/31 PASS and touched-file Ruff PASS. Next eligible matched-economic candidate aligns single/multi-cycle opportunity identity and unrevised fee checks and matches scored eligibility in fee-only comparisons. See [24](24-implementation-checkpoint.md) for exact scope and targeted tests. Do not generalize hypothetical value to cash, rerun the consolidated suite solely for these diagnostics, or promote any insufficient criterion. The remaining full G01 and independent evidence gates are unchanged.

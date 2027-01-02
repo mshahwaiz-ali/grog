@@ -1,5 +1,15 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · Matched economic verification and remaining gate disposition
+
+Owner-local [f6c01c8](https://github.com/mshahwaiz-ali/grog/commit/f6c01c8042625c8142f925f9bc91fef9561429a6): touched-file Ruff PASS; **34 passed in 12.68 s**, zero reported failures/skips, across opportunity valuation, opportunity report and causal fee replay. Clean synchronized main; no stash difference reported by wrapper. Original run `~/data_drive/test-evidence/grog/b3a-economic-fix.0Emqtb7E`, scratch `~/data_drive/temporary/grog/b3a-economic-fix.0Emqtb7E`. Retain the preceding Ruff-only failure at 31f846f; pytest did not run there. Original local files have not been reopened in this documentation update.
+
+GitHub compare c913ae8→f6c01c8 confirms 11 descendant commits, no divergence, five runtime files (paired_operator, fold_inference, scenario_inference, missed_opportunity, fee_replay), four test files and three documents. The full regression is evidence for c913ae8 only; the later changes have the separate R3-A/R3-B, 31-pass and 34-pass focused records on their respective trees. Do not aggregate counts or rerun the complete suite solely for documentation.
+
+Internal engineering disposition: the demonstrated common-opening and matched-economic integrity gaps are repaired and owner-local verified. Existing S1/H1 common-scored replay, fee replay, opportunity allocation, economic oracles and combined-fault tests remain bounded synthetic evidence with explicit exclusions, not a single qualifying G01 study. No new operator feature or diagnostic expansion absent a demonstrated requirement gap. Next collect an in-place inventory of original R0–R3/O1–O4 and later evidence, compare revision/log identities and stash records, and identify missing R0/R2 locations. The independent R3-C reviewer still must examine original native stores and decide the remaining findings. Current source is not an independently accepted B3a release.
+
+The full logical G01 roster is 672 cells (84 per complete fold), exceeding 72; the capacity stop remains in force. B3b requires R3 disposition, V0-quality licensed data/contract economics, an independently approved feasible study and distinct historical authorization. B4/B5 are not currently eligible. Preserve 8/15, B3a partial, G01 draft, V0 open, nine insufficient criteria, frozen strategy/risk parameters, all five stashes and holdout isolation. No new runtime, tests, capacity or authority changes in this evidence publication.
+
 ## 2 January 2027 · Matched economic candidate lint correction
 
 Owner-local 31f846f stopped at Ruff I001 in tests/v2/test_fee_replay_report.py; pytest was not reached. Original evidence retained at `~/data_drive/test-evidence/grog/b3a-economic.liURAqkL`. Apply Ruff's exact import split only; no runtime, test assertion or acceptance change. Repeat the same focused economic verification. Do not report the interrupted run as a pytest failure or pass.
