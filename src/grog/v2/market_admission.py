@@ -1,8 +1,8 @@
 """M2b1: read-only first-entry preview for an explicitly hypothetical local account.
 
-No reservation, dispatch, fill, ledger mutation, external permission or arm authority.
-A future execution controller must independently revalidate and atomically bind
-these inputs to Gate/Lifecycle. Never mint a research Manifest.
+The public preview never reserves or dispatches. Its private calculation is also
+used by the separate explicitly armed local-test controller. Never mint a research
+Manifest for these observations.
 """
 
 from dataclasses import asdict, dataclass, replace
@@ -92,6 +92,22 @@ def checked_current(
     ):
         raise ValueError("unverified or stale current receipt")
     q = receipt.quote
+    _check_contract_quote(journal, economics, q)
+    stamp = q.stamp
+    index = contract.session_index(stamp.event_time_ms)
+    if not journal.fresh(
+        max_age_ms=min(policy.max_age, economics.friction.max_age_ms),
+        before_ms=contract.sessions[index].end, receipt=receipt,
+    ):
+        raise ValueError("unverified or stale current receipt")
+    return q
+
+
+def _check_contract_quote(journal, economics, q):
+    """Contract checks only, including after simulated friction. Not source proof."""
+    source = journal.policy
+    policy = economics.policy
+    contract = policy.book.contract
     stamp = q.stamp
     now = stamp.received_time_ms
     index = contract.session_index(stamp.event_time_ms)
@@ -110,21 +126,22 @@ def checked_current(
     policy.book.price(q.bid_ticks)
     policy.book.price(q.ask_ticks)
     policy.book.rate(now, None)
-    if not journal.fresh(
-        max_age_ms=min(policy.max_age, economics.friction.max_age_ms),
-        before_ms=contract.sessions[index].end, receipt=receipt,
-    ):
-        raise ValueError("unverified or stale current receipt")
-    return q
 
 
 def preview_first_entry(
     runtime: MarketDecisions, economics: HypotheticalEconomics, ledger: Path,
 ) -> AdmissionPreview:
-    """Reconcile an empty opening ledger and preview existing risk limits.
+    """Read-only counterfactual; never creates an approval or account state."""
+    return _prepare_first_entry(runtime, economics, ledger)[0]
 
-    Counterfactual flat opening flags are not operational arm/lease evidence.
-    No Request or Snapshot is returned. Nonempty accounts need reconciliation.
+
+def _prepare_first_entry(
+    runtime: MarketDecisions, economics: HypotheticalEconomics, ledger: Path,
+):
+    """Internal calculation shared with the explicitly armed local controller.
+
+    Counterfactual flags only; callers must separately establish actual lease,
+    current receipt and isolated simulator controls before reserving risk.
     """
     if type(runtime) is not MarketDecisions or type(economics) is not HypotheticalEconomics:
         raise ValueError("local decision and economics required")
@@ -180,7 +197,7 @@ def preview_first_entry(
         intent.identity, "OFFLINE", c.account, c.grid.identity.contract_id,
         "BUY" if side == 1 else "SELL", c.min_steps, price, stop, expiry,
     )
-    # Counterfactual flags only: never persisted or supplied to Gate.
+    # Counterfactual flags here; the execution controller must revalidate controls.
     snapshot = Snapshot(
         scope=p.book.scope, revision=1, observed=now, quote_observed=stamp.event_time_ms,
         armed=True, reconciled=True, lease=True, protection=True, halted=False,
@@ -216,8 +233,9 @@ def preview_first_entry(
         economics.key, profile.key, runtime.calendar.key, frame.tip,
         intent.identity, quantity, price, stop, expiry, asdict(budget) if budget else None,
     ])
-    return AdmissionPreview(
+    preview = AdmissionPreview(
         evidence, decision.receipt.sequence, decision.receipt.chain, q.event_id, history.tip,
         economics.key, profile.key, intent.identity, quantity, price, stop, expiry, budget,
         "capacity available (preview only)" if quantity else "insufficient risk capacity",
     )
+    return preview, order, snapshot, profile, decision

@@ -1285,3 +1285,7 @@ See [37](37-local-paper-engine.md). Original verified observation tail, explicit
 ### M2b1 verification boundary — tighter current-time freshness
 
 Static review corrected the mismatch between ingress and economics freshness deadlines; see [37](37-local-paper-engine.md). Added focused counterexamples, including no-clock-advance assumptions and expiry-minus-latency. Connector main inspection and source-level checks only; no native PASS or workflow result. Consolidated M1–M2b1 local verification is required before admitting any market-driven simulated order into Gate/Lifecycle. 8/15 formal, prior P1–P5 evidence unchanged, real-money HOLD.
+
+### M2b2 candidate — first checked local market-driven simulated cycle
+
+Owner console at 1c0b761: consolidated M1–M2b1 native 357/357 PASS in 22.42s, Ruff PASS, clean main, five stashes retained; evidence path `~/data_drive/test-evidence/grog/m2.Xp3te7hk`. See [37](37-local-paper-engine.md). New typed local source binding and create-only explicitly armed one-cycle controller reuse Gate/Lifecycle/independent statement and timers with actual simulated fills and flat ledger publication. Native M2b2 verification pending; no continuous multi-cycle runtime, unattended supervisor, crash-gap reconciliation or external source gate yet. Formal 8/15; real-money HOLD.

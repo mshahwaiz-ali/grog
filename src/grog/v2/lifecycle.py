@@ -632,6 +632,20 @@ class Lifecycle:
                 self.gate.halt("quote rejected", q.stamp.received_time_ms)
             raise
 
+    def quote_market(self, source, receipt):
+        """Explicit local-test receipt path; never accepts a research Manifest."""
+        from grog.v2.market_binding import LocalMarketSource
+        from grog.v2.market_ingress import MarketReceipt
+
+        _require(type(source) is LocalMarketSource and type(receipt) is MarketReceipt,
+                 "local market receipt")
+        q = receipt.quote
+        try:
+            return self._quote(None, q, local=(source, receipt))
+        except ValueError:
+            self.gate.halt("local market quote rejected", q.stamp.received_time_ms)
+            raise
+
     def _reduce(self, db, ctx, v, now):
         if v.unknown or v.breach:
             return v
@@ -774,13 +788,27 @@ class Lifecycle:
         ]), now)
         return breaches
 
-    def _quote(self, manifest, q, *, comparator=None):
+    def _quote(self, manifest, q, *, comparator=None, local=None):
+        from grog.v2.market_binding import consume_local_source, has_local_binding
+
         p = self.gate.policy
-        _require(type(manifest) is Manifest and manifest.contract == p.book.contract, "manifest")
-        manifest.check(q)
+        if local is None:
+            _require(type(manifest) is Manifest and manifest.contract == p.book.contract,
+                     "manifest")
+            manifest.check(q)
+        else:
+            _require(manifest is None and comparator is None, "local market only")
         stamp = q.stamp
         _require(stamp.received_time_ms - stamp.event_time_ms <= p.max_age, "stale")
         with self.gate._transaction() as db:
+            if local is None:
+                _require(not has_local_binding(db), "local source receipt required")
+                stream = _digest([stamp.stream.record(), manifest.adapter_version])
+            else:
+                local_source, receipt = local
+                _require(local_source.economics.policy == p and receipt.quote == q,
+                         "local policy")
+                stream = consume_local_source(db, local_source, receipt, self.token)
             ctx = self._open(db)
             o, s, attempted = ctx
             v, facts = self._rebuild(db, ctx)
@@ -793,7 +821,6 @@ class Lifecycle:
             last = db.execute(
                 "SELECT seq,at,source FROM quotes ORDER BY seq DESC LIMIT 1"
             ).fetchone()
-            stream = _digest([stamp.stream.record(), manifest.adapter_version])
             if last:
                 n, at, source = last
                 _require(
@@ -859,7 +886,10 @@ class Lifecycle:
                 _require(seq > profile.trigger_seq and (last or seq == profile.trigger_seq + 1),
                          "trigger reuse or gap")
                 q = profile.observed(q)
-                manifest.check(q)
+                if local is None:
+                    manifest.check(q)
+                else:
+                    local_source.check_transformed(q)
                 latency = profile.friction.latency_ms
                 residual = profile.friction.residual_ticks
             # At an equal receipt watermark, expire the known entry remainder

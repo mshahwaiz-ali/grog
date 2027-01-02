@@ -2,12 +2,13 @@
 
 from dataclasses import replace
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
 from grog.domain.ids import sha256_hex
 from grog.v2.accounting import Book
-from grog.v2.boundary import Contract, Session
+from grog.v2.boundary import Contract, Manifest, Session
 from grog.v2.domain import (
     EventStamp,
     InstrumentGrid,
@@ -18,8 +19,10 @@ from grog.v2.domain import (
 )
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar
-from grog.v2.ledger import create_empty
+from grog.v2.ledger import create_empty, read
+from grog.v2.lifecycle import Lifecycle
 from grog.v2.market_admission import HypotheticalEconomics, checked_current, preview_first_entry
+from grog.v2.market_cycle import open_local_cycle
 from grog.v2.market_decisions import MarketDecisions
 from grog.v2.market_ingress import (
     DeliveryMode,
@@ -28,7 +31,7 @@ from grog.v2.market_ingress import (
     MarketJournal,
     MarketPolicy,
 )
-from grog.v2.risk import Policy
+from grog.v2.risk import Gate, Policy
 from grog.v2.strategy import HOUR, Action, Bar, DecisionFeatures, Rule, SessionWindow, Strategy
 
 
@@ -336,3 +339,145 @@ def test_preview_refuses_expired_latency_horizon(tmp_path):
     assert runtime.watchdog()
     with pytest.raises(ValueError, match="decision expired during preview"):
         preview_first_entry(runtime, economics, ledger)
+
+
+def cycle_context(runtime, economics, ledger, *, arm=True):
+    preview = preview_first_entry(runtime, economics, ledger)
+    return open_local_cycle(runtime, economics, ledger, expected_preview=preview.evidence, arm=arm)
+
+
+def cycle_delivery(cycle, runtime, clock, seq, offset, price=110, *, depth=2):
+    return cycle.observe(*observation(
+        runtime, clock, seq, 100 * HOUR + offset, price, depth=depth,
+    ))
+
+
+def test_local_cycle_partial_entry_protection_and_stop(tmp_path):
+    runtime, clock, economics, ledger, trigger = opening_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    book = economics.policy.book
+    initial = Fraction(book.initial)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        # ACK is due at the receipt of this observation, but its event preceded
+        # simulated order arrival. Neither trigger nor early quote can fill.
+        early = cycle_delivery(cycle, runtime, clock, 102, 2)
+        assert early.phase == "WORKING" and not early.position
+        first = cycle_delivery(cycle, runtime, clock, 103, 4, depth=1)
+        assert first.phase == "PARTIAL" and first.position == first.protected == 1
+        assert first.stop == preview.stop and first.pending == 1
+        with pytest.raises(ValueError, match="not flat"):
+            cycle.finish()
+        second = cycle_delivery(cycle, runtime, clock, 104, 5, depth=1)
+        assert second.phase == "FILLED" and second.position == second.protected == 2
+        flat = cycle_delivery(cycle, runtime, clock, 105, 6, preview.stop - 1)
+        assert not flat.position and not flat.pending and not flat.protected
+        result = cycle.finish()
+        assert result.mode == "LOCAL_TEST" and not result.qualified
+        assert result.receipt_sequence == 105
+        assert result.receipt_chain == runtime.journal.verify().chain
+        assert result.proof.position == 0
+        assert result.proof.cash == (
+            initial + (preview.stop - 1 - 111) * 2 * book.tick_value
+            - 2 * economics.policy.round_trip_fee * Fraction(book.quantum)
+        )
+        assert read(ledger, book, expected_tip=result.ledger_tip).rows[-1].cash == result.proof.cash
+        assert Gate(cycle.risk_path, economics.policy).status().attempts == 1
+        assert Gate(cycle.risk_path, economics.policy).status().reserved == 0
+        with pytest.raises(ValueError, match="not active"):
+            cycle.finish()
+    assert trigger.receipt.sequence == 101
+
+
+def test_local_cycle_operator_exit_without_inventing_fill(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        filled = cycle_delivery(cycle, runtime, clock, 102, 4)
+        assert filled.position == 2
+        requested = cycle.request_close()
+        assert requested.position == requested.protected == 2
+        assert requested.reduce_at == clock.wall
+        assert Gate(cycle.risk_path, economics.policy).status().halted
+        early = cycle_delivery(cycle, runtime, clock, 103, 6)
+        assert early.position == 2
+        flat = cycle_delivery(cycle, runtime, clock, 104, 8)
+        assert flat.position == 0
+        assert cycle.finish().proof.cash == flat.cash
+
+
+def test_local_cycle_no_quote_timeout_retains_exposure(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        filled = cycle_delivery(cycle, runtime, clock, 102, 4)
+        assert filled.position == 2
+        clock.mono += 11
+        state = cycle.tick()
+        assert state.position == state.protected == 2 and state.reduce_at is not None
+        assert cycle.fault == "local observation freshness lost"
+        assert Gate(cycle.risk_path, economics.policy).status().halted
+        assert not read(ledger, economics.policy.book).rows
+        with pytest.raises(ValueError, match="contained"):
+            cycle.finish()
+    assert Gate(cycle.risk_path, economics.policy).status().reserved > 0
+
+
+def test_local_cycle_arm_and_create_only_claim(tmp_path):
+    runtime, _, economics, ledger, _ = opening_fixture(tmp_path)
+    with pytest.raises(ValueError, match="explicit local paper arm"):
+        with cycle_context(runtime, economics, ledger, arm=False):
+            pytest.fail("unarmed cycle")
+    assert not ledger.with_suffix(".grogrisk").exists()
+    with cycle_context(runtime, economics, ledger) as cycle:
+        with pytest.raises(BlockingIOError):
+            with cycle_context(runtime, economics, ledger):
+                pytest.fail("second writer")
+        path = cycle.risk_path
+    assert Gate(path, economics.policy).status().halted
+    assert Gate(path, economics.policy).status().attempts == 1
+    with pytest.raises(FileExistsError):
+        with cycle_context(runtime, economics, ledger):
+            pytest.fail("reopened interrupted claim")
+
+
+def test_local_cycle_rejects_legacy_manifest_and_trigger_reuse(tmp_path):
+    runtime, _, economics, ledger, trigger = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        q = trigger.receipt.quote
+        manifest = Manifest(
+            q.stamp.stream, economics.policy.book.contract, "fixture", 10, "d" * 64,
+        )
+        with pytest.raises(ValueError, match="local source receipt required"):
+            cycle._life.quote(manifest, q)
+        with pytest.raises(ValueError, match="local source sequence"):
+            cycle._life.quote_market(cycle._source, trigger.receipt)
+        assert Gate(cycle.risk_path, economics.policy).status().halted
+        assert not cycle._life.view().position
+
+
+def test_local_cycle_unconsumed_foreign_delivery_contains(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        runtime.journal.append(
+            *observation(runtime, clock, 102, 100 * HOUR + 4), DeliveryMode.CURRENT,
+        )
+        with pytest.raises(ValueError, match="terminal source mismatch"):
+            cycle.tick()
+        assert cycle.fault and Gate(cycle.risk_path, economics.policy).status().halted
+        assert not cycle._life.view().position
+
+
+def test_local_cycle_split_commit_does_not_retry(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("interrupted after source commit")
+
+    with cycle_context(runtime, economics, ledger) as cycle:
+        monkeypatch.setattr(Lifecycle, "quote_market", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted after source commit"):
+            cycle_delivery(cycle, runtime, clock, 102, 4)
+        assert runtime.journal.verify().sequence == 102
+        assert cycle.fault and Gate(cycle.risk_path, economics.policy).status().halted
+        assert not cycle._life.view().position
+        assert not read(ledger, economics.policy.book).rows
+        with pytest.raises(ValueError, match="contained"):
+            cycle.tick()

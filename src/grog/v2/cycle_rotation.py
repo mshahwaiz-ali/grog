@@ -101,8 +101,11 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
     archive tip independently. No rearm, external venue, risk reset, inferred fill,
     or calendar inference. Cross-session rotation requires pinned risk periods.
     """
+    from grog.v2.market_binding import has_local_binding
+
     gate = life.gate
     with gate._checked(now, snapshot, advance_after=True) as db:
+        _require(not has_local_binding(db), "local market rotation not enabled")
         history = _archive(db, life, proof, _load(db, gate, expected_tip),
                            archive_limit=archive_limit)
         _require(history.cycles[-1].closed.proof.token == life.token, "rotation archive tail")
