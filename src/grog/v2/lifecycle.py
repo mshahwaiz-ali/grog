@@ -677,6 +677,31 @@ class Lifecycle:
                 calendar.known_until, list(calendar.active_events)]), now)
             return self._reduce(db, ctx, v, now)
 
+    def operator_closeout(self, proof: Proof, now: int) -> View:
+        """Latch synthetic entry veto and request only known cancellation/reduction."""
+        _uint("operator clock", now)
+        with self.gate._transaction() as db:
+            ctx = self._open(db)
+            v, _ = self._rebuild(db, ctx)
+            _require(read_profile(db) is not None and not v.unknown and not v.breach,
+                     "unconfirmed operator exposure")
+            if v.watermark:
+                self._check_proof(db, v, proof)
+            else:
+                _require(type(proof) is Proof and v.phase == "SUBMITTED"
+                         and not v.position
+                         and all(getattr(v, k) == getattr(proof, k)
+                                 for k in Proof.__annotations__), "unconfirmed operator entry")
+            last = db.execute("SELECT max(at) FROM quotes").fetchone()[0]
+            clock, halted = db.execute("SELECT clock,halted FROM control").fetchone()
+            _require(now >= max(clock, last or 0, v.at), "operator timer regression")
+            if not halted:
+                db.execute("UPDATE control SET clock=?,halted=1", (now,))
+                self.gate._audit(db, "paper operator emergency halt", now)
+            elif v.pending or v.position:
+                db.execute("UPDATE control SET clock=?", (now,))
+            return self._reduce(db, ctx, v, now)
+
     def request_exit(self, proof: Proof, now: int, reason: str) -> View:
         """Schedule a synthetic close against a reconciled position, without filling."""
         _uint("exit clock", now)

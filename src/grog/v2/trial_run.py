@@ -49,7 +49,15 @@ from grog.v2.research import (
 )
 from grog.v2.risk import CarriedRisk, Gate, Snapshot, _require, carried_opening_bases, through_floor
 from grog.v2.strategy import Action, decide
-from grog.v2.trial_entry import check_epoch_window, open_first, s1_model, simulator_pin
+from grog.v2.trial_entry import (
+    PAPER_OPERATOR_CONTROL,
+    PAPER_OPERATOR_PROTOCOL,
+    check_epoch_window,
+    check_operator_control,
+    open_first,
+    s1_model,
+    simulator_pin,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +248,12 @@ def _validate_terminal(body, manifest, plan):
                             common_scored=scoring)
         _require(pin == pins["simulator"] and friction.case == body["stress"],
                  "terminal simulator")
+    if "operator_control" in body:
+        _require(body["operator_control"] == PAPER_OPERATOR_CONTROL
+                 and plan.protocol == PAPER_OPERATOR_PROTOCOL
+                 and body["schema"] == "checked-h1-result-v1"
+                 and manifest.phase.value == "FORWARD"
+                 and "common_scoring" not in body, "paper operator provenance")
     if "contract_expiry_ms" in body:
         at = body["contract_expiry_ms"]
         _require(type(at) is int and at == part.window.end, "expiry boundary")
@@ -712,6 +726,13 @@ def _trial_header(registry, attempt, expected_tip, record, gate, schema, options
     s1 = schema == "checked-s1-result-v1"
     repeat = s1 and options["repeat"]
     scoring = options.get("scoring_design")
+    operator_stop = options.get("_operator_stop")
+    check_operator_control(registry, operator_stop, checked=True,
+                           strategy=options.get("strategy"), scoring_design=scoring,
+                           event_calendar=event_calendar)
+    if operator_stop is not None:
+        _require(not s1 and manifest.phase.value == "FORWARD", "paper operator phase")
+        body["operator_control"] = PAPER_OPERATOR_CONTROL
     linked = options.get("_linked_scoring")
     _require("_alignment" not in options, "caller supplied alignment tracker")
     _require(linked is None or scoring is not None, "unbound linked scoring")

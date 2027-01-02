@@ -96,3 +96,19 @@ Commands (release-bound series run; retain stdout/stderr evidence independently)
 Use `--kind incident` only for a verified unresolved failed receipt. These examples depict a second-window interruption. Verify the exact retained pins and receipt outcome first. No automatic recovery from unknown or missing pins.
 
 Native candidate verification pending: Ruff touched Python files and `tests/v2/test_paper.py tests/v2/test_paper_series.py tests/v2/test_paper_control.py`. New checks: stop at genesis, at bound admission, after link; wrong plan/claim/predecessor/prefix refusal; unprepared interruption and incident containment; committed receipt recovery; prepared terminal recovery, no replay or suffix. Retain prior native evidence and five stashes. No full regression, external provider, real-money authority, cap change or G01 qualification.
+
+## P3a native result and P3b cooperative active-window control
+
+Owner-local `ce0ed02883b9b19b7d00b78e93d7634ee9edd516`: Ruff PASS, 16/16 focused P1–P3a tests passed in 7.52 s, clean main and unchanged ordered stash digest (owner command). Evidence: `~/data_drive/test-evidence/grog/p3.kDhqOl/pytest.log`. Original logs retained.
+
+P3b N04/N05/N06/N07/N08 candidate: separate `emergency-halt` from the existing boundary-only `halt`. A plan-pinned create-only emergency marker vetoes subsequent admissions and is polled cooperatively at verified receipt boundaries (including immediately before initial reservation and after a checked match/dispatch). A torn marker is also a veto. An already in-flight observation can finish; this is not a wall-clock emergency deadline, asynchronous broker cancellation, or proof of flatness. No external adapter or order route.
+
+The checked H1 paper-only protocol binds the optional operator control in the original claim. Scored research, other protocols, S1 and event-calendar execution cannot use this callback. Before the first reservation, an observed stop aborts the trial into durable failed containment. If a send is already committed, latch the existing risk store, preserve the reservation and protection, await known ACK, request cancellation/reduction only against independent matching proof, and reconcile using the existing fixture witness and later eligible quotes. Never create a synthetic close solely because a stop was requested. Unknown or unverified states fail closed; retain the original incident. A verified flat halted terminal carries actual money and blocks the suffix. The ordinary boundary halt behavior remains unchanged.
+
+Files: `lifecycle.py` adds a proof-checked operator closeout, `trial_entry.py` integrates a receipt-boundary veto and witness reduction, `trial_run.py` binds/validates the paper-only control in claim provenance, `paper_series.py` adds a durable emergency marker and status, `test_paper_control.py` updates its exact status assertion, `test_paper_emergency.py` adds focused predispatch, submitted-order and held-position tests. No provider, production, dependencies, strategy parameters, capacity or formal qualification changes. Native verification pending; run focused paper tests plus trial-entry/trial-run/lifecycle regression. In particular verify stop after dispatch and during exposure without manufactured cancellation/fill, preserve P3a recovery and admission behavior. Real process concurrency, delayed/absent post-stop quotes and unresolved operator incidents require further adversarial verification before P5. Independent reporting/checkpoint reconciliation remain P4.
+
+```sh
+.venv/bin/python -m grog.v2.paper_series emergency-halt "$RUN" --sha256 "$PIN"
+```
+
+This command confirms the durable request only. It does not assert cancellation, reduction, exposure or completion. Keep the original run and independently retain the resulting receipt and chain pins.

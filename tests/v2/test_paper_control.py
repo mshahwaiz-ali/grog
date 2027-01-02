@@ -51,7 +51,7 @@ def test_persistent_halt_stops_next_admission(tmp_path, when):
     assert paper_series.status(path, expected_sha256=pin) == dict(
         schema=paper_series.SCHEMA, mode="OFFLINE", qualified=False,
         external_entry_enabled=False, writer_active=False, halt_requested=True,
-        observed_admissions=count, planned_windows=3,
+        emergency_requested=False, observed_admissions=count, planned_windows=3,
         integrity_verified=False, exposure_verified=False)
     with pytest.raises(ValueError, match="new paper series directory"):
         _start(path, pin, [])

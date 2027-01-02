@@ -25,6 +25,28 @@ _SOFT_ROTATION = frozenset({
 })
 
 
+PAPER_OPERATOR_CONTROL = "paper-emergency-v1"
+PAPER_OPERATOR_PROTOCOL = _digest(["local-paper-fixture-v1", "nonqualifying-paper-series"])
+
+
+def check_operator_control(registry, callback, *, checked, strategy, scoring_design,
+                           event_calendar):
+    """Only the finite paper-series protocol may carry a cooperative operator veto."""
+    if callback is not None:
+        _require(callable(callback) and checked and strategy is not None
+                 and registry.plan.protocol == PAPER_OPERATOR_PROTOCOL
+                 and scoring_design is None and event_calendar is None,
+                 "paper-only operator control")
+
+
+def _operator_requested(callback):
+    if callback is None:
+        return False
+    requested = callback()
+    _require(type(requested) is bool, "invalid operator control")
+    return requested
+
+
 def s1_model(*, repeat, event_bound):
     mode = "repeat" if repeat else "first"
     return f"checked-s1-{mode}-event-v1" if event_bound else f"checked-s1-{mode}-v1"
@@ -113,7 +135,7 @@ class _Schedule:
     """Advance through observed receipts or an explicit contract deadline."""
 
     def __init__(self, age, trigger, expiry, statement, flatten, strategy, bracket,
-                 event_calendar=None):
+                 event_calendar=None, operator_stop=None):
         self.bracket = bracket
         self.strategy = strategy
         self.flatten = flatten if statement else None
@@ -125,9 +147,29 @@ class _Schedule:
         self.calendar_at = (event_calendar.next_change(trigger.stamp.available_at_ms)
                             if event_calendar is not None else None)
         self.calendar_due = None
+        self.operator_stop = operator_stop
+        self.operator_stopped = False
+
+    def operator_boundary(self, life, now):
+        if not self.operator_stopped and not _operator_requested(self.operator_stop):
+            return
+        witness = self.statement
+        _require(witness is not None, "checked operator statement")
+        first = not self.operator_stopped
+        self.operator_stopped = True
+        if not first and witness.proof.phase not in ("WORKING", "PARTIAL") and (
+                not witness.proof.position or witness.reduce_at is not None
+                or witness.triggered):
+            return
+        life.operator_closeout(witness.proof, now)
+        expected = witness.reduce(now)
+        if expected.proof.watermark:
+            life.reconcile(expected.proof)
+        self.statement = expected
 
     def before(self, life, q, *, duplicate=False):
         self.advance(life, q.stamp.received_time_ms)
+        self.operator_boundary(life, q.stamp.received_time_ms)
         if not duplicate:
             self.timeout = q.stamp.event_time_ms + self.age + 1
 
@@ -317,7 +359,8 @@ class _Remaining:
                     expected = expected.reduce(proposal.decision_ms)
                 actual = life.reconcile(expected.proof)
             self._schedule.statement = expected
-            return actual
+            self._schedule.operator_boundary(life, q.stamp.received_time_ms)
+            return life.view() if self._schedule.operator_stopped else actual
         except Exception:
             self._failed = True
             life.gate.halt("fixture reconciliation failed", q.stamp.received_time_ms)
@@ -372,8 +415,11 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 first_postclose_delay_ms=None,
                 snapshot: Snapshot, checked=False, repeat=False, lose_reply=False,
                 segments=None, _trace=None, archive_limit=None, event_calendar=None,
-                scoring_design=None, _alignment=None, _linked_scoring=None):
+                scoring_design=None, _alignment=None, _linked_scoring=None,
+                _operator_stop=None):
     """Consume the first actionable signal only. Never skip a failed reservation."""
+    check_operator_control(registry, _operator_stop, checked=checked, strategy=strategy,
+                           scoring_design=scoring_design, event_calendar=event_calendar)
     matches = [a.manifest for a in registry.view(expected_tip).attempts
                if a.manifest.key == attempt and a.outcome is None]
     s1 = strategy is None
@@ -461,6 +507,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
         schedule.expiry = order.expiry
         schedule.flatten = step.flatten_at if checked else None
         _require(schedule.calendar_due is None, "unresolved calendar cancellation")
+        schedule.operator_boundary(life, now)
         return life, rotated.history
 
     def active():
@@ -480,6 +527,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
             q = step.observation
             stamp = q.stamp
             now = stamp.received_time_ms
+            _require(not _operator_requested(_operator_stop), "paper operator stop before entry")
             if s1:
                 current = step.comparator
                 if not current.ready or not step.before_cutoff:
@@ -509,6 +557,7 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                               carried=carried)
             bound = replace(bound, evidence=_digest([attempt, profile.key, bound.evidence]))
             registry.view(expected_tip)
+            _require(not _operator_requested(_operator_stop), "paper operator stop before entry")
             bind_profile(gate, profile)
             with gate._checked(now, bound) as db:
                 token = gate._reserve(db, order, bound, now)
@@ -527,7 +576,8 @@ def open_first(registry, attempt, *, expected_tip, root, max_bytes, source, sess
                 gate.policy, friction, order, token, q, snapshot=snapshot)
                          if checked else None)
             schedule = _Schedule(age, q, order.expiry, statement, step.flatten_at, strategy,
-                                 profile.s1, event_calendar)
+                                 profile.s1, event_calendar, _operator_stop)
+            schedule.operator_boundary(life, now)
             remaining = _Remaining(schedule.stream(steps, active), rotate, schedule, active,
                                    source)
             try:

@@ -135,6 +135,34 @@ def halt(path, *, expected_sha256):
                 scope="subsequent window admissions", exposure_verified=False)
 
 
+def _emergency_present(control):
+    marker = control / "emergency.json"
+    return marker.exists() or marker.is_symlink()
+
+
+def _emergency_poll(path):
+    with _control(path) as control:
+        # A torn or malformed marker is a veto, never a reason to keep trading.
+        return _emergency_present(control)
+
+
+def emergency_halt(path, *, expected_sha256):
+    """Durably veto entries at verified receipt boundaries; never claim a fill."""
+    _control_plan(path, expected_sha256)
+    body = dict(schema="local-paper-emergency-v1", plan_sha256=expected_sha256,
+                reason="operator emergency halt")
+    with _control(path) as control:
+        marker = control / "emergency.json"
+        if _emergency_present(control):
+            _read_record(marker, paper._pin(body), 4096)
+        else:
+            _write_record(marker, _bytes(body))
+    return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
+                external_entry_enabled=False, halt_requested=True, emergency_requested=True,
+                scope="verified receipt boundaries and subsequent admissions",
+                exposure_verified=False)
+
+
 def status(path, *, expected_sha256):
     """Observe only writer/admission metadata; never infer current exposure."""
     body = _control_plan(path, expected_sha256)
@@ -144,11 +172,13 @@ def status(path, *, expected_sha256):
     except BlockingIOError:
         active = True
     with _control(path) as control:
-        stopped = _halt_present(control)
+        emergency = _emergency_present(control)
+        stopped = _halt_present(control) or emergency
         admitted = sum((control / f'admitted-{w["window"]}.json').exists()
                        for w in body["roster"])
     return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
                 external_entry_enabled=False, writer_active=active, halt_requested=stopped,
+                emergency_requested=emergency,
                 observed_admissions=admitted, planned_windows=len(body["roster"]),
                 integrity_verified=False, exposure_verified=False)
 
@@ -161,7 +191,7 @@ def _admission(expected_sha256, prior_tip, name):
 def _admit(path, expected_sha256, tip, name):
     # Serialize the stop/admission boundary, not the active protective reconciliation.
     with _control(path) as control:
-        if _halt_present(control):
+        if _halt_present(control) or _emergency_present(control):
             return False
         body = _admission(expected_sha256, tip, name)
         _write_record(control / f"admitted-{name}.json", _bytes(body))
@@ -241,7 +271,7 @@ def start(path, *, expected_sha256, announce):
                 expected_tip=registered, artifacts=artifacts, root=root,
                 max_bytes=len(data) + 1, source=source, sessions=sessions,
                 strategy=strategy, friction=friction, short_allowed=False, gate=gate,
-                ledger=ledger)
+                ledger=ledger, _operator_stop=lambda: _emergency_poll(path))
             previous = WindowEvidence(registry, manifest.key, receipt.tip, artifacts,
                                       gate, source, sessions)
             evidence[window["id"]] = previous
@@ -257,10 +287,12 @@ def start(path, *, expected_sha256, announce):
                     and len(receipts) == len(SCENARIOS))
         state = "COMPLETE" if complete else "STOPPED_AT_BOUNDARY" if stopped else "BLOCKED"
         with _control(path) as control:
-            halt_requested = _halt_present(control)
+            emergency_requested = _emergency_present(control)
+            halt_requested = _halt_present(control) or emergency_requested
         return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
                     external_entry_enabled=False, chain_tip=tip, state=state,
-                    halt_requested=halt_requested, receipts=receipts, report=report)
+                    halt_requested=halt_requested, emergency_requested=emergency_requested,
+                    receipts=receipts, report=report)
 
 
 def _original_item(path, setup, cash, registry_tip):
@@ -401,7 +433,8 @@ def _receipt_pins(values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("preflight", "start", "status", "halt", "resolve-claim", "recover-link"):
+    for action in ("preflight", "start", "status", "halt", "emergency-halt",
+                   "resolve-claim", "recover-link"):
         command = sub.add_parser(action, allow_abbrev=False)
         command.add_argument("path", type=Path)
         if action != "preflight":
@@ -427,6 +460,8 @@ def main():
             result = status(args.path, expected_sha256=args.sha256)
         elif args.action == "halt":
             result = halt(args.path, expected_sha256=args.sha256)
+        elif args.action == "emergency-halt":
+            result = emergency_halt(args.path, expected_sha256=args.sha256)
         else:
             options = dict(expected_sha256=args.sha256, prior_tip=args.prior_tip,
                            chain_tip=args.chain_tip, registry_tip=args.registry_tip,
