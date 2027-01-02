@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 
+from grog.v2.cycle_history import MAX_CYCLES
 from grog.v2.domain import (
     EventStamp,
     InstrumentGrid,
@@ -214,10 +215,13 @@ class IndicativeReplayOutcome:
     external_entry_enabled: bool = False
 
 
-def _run_body(model, economics, sessions, strategy, calendar, start_at, short_allowed):
+def _run_body(model, economics, sessions, strategy, calendar, start_at, short_allowed,
+              max_cycles):
     _require(type(model) is IndicativeReplay and type(economics) is HypotheticalEconomics
              and type(strategy) is Strategy and type(calendar) is EventCalendar
              and type(short_allowed) is bool, "indicative run configuration")
+    _require(type(max_cycles) is int and 1 <= max_cycles <= MAX_CYCLES,
+             "indicative cycle bound")
     model.verify_origin()
     policy = economics.policy
     contract = policy.book.contract
@@ -249,7 +253,7 @@ def _run_body(model, economics, sessions, strategy, calendar, start_at, short_al
         economics_sha256=model.economics_sha256, calendar_sha256=model.calendar_sha256,
         calendar=calendar.key, sessions=[asdict(s) for s in sessions],
         strategy=strategy.key, start_at=start_at, short_allowed=short_allowed,
-        max_cycles=1, release=release_identity(),
+        max_cycles=max_cycles, release=release_identity(),
     )
     if type(model.plan) is StreamModelPlan:
         body["sampling"] = "first-received-snapshot-per-source-second"
@@ -261,9 +265,11 @@ def _run_body(model, economics, sessions, strategy, calendar, start_at, short_al
 
 
 def preflight_replay(model, economics, sessions, strategy, calendar, *, start_at,
-                     short_allowed=False):
+                     short_allowed=False, max_cycles=1):
     """Read-only plan pin; no account creation or approval."""
-    body = _run_body(model, economics, sessions, strategy, calendar, start_at, short_allowed)
+    body = _run_body(
+        model, economics, sessions, strategy, calendar, start_at, short_allowed, max_cycles,
+    )
     return dict(body, run_sha256=sha256(_bytes(body)).hexdigest())
 
 
@@ -271,20 +277,55 @@ def _flat(state):
     return not (state.pending or state.position or state.unknown or state.breach)
 
 
-def _drive_active(cycle, clock, frames):
+def _stop_requested(callback):
+    if callback is None:
+        return False
+    requested = callback()
+    _require(type(requested) is bool, "indicative stop callback")
+    return requested
+
+
+def _flat_reason(cycle, state, clock):
+    if not _flat(state):
+        return None
+    if cycle._stop_requested:
+        return "operator or risk veto; reconciled flat"
+    if cycle.cycles >= cycle._max_cycles:
+        return "cycle limit reached; reconciled flat"
+    if clock.now_ms() >= cycle._session_end:
+        return "session complete; reconciled flat"
+    if not cycle._runtime.watchdog() or not cycle._source.journal.fresh(
+        max_age_ms=cycle._age,
+    ):
+        # No retroactive entry on the next quote after a health lapse.
+        return "observation freshness lost while flat"
+    return None
+
+
+def _drive_active(cycle, clock, frames, stop_requested):
     for frame in frames:
+        # Sample a veto before advancing to another matching opportunity.
+        # Closeout must be requested at the last processed logical time,
+        # never as if an already observed later price had caused the request.
+        if not cycle._stop_requested and _stop_requested(stop_requested):
+            state = cycle.request_close()
+            if cycle.fault is not None:
+                return "CONTAINED", cycle.fault, None
+            if _flat(state):
+                return "COMPLETED", "operator stop; reconciled flat", cycle.finish()
         clock.advance_to(frame.quote.stamp.received_time_ms)
-        # Advance scheduled obligations before a later matching opportunity.
         state = cycle.tick()
         if cycle.fault is not None:
             return "CONTAINED", cycle.fault, None
-        if _flat(state):
-            return "COMPLETED", "flat before next observation", cycle.finish()
+        reason = _flat_reason(cycle, state, clock)
+        if reason is not None:
+            return "COMPLETED", reason, cycle.finish()
         state = cycle.observe(*frame.delivery)
         if cycle.fault is not None:
             return "CONTAINED", cycle.fault, None
-        if _flat(state):
-            return "COMPLETED", "reconciled flat cycle", cycle.finish()
+        reason = _flat_reason(cycle, state, clock)
+        if reason is not None:
+            return "COMPLETED", reason, cycle.finish()
     state = cycle.request_close()
     if cycle.fault is None and _flat(state):
         return "COMPLETED", "flat at capture exhaustion", cycle.finish()
@@ -293,9 +334,10 @@ def _drive_active(cycle, clock, frames):
 
 def start_replay(
     path: Path, model, economics, sessions, strategy, calendar, *,
-    start_at, expected_run_sha256, arm, announce, short_allowed=False,
+    start_at, expected_run_sha256, arm, announce, short_allowed=False, max_cycles=1,
+    stop_requested=None,
 ):
-    """One create-only replay; autonomously select the first risk-eligible entry.
+    """One create-only replay of a bounded same-session cumulative account.
 
     Logical time advances only in the existing StepClock/scheduler. This is
     historical modeled replay, never live observations or a wall-clock service.
@@ -303,7 +345,11 @@ def start_replay(
     Exceptions retain all existing artifacts and the cycle's containment path.
     """
     _require(arm is True and callable(announce), "explicit indicative arm and pin announcer")
-    body = _run_body(model, economics, sessions, strategy, calendar, start_at, short_allowed)
+    _require(stop_requested is None or callable(stop_requested), "indicative stop callback")
+    _require(not _stop_requested(stop_requested), "indicative replay stopped before arm")
+    body = _run_body(
+        model, economics, sessions, strategy, calendar, start_at, short_allowed, max_cycles,
+    )
     _require(sha256(_bytes(body)).hexdigest() == expected_run_sha256, "indicative run pin")
     _require(isinstance(path, Path) and not path.exists() and not path.is_symlink(),
              "new indicative run directory required")
@@ -330,6 +376,9 @@ def start_replay(
     )
     status, reason, result = "IDLE", "no admitted entry in retained capture", None
     for i, frame in enumerate(model.frames):
+        if _stop_requested(stop_requested):
+            status, reason = "STOPPED", "operator stop before first entry"
+            break
         clock.advance_to(frame.quote.stamp.received_time_ms)
         decision = runtime.observe(*frame.delivery, frame.mode)
         if decision.proposal is None or decision.proposal.action is not Action.ENTER:
@@ -339,10 +388,16 @@ def start_replay(
             continue
         announce(dict(event="before-indicative-arm", mode=body["mode"],
                       run_sha256=expected_run_sha256, preview_sha256=preview.evidence))
+        if _stop_requested(stop_requested):
+            status, reason = "STOPPED", "operator stop before first entry"
+            break
         with open_local_cycle(
-            runtime, economics, ledger, expected_preview=preview.evidence, arm=arm,
+            runtime, economics, ledger, expected_preview=preview.evidence,
+            arm=arm, max_cycles=max_cycles,
         ) as cycle:
-            status, reason, result = _drive_active(cycle, clock, model.frames[i + 1:])
+            status, reason, result = _drive_active(
+                cycle, clock, model.frames[i + 1:], stop_requested,
+            )
         break
     model.verify_origin()
     tip = journal.verify()

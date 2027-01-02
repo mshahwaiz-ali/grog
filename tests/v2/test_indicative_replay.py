@@ -11,6 +11,7 @@ import pytest
 
 from grog.v2.accounting import Book
 from grog.v2.boundary import Contract, Manifest, Session
+from grog.v2.cycle_history import MAX_CYCLES, read_history
 from grog.v2.domain import StreamRole, _digest
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar
@@ -26,7 +27,7 @@ from grog.v2.market_operations import inspect_local, recover_local_publication
 from grog.v2.market_review import EVIDENCE, SCHEMA
 from grog.v2.market_supervisor import StepClock
 from grog.v2.paired_operator import _bytes
-from grog.v2.risk import Policy
+from grog.v2.risk import Gate, Policy
 from grog.v2.strategy import HOUR, Rule, SessionWindow, Strategy
 
 BASE = 1798800000000
@@ -42,7 +43,7 @@ def _raw(at, bid):
     )).encode()
 
 
-def capture_segment(tmp_path, label, points, start, end, clock):
+def capture_segment(tmp_path, label, points, start, end, clock, *, age=10000):
     plan_dir = tmp_path / (label + "-plan")
     plan_dir.mkdir()
     pins = {}
@@ -56,7 +57,7 @@ def capture_segment(tmp_path, label, points, start, end, clock):
             schema=SCHEMA, source_sha256=_digest(REF.stream.record()),
             grid_sha256=REF.grid.fingerprint, role="REFERENCE", first_source_sequence=0,
             start_ms=start, end_ms=end, min_rows=len(points), max_gap_ms=HOUR + 1,
-            max_age_ms=10000, max_spread_ticks=10, evidence=pins,
+            max_age_ms=age, max_spread_ticks=10, evidence=pins,
         ),
     )
     raw = _bytes(body)
@@ -77,33 +78,46 @@ def capture_segment(tmp_path, label, points, start, end, clock):
 
 
 def setup(tmp_path, scenario="stop", *, segmented=False):
-    end = BASE + 101 * HOUR
+    series = scenario == "series"
+    # Sparse synthetic series fixture only: no real quote may be assumed fresh for an hour.
+    age = HOUR + 1 if series else 10000
+    health = age if series else 8000
+    end = BASE + (102 if series else 101) * HOUR
     points = [
         (BASE + i * HOUR, 100 if scenario == "idle" else 110 if i >= 99 else 100 + i % 2)
         for i in range(101)
     ]
     if scenario != "idle" or segmented:
         points.append((BASE + 100 * HOUR + 2000, 110 if scenario != "idle" else 100))
-    if scenario == "stop":
+    if scenario in ("stop", "series"):
         points.append((BASE + 100 * HOUR + 4000, 100))
+    if series:
+        points.extend((
+            (BASE + 100 * HOUR + 8000, 130),
+            (BASE + 101 * HOUR, 130),
+            (BASE + 101 * HOUR + 2000, 130),
+            (BASE + 101 * HOUR + 4000, 90),
+        ))
     sessions = (SessionWindow(BASE, end, end),)
     clock = StepClock()
     history = None
     if segmented:
         split, cutover = BASE + 50 * HOUR, BASE + 100 * HOUR
         segments = (
-            capture_segment(tmp_path, "history-1", points[:50], BASE, split, clock),
-            capture_segment(tmp_path, "history-2", points[50:100], split, cutover, clock),
+            capture_segment(tmp_path, "history-1", points[:50], BASE, split, clock, age=age),
+            capture_segment(tmp_path, "history-2", points[50:100], split, cutover, clock, age=age),
         )
-        history = WarmupHistory(segments, sessions, BASE, HOUR + 1, 10000, 1)
-        segment = capture_segment(tmp_path, "capture", points[100:], cutover, end, clock)
+        history = WarmupHistory(segments, sessions, BASE, HOUR + 1, age, 1)
+        segment = capture_segment(
+            tmp_path, "capture", points[100:], cutover, end, clock, age=age,
+        )
         first_current = 1
     else:
-        segment = capture_segment(tmp_path, "capture", points, BASE, end, clock)
+        segment = capture_segment(tmp_path, "capture", points, BASE, end, clock, age=age)
         first_current = 101
     model = IndicativeReplay(
         segment.directory, segment.plan, segment.model_sha256, segment.seal_sha256,
-        first_current, 10000, 8000, history=history,
+        first_current, age, health, history=history,
     )
     contract = Contract(
         model.policy.grid, "LOCAL-INDICATIVE-TEST", "USD", "USD", Decimal(1),
@@ -113,21 +127,21 @@ def setup(tmp_path, scenario="stop", *, segmented=False):
     )
     book = Book(contract, model.key, Decimal(100000), Decimal(".01"), Decimal(25), 10)
     economics = HypotheticalEconomics(
-        Policy(book, 8000, 10, 400, 0, 10),
-        Friction(Stress.BASE, 250, 8000, 0, 1, 1), model.economics_sha256,
+        Policy(book, health, 10, 400, 0, 10),
+        Friction(Stress.BASE, 250, health, 0, 1, 1), model.economics_sha256,
     )
     calendar = EventCalendar((CalendarCoverage(BASE, end, 0),), ())
     return model, economics, sessions, Strategy(Rule.S2), calendar
 
 
-def run(tmp_path, scenario="stop", *, segmented=False):
+def run(tmp_path, scenario="stop", *, segmented=False, max_cycles=1):
     args = setup(tmp_path, scenario, segmented=segmented)
-    plan = preflight_replay(*args, start_at=BASE)
+    plan = preflight_replay(*args, start_at=BASE, max_cycles=max_cycles)
     announced = []
     path = tmp_path / "run"
     outcome = start_replay(
         path, *args, start_at=BASE, expected_run_sha256=plan["run_sha256"],
-        arm=True, announce=announced.append,
+        arm=True, announce=announced.append, max_cycles=max_cycles,
     )
     return path, args, outcome, announced
 
@@ -325,3 +339,107 @@ def test_history_rejects_monotonic_domain_reset(tmp_path):
     )
     with pytest.raises(ValueError, match="history (monotonic clock regression|clock divergence)"):
         history.fold(active)
+
+
+def test_cumulative_indicative_cycles_preserve_cash_and_archive(tmp_path):
+    path, args, outcome, announced = run(
+        tmp_path, "series", segmented=True, max_cycles=2,
+    )
+    assert outcome.status == "COMPLETED" and outcome.consumed == 7
+    result = outcome.result
+    assert result is not None and result.cycles == 2 and result.archive_tip is not None
+    assert result.mode == "INDICATIVE_MODEL" and not result.qualified
+    assert result.proof.cash == Fraction(499868, 5)
+    source, ledger = status(path, args)
+    gate = Gate(ledger.with_suffix(".grogrisk"), args[1].policy)
+    archive = read_history(gate, expected_tip=result.archive_tip)
+    assert len(archive.cycles) == 2 and archive.cash == result.proof.cash
+    first, second = archive.cycles
+    assert first.closed.proof.cash == Fraction(499949, 5)
+    assert second.closed.snapshot.equity == int(first.closed.proof.cash * 100)
+    assert len(archive.facts) == 4 and len({f.identity for f in archive.facts}) == 4
+    assert gate.status().attempts == 2 and gate.status().reserved == 0
+    assert read(ledger, args[1].policy.book, expected_tip=result.ledger_tip).rows[-1].cash == (
+        result.proof.cash
+    )
+    before = ledger.read_bytes()
+    assert recover_local_publication(source, ledger).archive_tip == result.archive_tip
+    assert ledger.read_bytes() == before
+    assert len(announced) == 2
+
+
+def test_cycle_limit_pinned_and_checked_before_writes(tmp_path):
+    args = setup(tmp_path)
+    single = preflight_replay(*args, start_at=BASE)
+    double = preflight_replay(*args, start_at=BASE, max_cycles=2)
+    assert single["max_cycles"] == 1 and double["max_cycles"] == 2
+    assert single["run_sha256"] != double["run_sha256"]
+    for bound in (0, True, MAX_CYCLES + 1):
+        with pytest.raises(ValueError, match="indicative cycle bound"):
+            preflight_replay(*args, start_at=BASE, max_cycles=bound)
+    path = tmp_path / "run"
+    with pytest.raises(ValueError, match="indicative run pin"):
+        start_replay(
+            path, *args, start_at=BASE, expected_run_sha256=single["run_sha256"],
+            arm=True, announce=lambda _: None, max_cycles=2,
+        )
+    assert not path.exists()
+
+
+def test_stop_veto_after_preview_does_not_reserve(tmp_path):
+    args = setup(tmp_path)
+    plan = preflight_replay(*args, start_at=BASE, max_cycles=2)
+    stopped = False
+
+    def announce(row):
+        nonlocal stopped
+        if row["event"] == "before-indicative-arm":
+            stopped = True
+
+    path = tmp_path / "run"
+    result = start_replay(
+        path, *args, start_at=BASE, expected_run_sha256=plan["run_sha256"],
+        arm=True, announce=announce, max_cycles=2, stop_requested=lambda: stopped,
+    )
+    assert result.status == "STOPPED" and result.consumed == 101 and result.result is None
+    assert not (path / "account.grogrisk").exists()
+    assert not read(path / "account.grogledger", args[1].policy.book).rows
+
+
+def test_stop_veto_while_exposed_prevents_rotation(tmp_path):
+    args = setup(tmp_path, "series")
+    plan = preflight_replay(*args, start_at=BASE, max_cycles=2)
+    announced = False
+    checks = 0
+
+    def announce(row):
+        nonlocal announced
+        if row["event"] == "before-indicative-arm":
+            announced = True
+
+    def stop_requested():
+        nonlocal checks
+        if announced:
+            checks += 1
+        # Final pre-arm check, then before first fill, then veto before the stop quote.
+        return checks >= 3
+
+    path = tmp_path / "run"
+    outcome = start_replay(
+        path, *args, start_at=BASE, expected_run_sha256=plan["run_sha256"],
+        arm=True, announce=announce, max_cycles=2, stop_requested=stop_requested,
+    )
+    assert outcome.status == "COMPLETED" and outcome.consumed == 103
+    assert outcome.result is not None and outcome.result.cycles == 1
+    source, ledger = status(path, args)
+    observed = inspect_local(source, ledger)
+    assert observed.halted and observed.attempts == 1 and observed.position == 0
+    assert observed.reserved == 0 and observed.publication == "COMPLETED"
+
+
+def test_two_cycle_plan_finishes_single_cycle_at_eof(tmp_path):
+    path, args, outcome, _ = run(tmp_path, max_cycles=2)
+    assert outcome.status == "COMPLETED" and outcome.result.cycles == 1
+    assert outcome.result.archive_tip is not None and outcome.consumed == 103
+    source, ledger = status(path, args)
+    assert inspect_local(source, ledger).attempts == 1
