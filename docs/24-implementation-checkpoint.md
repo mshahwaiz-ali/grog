@@ -1297,3 +1297,7 @@ See [37](37-local-paper-engine.md). Explicit bounded local series (single cycle 
 ### M3a candidate — prepared terminal publication and operator recovery
 
 Owner console at f18db012: **296/296 PASS** in 96.25s, targeted Ruff PASS, clean main and five stashes retained; evidence `~/data_drive/test-evidence/grog/m2c.qm5s6Ob2`. M2b2–M2c focused gate satisfied. See [37](37-local-paper-engine.md). M3a adds read-only local operator inspection, independent durable halt and lease-scoped interrupted-run containment, sealed terminal preparation and exact idempotent flat-publication repair. Never reconstruct independent evidence or restart trading. M3a native checks pending; M3b scheduled runtime/backpressure/drain and M4 authorized market source remain open. Formal acceptance 8/15; real-money HOLD.
+
+### M3b candidate — bounded scheduled local runtime
+
+See [37](37-local-paper-engine.md). Added an explicitly armed single-owner LOCAL_TEST supervisor with bounded validated inbox, monotonic pacing, independently scheduled no-quote checks, overrun/overload containment, bounded operator/EOF/runtime closeout drain and prepared flat publication. Existing M2 risk/OMS and M3a recovery reused. M3a/M3b consolidated native checks pending; independent process watchdog, actual clock/OS qualification and authorized market-data UAT not established. No provider or broker route, no rearm. Formal 8/15; real-money HOLD.

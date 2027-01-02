@@ -7,7 +7,7 @@ from fractions import Fraction
 import pytest
 
 from grog.domain.ids import sha256_hex
-from grog.v2 import market_terminal
+from grog.v2 import market_supervisor, market_terminal
 from grog.v2.accounting import Book
 from grog.v2.boundary import Contract, Manifest, Session
 from grog.v2.cycle_history import read_history
@@ -24,6 +24,7 @@ from grog.v2.event_calendar import CalendarCoverage, EventCalendar
 from grog.v2.ledger import create_empty, read
 from grog.v2.lifecycle import Lifecycle
 from grog.v2.market_admission import HypotheticalEconomics, checked_current, preview_first_entry
+from grog.v2.market_binding import LocalMarketSource
 from grog.v2.market_cycle import open_local_cycle
 from grog.v2.market_decisions import MarketDecisions
 from grog.v2.market_ingress import (
@@ -38,6 +39,12 @@ from grog.v2.market_operations import (
     inspect_local,
     operator_halt_local,
     recover_local_publication,
+)
+from grog.v2.market_supervisor import (
+    LocalInbox,
+    StepClock,
+    SupervisorLimits,
+    run_local_supervisor,
 )
 from grog.v2.risk import Gate, Policy
 from grog.v2.strategy import HOUR, Action, Bar, DecisionFeatures, Rule, SessionWindow, Strategy
@@ -57,9 +64,9 @@ class Clock:
 
 def fixture(
     tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None, complete=False,
-    max_age=100,
+    max_age=100, silence=50, clock=None,
 ):
-    clock = Clock()
+    clock = clock if clock is not None else Clock()
     sessions = sessions or (SessionWindow(0, 102 * HOUR, 102 * HOUR),)
     schedule = EventCalendar(
         (CalendarCoverage(0, sessions[-1].end, 0),) if calendar else (), (),
@@ -75,7 +82,7 @@ def fixture(
     policy = MarketPolicy(
         SourceStream("local", "test", role), grid,
         Evidence(EvidenceClass.LOCAL_TEST, "a" * 64, "b" * 64),
-        1, max_age, 50, 200,
+        1, max_age, silence, 200,
     )
     journal = MarketJournal.create(
         tmp_path / "test.grogmarket", policy, clock, clock.elapsed_ms,
@@ -87,11 +94,16 @@ def fixture(
 
 def observation(
     runtime, clock, seq, event, price=100, *, depth=2, receipt=None, source=None, available=True,
+    advance=True,
 ):
     raw = f"{seq}:{event}:{price}:{depth}".encode()
     p = runtime.journal.policy
     received = event + 1 if receipt is None else receipt
-    clock.wall = received
+    if advance:
+        if type(clock) is StepClock:
+            clock.advance_to(received)
+        else:
+            clock.wall = received
     quote = QuoteEvent(
         EventStamp(
             p.stream, str(seq), event, received, seq, sha256_hex(raw),
@@ -234,9 +246,11 @@ def test_missing_source_availability_blocks_decisions(tmp_path):
 
 def opening_fixture(
     tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1, sessions=None, age=10,
+    silence=50, clock=None,
 ):
     runtime, clock, sessions, _ = fixture(
         tmp_path, complete=True, role=role, sessions=sessions, max_age=max(100, age),
+        silence=silence, clock=clock,
     )
     contract = Contract(
         runtime.journal.policy.grid, "LOCAL-PAPER-TEST", "USD", "USD", Decimal(1),
@@ -753,3 +767,212 @@ def test_local_terminal_tampered_plan_cannot_publish(tmp_path, monkeypatch):
         recover_local_publication(source, ledger)
     assert gate.status().halted and gate.status().attempts == 1
     assert not read(ledger, economics.policy.book).rows
+
+
+class SupervisorPace:
+    """Inject elapsed wall pacing only; the actual financial step clock remains original."""
+
+    def __init__(self, monkeypatch, on_wait=None):
+        self.ns = 0
+        self.on_wait = on_wait
+        monkeypatch.setattr(market_supervisor, "monotonic_ns", lambda: self.ns)
+        monkeypatch.setattr(LocalInbox, "_wait", self.wait)
+
+    def wait(self, snapshot, milliseconds):
+        self.ns += milliseconds * 1_000_000
+        if self.on_wait is not None:
+            self.on_wait(self.ns // 1_000_000)
+
+
+def scheduled(inbox, runtime, clock, seq, offset, price=110):
+    inbox.offer(*observation(
+        runtime, clock, seq, 100 * HOUR + offset, price, advance=False,
+    ))
+
+
+def supervisor_fixture(tmp_path, *, age=100):
+    return opening_fixture(tmp_path, clock=StepClock(), age=age, silence=100)
+
+
+def run_supervisor(runtime, clock, economics, ledger, inbox, *, limits=None, arm=True):
+    return run_local_supervisor(
+        runtime, economics, ledger, clock, inbox,
+        expected_preview=preview_first_entry(runtime, economics, ledger).evidence,
+        arm=arm, limits=limits or SupervisorLimits(2, 10, 40, 8),
+    )
+
+
+def test_supervisor_scheduled_autonomous_execution_and_timer(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 102, 4)
+    scheduled(inbox, runtime, clock, 103, 8, preview.stop - 1)
+    # A completed bounded series must not silently match the next accepted frame.
+    scheduled(inbox, runtime, clock, 104, 12)
+    inbox.seal()
+    SupervisorPace(monkeypatch)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.reason == "flat session complete" and result.result is not None
+    assert result.processed == 2 and result.remaining == 1 and result.timer_ticks > 0
+    assert result.max_observed_lag_ms == 0 and not result.qualified
+    assert result.result.receipt_sequence == 103
+    assert runtime.journal.verify().sequence == 103
+    assert inbox.remaining()[0].sequence == 104
+    assert read(ledger, economics.policy.book, expected_tip=result.result.ledger_tip).rows
+    with pytest.raises(ValueError, match="closed"):
+        scheduled(inbox, runtime, clock, 105, 14)
+
+
+def test_supervisor_no_quote_independent_timeout(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path, age=10)
+    inbox = LocalInbox()
+    SupervisorPace(monkeypatch)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.result is None and result.processed == 0
+    assert result.timer_ticks > 1 and "freshness" in result.reason
+    status = inspect_local(LocalMarketSource(runtime.journal, economics), ledger)
+    assert status.halted and status.attempts == 1
+    assert status.position == 0 and status.reserved > 0
+    assert not read(ledger, economics.policy.book).rows
+
+
+def test_supervisor_operator_closeout_drains_later_quotes(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 102, 4)
+    scheduled(inbox, runtime, clock, 103, 12)
+    SupervisorPace(monkeypatch, lambda at: inbox.request_stop() if at >= 6 else None)
+    outcome = run_supervisor(
+        runtime, clock, economics, ledger, inbox, limits=SupervisorLimits(2, 10, 40, 20),
+    )
+    assert outcome.result is not None and outcome.reason == "operator stop"
+    assert outcome.processed == 2 and outcome.result.proof.position == 0
+    status = inspect_local(LocalMarketSource(runtime.journal, economics), ledger)
+    assert status.halted and status.publication == "COMPLETED"
+
+
+def test_supervisor_eof_never_invents_flatness(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 102, 4)
+    inbox.seal()
+    SupervisorPace(monkeypatch)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.result is None and result.reason == "local shutdown drain expired"
+    status = inspect_local(LocalMarketSource(runtime.journal, economics), ledger)
+    assert status.halted and status.position == status.protected == 2
+    assert status.reserved > 0 and not read(ledger, economics.policy.book).rows
+
+
+def test_supervisor_overflow_before_arm_preserves_accepted_input(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox(capacity=1)
+    scheduled(inbox, runtime, clock, 102, 4)
+    with pytest.raises(ValueError, match="overflow"):
+        scheduled(inbox, runtime, clock, 103, 8)
+    SupervisorPace(monkeypatch)
+    with pytest.raises(ValueError, match="not armable"):
+        run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert len(inbox.remaining()) == 1
+    assert not ledger.with_suffix(".grogrisk").exists()
+
+
+def test_supervisor_overflow_while_exposed_contains(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox(capacity=1)
+    scheduled(inbox, runtime, clock, 102, 4)
+
+    def overflow(at):
+        if at >= 6:
+            scheduled(inbox, runtime, clock, 103, 12)
+            with pytest.raises(ValueError, match="overflow"):
+                scheduled(inbox, runtime, clock, 104, 14)
+
+    SupervisorPace(monkeypatch, overflow)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.result is None and "overflow" in result.reason
+    assert result.processed == 1 and result.remaining == 1
+    status = inspect_local(LocalMarketSource(runtime.journal, economics), ledger)
+    assert status.halted and status.position == status.protected == 2
+    assert runtime.journal.verify().sequence == 102
+
+
+def test_supervisor_late_arrival_never_backdates(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+
+    def late(at):
+        if at >= 6:
+            scheduled(inbox, runtime, clock, 102, 2)
+
+    SupervisorPace(monkeypatch, late)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.result is None and result.reason == "local input missed scheduled receipt"
+    assert result.remaining == 1 and result.processed == 0
+    assert runtime.journal.verify().sequence == 101
+
+
+def test_supervisor_overrun_and_unarmed_preflight(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    pace = SupervisorPace(monkeypatch)
+    with pytest.raises(ValueError, match="explicit local paper arm"):
+        run_supervisor(runtime, clock, economics, ledger, inbox, arm=False)
+    assert not ledger.with_suffix(".grogrisk").exists()
+    pace.on_wait = lambda at: setattr(pace, "ns", pace.ns + 20_000_000)
+    result = run_supervisor(runtime, clock, economics, ledger, inbox)
+    assert result.result is None and result.reason == "local supervisor timer overrun"
+    assert runtime.journal.verify().sequence == 101
+
+
+def test_supervisor_refuses_wrong_clock_and_excessive_poll(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path, age=10)
+    inbox = LocalInbox()
+    SupervisorPace(monkeypatch)
+    with pytest.raises(ValueError, match="original virtual step clock"):
+        run_supervisor(runtime, StepClock(), economics, ledger, inbox)
+    with pytest.raises(ValueError, match="timing exceeds health bound"):
+        run_supervisor(
+            runtime, clock, economics, ledger, inbox, limits=SupervisorLimits(11, 10, 40, 8),
+        )
+    assert not ledger.with_suffix(".grogrisk").exists()
+
+
+def test_supervisor_runtime_limit_closes_within_drain(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 102, 4)
+    scheduled(inbox, runtime, clock, 103, 16)
+    SupervisorPace(monkeypatch)
+    outcome = run_supervisor(
+        runtime, clock, economics, ledger, inbox, limits=SupervisorLimits(2, 10, 10, 12),
+    )
+    assert outcome.reason == "runtime limit" and outcome.result is not None
+    assert outcome.processed == 2 and outcome.result.proof.position == 0
+    assert inspect_local(LocalMarketSource(runtime.journal, economics), ledger).halted
+
+
+def test_supervisor_initial_gap_and_sealed_empty_refuse_arm(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 103, 4)
+    SupervisorPace(monkeypatch)
+    with pytest.raises(ValueError, match="initial receipt"):
+        run_supervisor(runtime, clock, economics, ledger, inbox)
+    empty = LocalInbox()
+    empty.seal()
+    with pytest.raises(ValueError, match="empty and sealed"):
+        run_supervisor(runtime, clock, economics, ledger, empty)
+    assert not ledger.with_suffix(".grogrisk").exists()
+
+
+def test_supervisor_inbox_sequence_fault_retains_original(tmp_path):
+    runtime, clock, _, _, _ = supervisor_fixture(tmp_path)
+    inbox = LocalInbox()
+    scheduled(inbox, runtime, clock, 102, 4)
+    with pytest.raises(ValueError, match="order or sequence"):
+        scheduled(inbox, runtime, clock, 104, 8)
+    assert [item.sequence for item in inbox.remaining()] == [102]
+    with pytest.raises(ValueError, match="faulted"):
+        scheduled(inbox, runtime, clock, 103, 8)
