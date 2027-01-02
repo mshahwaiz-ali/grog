@@ -14,15 +14,18 @@ def _start(path, scenario="breakout"):
 
 def test_preflight_no_writes_and_wrong_pin_refused(tmp_path):
     path = tmp_path / "paper"
+    # The autouse isolated_home fixture has already created tmp_path/home.
+    before = set(tmp_path.rglob("*"))
     first = paper.preflight(path, "breakout")
     assert first == paper.preflight(path, "breakout")
     assert not first["qualified"] and not first["external_entry_enabled"]
-    assert not list(tmp_path.iterdir())
+    assert set(tmp_path.rglob("*")) == before
     with pytest.raises(ValueError, match="plan digest mismatch"):
         paper.start(path, "breakout", expected_sha256="0" * 64, announce=lambda _: None)
     assert not path.exists()
     with pytest.raises(ValueError, match="synthetic scenario"):
         paper.preflight(path, "live")
+    assert set(tmp_path.rglob("*")) == before
 
 
 def test_breakout_fill_receipt_and_duplicate_refusal(tmp_path):

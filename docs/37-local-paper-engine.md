@@ -41,3 +41,9 @@ Recovery, only for a verified stopped run and independently retained `before-rep
 5. P5: consolidated isolated paper UAT and disposition. External feed/demo and funded qualifications stay independent and blocked until their existing gates pass.
 
 P1 candidate has no acceptance decision and does not modify existing canonical evidence or source. Preserve all five stashes. Do not install provider software, connect accounts, change caps, open a holdout, or contact venues under this scope.
+
+## P1 native verification — 2 January 2027
+
+Owner-local `73c7ded13c5d3f021da90db46132ad1d6db06390`: touched-file Ruff PASS; 4 passed, 1 failed in 1.26 s. The four passing tests cover breakout with one reconciled round trip, quiet/no invented fills, duplicate start refusal, exact prepared recovery and unfinished claim containment. The preflight test failed at its initial empty-directory assumption: `tests/conftest.py::isolated_home` is autouse and creates `tmp_path/home` before the test. The original failed run remains evidence. No indication of a launcher-created directory in that failure, but later assertions in that test were not reached.
+
+Correction: capture the pre-existing recursive path set before preflight, require it unchanged after preflight and after rejected requests, retain the independent plan-digest rejection and invalid scenario assertions. No runtime changes, no removal of test isolation, no risk or qualification changes. Repeat only touched-file Ruff and the five P1 tests in a new scratch directory. P1 acceptance remains pending until native verification is reported.
