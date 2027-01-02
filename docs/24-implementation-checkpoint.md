@@ -1357,3 +1357,7 @@ Owner-local `2ffff68cc996a0c58c58e0abd5340d4b5b94bdb9`: Ruff PASS, **28/28 acqui
 ### I4a source comparison and evidence gate — 2027-01-02
 
 [37](37-local-paper-engine.md) records fresh primary-document screening of Biquote, FXCM data-only services, Dukascopy historical exports, Twelve Data and ForexFeed. Biquote remains the first conditional indicative reference candidate; FXCM is the next data-only inquiry, not a qualified fallback. Twelve Data has conflicting streaming bid/ask documentation; Dukascopy automated retention rights unresolved. No provider qualified, no new adapter, no account or subscription, no contact or quote acquisition. I4b requires original rights/identity/calendar/clock/schema evidence; I4c bounded supervised sample and strict model review; I4d warmup and operational paper UAT only after source-specific gates. Preserve I3c2 28/28 native evidence, existing market/risk admission and all external/funded restrictions. Formal 8/15; real-money HOLD.
+
+### I4b1 supervised acquisition evidence inspection — candidate (2027-01-02)
+
+[37](37-local-paper-engine.md) records the additive read-only complete-attempt inspector and tamper-refusal fixtures. Native targeted verification pending. Original I3c2 28/28 evidence remains valid at its original revision. Provider correspondence on hold; no quote acquisition, external orders, credentials or source admission. Rights/schema remain unresolved. Formal 8/15; real-money HOLD.
