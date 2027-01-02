@@ -1293,3 +1293,7 @@ Owner console at 1c0b761: consolidated M1–M2b1 native 357/357 PASS in 22.42s, 
 ### M2c candidate — bounded same-session cumulative paper account
 
 See [37](37-local-paper-engine.md). Explicit bounded local series (single cycle default) with actual source-bound causal rotation through existing Gate/Lifecycle/archive, carried cash/bases/peak and independent statement/mark reconciliation. Original research routes still require their synthetic Manifest and reject local-bound stores. Cumulative terminal ledger and archive pins; fail-closed interruption, no automatic recovery or cross-session reset. M2b2/M2c focused native verification pending, no additional formal acceptance; 8/15 and real-money HOLD.
+
+### M3a candidate — prepared terminal publication and operator recovery
+
+Owner console at f18db012: **296/296 PASS** in 96.25s, targeted Ruff PASS, clean main and five stashes retained; evidence `~/data_drive/test-evidence/grog/m2c.qm5s6Ob2`. M2b2–M2c focused gate satisfied. See [37](37-local-paper-engine.md). M3a adds read-only local operator inspection, independent durable halt and lease-scoped interrupted-run containment, sealed terminal preparation and exact idempotent flat-publication repair. Never reconstruct independent evidence or restart trading. M3a native checks pending; M3b scheduled runtime/backpressure/drain and M4 authorized market source remain open. Formal acceptance 8/15; real-money HOLD.

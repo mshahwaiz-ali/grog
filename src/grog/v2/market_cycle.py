@@ -6,15 +6,13 @@ No external source, order transport, automatic restart, session reset or funded 
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from fractions import Fraction
 from pathlib import Path
 
-from grog.domain.ids import canonical_json
 from grog.v2.cycle_history import MAX_CYCLES, _load, archive_cycle, genesis
 from grog.v2.domain import _digest, _uint
 from grog.v2.execution_profile import bind_profile
 from grog.v2.fixture_statement import FixtureStatement
-from grog.v2.ledger import append, read
+from grog.v2.ledger import read
 from grog.v2.lifecycle import Lifecycle, Proof
 from grog.v2.management import supervise
 from grog.v2.marked_statement import MarkedStatement, verify_bound_marks
@@ -27,6 +25,7 @@ from grog.v2.market_binding import (
 )
 from grog.v2.market_ingress import DeliveryMode
 from grog.v2.market_rotation import rotate_local_cycle
+from grog.v2.market_terminal import prepare_terminal, publish_prepared
 from grog.v2.risk import Gate, _require
 from grog.v2.session import lease
 from grog.v2.strategy import Action
@@ -256,54 +255,32 @@ class LocalPaperCycle:
                  and not state.breach, "local cycle not flat")
         try:
             now = self._sample()
-            seq, chain = self._verify_source()
+            self._verify_source()
             gate = self._life.gate
             book = gate.policy.book
             proof = self._schedule.statement.proof
-            closed = self._life.closed_cycle(proof)
+            self._life.closed_cycle(proof)
             marks = self._marks.verify(gate)
             bound = verify_bound_marks(gate)
             _require(bound["count"] == marks["count"], "local mark count mismatch")
             _opening(self._ledger, book, self._identity)
-            facts = closed.facts
             archive_tip = None
             if self._max_cycles > 1:
                 archive = archive_cycle(self._life, proof, expected_tip=self._archive_tip)
                 _require(len(archive.cycles) == self._cycles and archive.cash == proof.cash,
                          "local closing archive mismatch")
-                facts = archive.facts
                 archive_tip = archive.tip
-            if facts:
-                history = append(self._ledger, book, facts, expected_tip=book.scope)
-            else:
-                history = read(self._ledger, book, expected_tip=book.scope)
-            verified = read(self._ledger, book, expected_tip=history.tip)
-            _require(file_identity(self._ledger) == self._identity
-                     and not verified.blocked, "local closing ledger")
-            if verified.rows:
-                row = verified.rows[-1]
-                _require(not row.position and not row.margin and row.cash == proof.cash,
-                         "local closing cash mismatch")
-            else:
-                _require(not facts and proof.cash == Fraction(book.initial),
-                         "local opening cash mismatch")
+            prepared = prepare_terminal(
+                self._life, self._source, self._ledger, proof, marks, bound,
+                cycles=self._cycles, archive=archive_tip, now=now,
+            )
+            published = publish_prepared(gate, self._source, self._ledger)
+            _require(published == prepared, "local terminal publication changed")
             result = LocalPaperResult(
-                proof, verified.tip, seq, chain, marks["tip"],
+                proof, published.ledger_tip, published.receipt_sequence,
+                published.receipt_chain, published.marks_tip,
                 cycles=self._cycles, archive_tip=archive_tip,
             )
-            with gate._transaction() as db:
-                _require(verify_local_tip(db, self._source, self._life.token, self._ledger)
-                         == (seq, chain), "local terminal source changed")
-                terminal = [
-                    "local-paper-terminal-v1", proof.token, proof.tip, verified.tip,
-                    seq, chain, marks["tip"], str(proof.cash),
-                ]
-                if archive_tip is not None:
-                    _require(_load(db, gate, archive_tip).cash == proof.cash,
-                             "local closing archive changed")
-                    terminal[0] = "local-paper-terminal-v2"
-                    terminal.extend([self._cycles, archive_tip])
-                gate._audit(db, canonical_json(terminal), now)
             self._result = result
             return result
         except Exception:

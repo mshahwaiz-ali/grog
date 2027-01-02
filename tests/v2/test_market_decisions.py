@@ -7,6 +7,7 @@ from fractions import Fraction
 import pytest
 
 from grog.domain.ids import sha256_hex
+from grog.v2 import market_terminal
 from grog.v2.accounting import Book
 from grog.v2.boundary import Contract, Manifest, Session
 from grog.v2.cycle_history import read_history
@@ -31,6 +32,12 @@ from grog.v2.market_ingress import (
     EvidenceClass,
     MarketJournal,
     MarketPolicy,
+)
+from grog.v2.market_operations import (
+    contain_interrupted_local,
+    inspect_local,
+    operator_halt_local,
+    recover_local_publication,
 )
 from grog.v2.risk import Gate, Policy
 from grog.v2.strategy import HOUR, Action, Bar, DecisionFeatures, Rule, SessionWindow, Strategy
@@ -624,3 +631,125 @@ def test_local_series_invalid_bound_no_claim(tmp_path, bound):
         with cycle_context(runtime, economics, ledger, max_cycles=bound):
             pytest.fail("invalid series bound")
     assert not ledger.with_suffix(".grogrisk").exists()
+
+
+def test_local_operator_inspection_and_halt(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        filled = cycle_delivery(cycle, runtime, clock, 102, 4)
+        assert filled.position == 2
+        source = cycle._source
+        risk_before = cycle.risk_path.read_bytes()
+        ledger_before = ledger.read_bytes()
+        market_before = runtime.journal.path.read_bytes()
+        status = inspect_local(source, ledger)
+        assert status.position == status.protected == 2
+        assert status.source_tip_matches and status.attempts == 1
+        assert status.publication == "UNPREPARED" and not status.qualified
+        assert cycle.risk_path.read_bytes() == risk_before
+        assert ledger.read_bytes() == ledger_before
+        assert runtime.journal.path.read_bytes() == market_before
+        with pytest.raises(BlockingIOError):
+            contain_interrupted_local(source, ledger)
+        operator_halt_local(source, ledger)
+        stopped = inspect_local(source, ledger)
+        assert stopped.halted and stopped.position == 2
+        assert cycle.tick().reduce_at == clock.wall
+        flat = cycle_delivery(cycle, runtime, clock, 103, 8)
+        assert not flat.position
+        result = cycle.finish()
+        status = inspect_local(source, ledger)
+        assert status.publication == "COMPLETED"
+        assert status.ledger_tip == result.ledger_tip and status.halted
+
+
+@pytest.mark.parametrize("commit_first", [False, True])
+def test_local_terminal_recovers_only_original_prepared_facts(tmp_path, monkeypatch, commit_first):
+    runtime, clock, economics, ledger, _ = series_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    original_append = market_terminal.append
+
+    def interrupted(*args, **kwargs):
+        if commit_first:
+            original_append(*args, **kwargs)
+        raise RuntimeError("terminal publication interrupted")
+
+    with cycle_context(runtime, economics, ledger, max_cycles=2) as cycle:
+        first_flat(cycle, runtime, clock, preview.stop)
+        second_signal(cycle, runtime, clock)
+        stop = cycle._schedule.statement.order.stop
+        assert cycle_delivery(cycle, runtime, clock, 106, HOUR + 4, 130).position == 2
+        flat = cycle_delivery(cycle, runtime, clock, 107, HOUR + 5, stop - 1)
+        assert not flat.position
+        source, path = cycle._source, cycle.risk_path
+        monkeypatch.setattr(market_terminal, "append", interrupted)
+        with pytest.raises(RuntimeError, match="terminal publication interrupted"):
+            cycle.finish()
+        assert cycle.fault
+    status = inspect_local(source, ledger)
+    assert status.halted and status.attempts == 2 and status.reserved == 0
+    assert status.publication == (
+        "LEDGER_PUBLISHED_AUDIT_PENDING" if commit_first else "PREPARED"
+    )
+    monkeypatch.setattr(market_terminal, "append", original_append)
+    result = recover_local_publication(source, ledger)
+    assert result.cycles == 2 and result.proof.cash == flat.cash
+    assert read(ledger, economics.policy.book, expected_tip=result.ledger_tip).rows[-1].cash == (
+        flat.cash
+    )
+    status = inspect_local(source, ledger)
+    assert status.publication == "COMPLETED" and status.halted
+    assert status.attempts == 2 and status.reserved == 0
+    original = (path.read_bytes(), ledger.read_bytes(), runtime.journal.path.read_bytes())
+    assert recover_local_publication(source, ledger) == result
+    assert original == (path.read_bytes(), ledger.read_bytes(), runtime.journal.path.read_bytes())
+
+
+def test_local_recovery_refuses_missing_independent_preparation(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        assert cycle_delivery(cycle, runtime, clock, 102, 4).position == 2
+        source, path = cycle._source, cycle.risk_path
+    status = contain_interrupted_local(source, ledger)
+    assert status.halted and status.position == 2
+    assert status.publication == "RECONCILIATION_REQUIRED" and status.reserved > 0
+    with pytest.raises(ValueError, match="no independently prepared local terminal"):
+        recover_local_publication(source, ledger)
+    assert Gate(path, economics.policy).status().attempts == 1
+    assert not read(ledger, economics.policy.book).rows
+
+
+def test_local_terminal_rejects_tampered_earlier_receipt(tmp_path):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    with cycle_context(runtime, economics, ledger) as cycle:
+        first_flat(cycle, runtime, clock, preview.stop)
+        gate = Gate(cycle.risk_path, economics.policy)
+        with gate._transaction() as db:
+            db.execute("UPDATE quotes SET digest=? WHERE seq=101", ("f" * 64,))
+        with pytest.raises(ValueError, match="local receipt history mismatch"):
+            cycle.finish()
+        assert cycle.fault and gate.status().halted
+        assert not read(ledger, economics.policy.book).rows
+
+
+def test_local_terminal_tampered_plan_cannot_publish(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = opening_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError("terminal publication interrupted")
+
+    with cycle_context(runtime, economics, ledger) as cycle:
+        first_flat(cycle, runtime, clock, preview.stop)
+        monkeypatch.setattr(market_terminal, "append", interrupted)
+        with pytest.raises(RuntimeError, match="terminal publication interrupted"):
+            cycle.finish()
+        source, path = cycle._source, cycle.risk_path
+    gate = Gate(path, economics.policy)
+    with gate._transaction() as db:
+        db.execute("UPDATE local_terminal SET seal=?", ("f" * 64,))
+    with pytest.raises(ValueError, match="local terminal seal"):
+        recover_local_publication(source, ledger)
+    assert gate.status().halted and gate.status().attempts == 1
+    assert not read(ledger, economics.policy.book).rows
