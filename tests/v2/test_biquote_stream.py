@@ -364,7 +364,10 @@ def supervised_fixture(tmp_path, monkeypatch):
     return root, output, pin, socket
 
 
-def test_supervised_acquisition_rechecks_original_child_transcript(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fault", [
+    None, "outcome-pin", "launch", "plan", "transcript", "extra-file", "missing-outcome",
+])
+def test_supervised_acquisition_rechecks_original_child_transcript(tmp_path, monkeypatch, fault):
     root, output, pin, socket = supervised_fixture(tmp_path, monkeypatch)
     preview = supervisor.preflight(root, expected_sha256=pin)
     assert preview["rights_review_required"] and not output.exists()
@@ -393,6 +396,46 @@ def test_supervised_acquisition_rechecks_original_child_transcript(tmp_path, mon
         output / "plan" / "stream-plan.json"
     ).read_bytes()
 
+    outcome_pin = report["outcome_sha256"]
+    if fault == "outcome-pin":
+        outcome_pin = "a" * 64
+    elif fault == "launch":
+        (output / "launch.json").write_bytes(launch + b"\n")
+    elif fault == "plan":
+        (output / "plan" / "rights.evidence").write_bytes(b"changed")
+    elif fault == "transcript":
+        raw = output / "transcript" / "raw-0001.jsonl"
+        raw.write_bytes(raw.read_bytes() + b"\n")
+    elif fault == "extra-file":
+        (output / "unexpected").write_bytes(b"not part of the attempt")
+    elif fault == "missing-outcome":
+        (output / "outcome.json").unlink()
+
+    before = {p.relative_to(output): p.read_bytes()
+              for p in output.rglob("*") if p.is_file()}
+    if fault is None:
+        checked = supervisor.inspect_attempt(
+            output, expected_sha256=pin, outcome_sha256=outcome_pin,
+        )
+        assert checked["attempt_linkage_pass"] is True
+        assert checked["transcript"]["transport_linkage_pass"] is True
+        assert not checked["qualified"] and not checked["external_entry_enabled"]
+    else:
+        with pytest.raises(ValueError, match={
+            "outcome-pin": "record digest",
+            "launch": "record digest",
+            "plan": "stream evidence digest",
+            "transcript": "stream raw digest",
+            "extra-file": "unexpected or incomplete supervision files",
+            "missing-outcome": "unexpected or incomplete supervision files",
+        }[fault]):
+            supervisor.inspect_attempt(
+                output, expected_sha256=pin, outcome_sha256=outcome_pin,
+            )
+    assert len(commands) == 1
+    assert {p.relative_to(output): p.read_bytes()
+            for p in output.rglob("*") if p.is_file()} == before
+
 
 def test_supervisor_timeout_keeps_partial_transcript_and_refuses_repeat(tmp_path, monkeypatch):
     root, output, pin, socket = supervised_fixture(tmp_path, monkeypatch)
@@ -411,6 +454,10 @@ def test_supervisor_timeout_keeps_partial_transcript_and_refuses_repeat(tmp_path
     assert report["status"] == "TIMED_OUT" and report["stream_seal_sha256"] is None
     assert report["child_returncode"] is None and not report["qualified"]
     assert (output / "transcript" / "raw-0001.jsonl").read_bytes() == b"interrupted"
+    with pytest.raises(ValueError, match="supervision outcome not completed"):
+        supervisor.inspect_attempt(
+            output, expected_sha256=pin, outcome_sha256=report["outcome_sha256"],
+        )
     with pytest.raises(ValueError, match="new supervision directory"):
         supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
     assert len(calls) == 1
