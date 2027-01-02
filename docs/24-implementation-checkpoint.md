@@ -1273,3 +1273,7 @@ Owner-local `cb031b1b6af8ca352cb6a2000eacbc05a1f2319b`: Ruff PASS; 193 focused i
 ### M1 candidate — provider-independent local observation custody
 
 See the M1 candidate entry in [37](37-local-paper-engine.md). New separate observation journal and focused tests, no external acquisition or execution route. Source candidate; native Ruff/pytest pending. P1–P5 remains 193/193 verified on its original revision; formal acceptance remains 8/15 and all external/funded gates unchanged. M2 depends on M1 verification and a causal incremental feature/simulation integration, not a relaxation of the research manifest.
+
+### M2a candidate — incremental observation-to-decision path
+
+See [37](37-local-paper-engine.md), M2a. Added incremental H1 projection using the M1 original cursor, existing exact features and pure strategy, as-of calendar/depth/reference vetoes, replay fence and callable no-quote health latch. Source-only diagnostic proposals; no new financial or order authority. M1 and M2a native focused verification pending. M2b (authenticated paper simulation/risk/OMS, scheduled watchdog) and M3/M4 remain open. P1–P5 original 193 PASS evidence and 8/15 formal acceptance unchanged; real-money HOLD.
