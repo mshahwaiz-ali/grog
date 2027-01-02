@@ -1361,3 +1361,7 @@ Owner-local `2ffff68cc996a0c58c58e0abd5340d4b5b94bdb9`: Ruff PASS, **28/28 acqui
 ### I4b1 supervised acquisition evidence inspection — candidate (2027-01-02)
 
 [37](37-local-paper-engine.md) records the additive read-only complete-attempt inspector and tamper-refusal fixtures. Native targeted verification pending. Original I3c2 28/28 evidence remains valid at its original revision. Provider correspondence on hold; no quote acquisition, external orders, credentials or source admission. Rights/schema remain unresolved. Formal 8/15; real-money HOLD.
+
+### I4b1 native verified — 2027-01-02
+
+Owner-local `7267b066e91518f7ed7bf2a971299c3d10c134ad`: Ruff PASS, **34/34 focused acquisition and inspection tests PASS in 1.85s**, clean main. Evidence `~/data_drive/test-evidence/grog/i4b1.9gzbSyku` (owner terminal report; original logs not independently retrieved). See [37](37-local-paper-engine.md). Bounded acquisition evidence reinspection verified. No further synthetic repetition or speculative adapters needed for this milestone. I4b source evidence remains the dependency for I4c actual capture and I4d operational UAT. Provider correspondence on hold. Formal 8/15; V0 open; G01 draft; funded HOLD.
