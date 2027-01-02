@@ -62,16 +62,18 @@ def write_manifest(path, body):
 
 
 def test_clean_sample_never_grants_runtime_permission(tmp_path):
-    pin, body = setup(tmp_path)
-    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
-    report = assess_sample(tmp_path, expected_sha256=pin)
+    sample = tmp_path / "sample"
+    sample.mkdir()
+    pin, body = setup(sample)
+    before = {p.name: p.read_bytes() for p in sample.iterdir()}
+    report = assess_sample(sample, expected_sha256=pin)
     assert report["quality_pass"] and report["rows"] == report["unique_events"] == 3
     assert report["max_internal_gap_ms"] == 10 and report["max_observed_age_ms"] == 1
     assert report["max_spread_ticks"] == 1 and not report["faults"]
     assert report["evidence_files_verified"] == list(EVIDENCE)
     assert not report["qualified"] and not report["rights_verified"]
     assert not report["mapping_verified"] and not report["external_entry_enabled"]
-    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    assert {p.name: p.read_bytes() for p in sample.iterdir()} == before
     q, _ = fixture_rows()[0]
     with pytest.raises(ValueError, match="external observation admission"):
         MarketPolicy(q.stamp.stream, q.grid,
