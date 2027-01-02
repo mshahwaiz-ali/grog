@@ -112,3 +112,22 @@ Files: `lifecycle.py` adds a proof-checked operator closeout, `trial_entry.py` i
 ```
 
 This command confirms the durable request only. It does not assert cancellation, reduction, exposure or completion. Keep the original run and independently retain the resulting receipt and chain pins.
+
+## P3b native result and P4 authenticated inspection candidate
+
+Owner-local `7eaa516a32e89b523d240c8432cf71408d36f01a`: V2/touched paper Ruff PASS, 141/141 focused paper/trial-entry/trial-run/lifecycle tests passed in 37.70 s. Clean main and unchanged ordered stash digest verified by the owner command. Evidence: `~/data_drive/test-evidence/grog/p3b.7momQd/pytest.log`. P3b cooperative emergency behavior has native fixture evidence, not real-time or broker qualification.
+
+P4 (N03/N07/N08 offline integration; N11/N12 qualification unchanged) adds `src/grog/v2/paper_report.py`, extends the series CLI and adds `tests/v2/test_paper_report.py`. It uses the independent plan, current chain and exact linked receipt tips retained outside the affected run. Reconstruct original policies and manifests, check admission order, bind each completed/failed receipt to original stores, independently verify original financial flows and marked drawdown via the existing continuous report. Reconstruct feature/calendar/latency opportunity coverage from the original completed development bytes in bounded temporary scratch; verify failed input bytes without replaying orders. The statement lists only authenticated flat terminals (opening/closing/gross/fees/net/submitted/trips/unfilled). Verify the recorded incident-store digest but never assert flat exposure or invent incident cash. Distinguish open binding, admission before binding, incomplete run, stopped prefix, retained incident and verified complete. Missing/changed evidence and SQLite recovery-required stores fail closed. No writes to the run by inspection; existing SQLite readers acquire locks, and the coverage calculation creates disposable scratch outside the run. Exact same release/runtime required; do not reinterpret older runs using changed release hashes.
+
+An explicit read-only checkpoint reconciliation verifies exactly one already-linked terminal/incident beyond the independently retained previous chain tip and receipts. It requires the new independently retained chain and terminal registry tips; returns the reconstructed checkpoint pins, not an automatically trusted latest state. No automatic continuation, rearm, claim resolution, or link mutation. Retain the output outside the run. An open/unbound child still requires explicit recovery investigation; the inspector never infers current exposure. No external venue, performance endorsement, real-money authority or formal gate change.
+
+```sh
+.venv/bin/python -m grog.v2.paper_series inspect "$RUN" --sha256 "$PIN" \
+    --chain-tip "$CHAIN" --receipt-tip "epoch-01=$FIRST_TERMINAL"
+# Supply every linked receipt tip (omit all for genesis).
+.venv/bin/python -m grog.v2.paper_series reconcile-checkpoint "$RUN" --sha256 "$PIN" \
+    --prior-tip "$PRIOR" --chain-tip "$AFTER" --terminal-tip "$SECOND_TERMINAL" \
+    --receipt-tip "epoch-01=$FIRST_TERMINAL"
+```
+
+P4 native candidate verification pending. Run touched-file Ruff and paper tests; additionally exercise the existing continuous/window performance, account-chain and eligibility suites. Check exact statement oracle, no original byte changes, active-writer refusal, tampered receipt/input/risk/admission refusal, interrupted and unbound admission states, incident store preservation, one-link checkpoint reconstruction without replay. Remaining P5 must exercise actual separate-process controls, delayed/absent post-stop observations and consolidated end-to-end paper operator UAT. Preserve earlier evidence and stashes; do not reopen G01 or rerun a full repository regression for this small reporting integration alone.

@@ -434,16 +434,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="action", required=True)
     for action in ("preflight", "start", "status", "halt", "emergency-halt",
-                   "resolve-claim", "recover-link"):
+                   "resolve-claim", "recover-link", "inspect", "reconcile-checkpoint"):
         command = sub.add_parser(action, allow_abbrev=False)
         command.add_argument("path", type=Path)
         if action != "preflight":
             command.add_argument("--sha256", required=True)
-        if action in ("resolve-claim", "recover-link"):
+        if action in ("resolve-claim", "recover-link", "reconcile-checkpoint"):
             command.add_argument("--prior-tip", required=True)
+        if action in ("resolve-claim", "recover-link", "inspect", "reconcile-checkpoint"):
             command.add_argument("--chain-tip", required=True)
-            command.add_argument("--registry-tip", required=True)
             command.add_argument("--receipt-tip", action="append", default=[])
+        if action in ("resolve-claim", "recover-link"):
+            command.add_argument("--registry-tip", required=True)
+        if action == "reconcile-checkpoint":
+            command.add_argument("--terminal-tip", required=True)
         if action == "resolve-claim":
             command.add_argument("--claim-sha256", required=True)
         if action == "recover-link":
@@ -462,6 +466,16 @@ def main():
             result = halt(args.path, expected_sha256=args.sha256)
         elif args.action == "emergency-halt":
             result = emergency_halt(args.path, expected_sha256=args.sha256)
+        elif args.action in ("inspect", "reconcile-checkpoint"):
+            from grog.v2.paper_report import inspect_series, reconcile_checkpoint
+
+            options = dict(expected_sha256=args.sha256, chain_tip=args.chain_tip,
+                           receipt_tips=_receipt_pins(args.receipt_tip))
+            if args.action == "inspect":
+                result = inspect_series(args.path, **options)
+            else:
+                result = reconcile_checkpoint(args.path, **options, prior_tip=args.prior_tip,
+                                              terminal_tip=args.terminal_tip)
         else:
             options = dict(expected_sha256=args.sha256, prior_tip=args.prior_tip,
                            chain_tip=args.chain_tip, registry_tip=args.registry_tip,
