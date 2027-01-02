@@ -1305,3 +1305,7 @@ See [37](37-local-paper-engine.md). Added an explicitly armed single-owner LOCAL
 ### M3c candidate — standalone pinned local-market launch and operator CLI
 
 See [37](37-local-paper-engine.md) and [17](17-operations.md). New `python -m grog.v2.market_cli` preflight/start/status/halt/contain/recover command set, create-only input/release pins, explicit LOCAL_TEST arm, two bounded generated scenarios, cooperative signal closeout, original recovery APIs and focused tests. No legacy CLI replacement, live feed, service installation or auto-restart. M3a–M3c native focused gate and actual OS pacing smoke pending. Formal acceptance 8/15; real-money HOLD.
+
+### M3 verified; M4a candidate — read-only source sample assessment
+
+Owner-local `1e79f16`: Ruff PASS, **88/88 PASS** in 76.37s and both OS-paced local launch scenarios matched expected terminal/containment behavior. Evidence `~/data_drive/test-evidence/grog/m3.P6peTJjt` retained; see [37](37-local-paper-engine.md). M1–M3 bounded engineering verified. M4a adds read-only original quote/evidence review with pinned source/grid/quality constraints; no external admission. Native M4a tests and actual authorized sample remain outstanding. No source permission inferred from public data availability. Formal 8/15, real-money HOLD.
