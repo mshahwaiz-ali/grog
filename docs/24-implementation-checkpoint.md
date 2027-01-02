@@ -1261,3 +1261,7 @@ Checked inventory from 5cf3f5a passed 18 focused tests. See [31](31-b3a.md) for 
 Frozen S1 order boundary from 2021734 passed 113 related tests. See [31](31-b3a.md). Registered S1 controller still open.
 
 First registered S1 cycle from f4c9f7a verified separately plus 63 related tests. No repeat or ranking claim. See [31](31-b3a.md).
+
+## Demo-first isolated paper engineering — 2027-01-02
+
+See [37](37-local-paper-engine.md) for P1–P4 native evidence and the P5 consolidated synthetic CLI/process UAT candidate. Last reported native main `b59097b51bc679ff41a58d7fc25767f65be511d9`: Ruff clean, 61 focused tests passed; prior active control regression 141 passed on `7eaa516a`. Original logs and five stashes preserved. P5 verification is pending. These additive paper exercises are outside the formal G01 freeze/scoring path. 8/15 accepted, B3a partial, V0 open, G01 draft and B3b–B7 blocked. No external or funded activation. Do not interpret finite synthetic windows as a live-price paper trading service.
