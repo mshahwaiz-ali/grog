@@ -20,6 +20,7 @@ from grog.v2.domain import (
     _uint,
 )
 from grog.v2.event_calendar import EventCalendar
+from grog.v2.indicative_history import HistoryProof, HistorySegment, WarmupHistory
 from grog.v2.indicative_model import IndicativePlan, IndicativeSeries, project_biquote
 from grog.v2.ledger import create_empty
 from grog.v2.market_admission import HypotheticalEconomics, preview_first_entry
@@ -66,6 +67,8 @@ class IndicativeReplay:
     first_current_sequence: int
     max_age_ms: int
     max_silence_ms: int
+    history: WarmupHistory | None = None
+    history_proof: HistoryProof | None = field(init=False)
     series: IndicativeSeries = field(init=False, repr=False)
     policy: MarketPolicy = field(init=False)
     frames: tuple[ModelFrame, ...] = field(init=False, repr=False)
@@ -92,10 +95,15 @@ class IndicativeReplay:
         )
         _require(evidence["calendar"] is not None and evidence["economics"] is not None,
                  "indicative calendar and economics records required")
+        history_proof = self._verify_history()
+        _require(history_proof is None or history_proof.active_tip == series.tip,
+                 "indicative history active binding")
+        object.__setattr__(self, "history_proof", history_proof)
         key = _digest([
             SCHEMA, series.tip, self.plan.key, self.capture_seal_sha256,
             self.first_current_sequence, self.max_age_ms, self.max_silence_ms,
             review["end_ms"],
+            *([history_proof.tip] if history_proof is not None else []),
         ])
         stream = SourceStream(MODEL_SOURCE_ID, key, StreamRole.MODELED)
         grid = InstrumentGrid(
@@ -143,9 +151,39 @@ class IndicativeReplay:
             capture_seal_sha256=self.capture_seal_sha256,
         )
 
+    def _active_segment(self):
+        return HistorySegment(
+            self.capture_directory, self.plan, self.expected_model_sha256,
+            self.capture_seal_sha256,
+        )
+
+    def _verify_history(self, consume=None):
+        if self.history is None:
+            return None
+        _require(type(self.history) is WarmupHistory, "indicative warmup history")
+        return self.history.fold(self._active_segment(), consume=consume)
+
     def verify_origin(self):
-        """Recheck the original retained bytes at launch, arm and publication."""
+        """Recheck retained original bytes at launch, arm and publication."""
         _require(self._original() == self.series, "indicative original capture changed")
+        _require(self._verify_history() == self.history_proof, "indicative history changed")
+
+    def warm_projection(self, projection):
+        """Rebuild from original history, without a matching receipt or intent."""
+        if self.history is None:
+            return 0
+        _require(not projection.started and projection.sessions == self.history.sessions
+                 and projection.starts[0] == self.history.start_at, "indicative history calendar")
+
+        def consume(sequence, observation):
+            projection.push_ticks(
+                observation.source_event_ms, observation.received_ms, sequence,
+                observation.bid_ticks,
+            )
+
+        proof = self._verify_history(consume=consume)
+        _require(proof == self.history_proof, "indicative history changed")
+        return proof.rows
 
     def check_frame(self, quote, raw, mode):
         seq = quote.stamp.arrival_sequence
@@ -184,10 +222,14 @@ def _run_body(model, economics, sessions, strategy, calendar, start_at, short_al
              == tuple((s.start, s.end) for s in contract.sessions),
              "indicative session calendar")
     _uint("indicative feature start", start_at)
-    _require(model.frames[0].quote.stamp.event_time_ms == start_at
-             and any(s.start <= start_at < s.end for s in sessions),
-             "indicative feature start coverage")
-    return dict(
+    if model.history is None:
+        _require(model.frames[0].quote.stamp.event_time_ms == start_at
+                 and any(s.start <= start_at < s.end for s in sessions),
+                 "indicative feature start coverage")
+    else:
+        _require(model.history.sessions == sessions and model.history.start_at == start_at,
+                 "indicative history calendar")
+    body = dict(
         schema=SCHEMA, mode=EvidenceClass.INDICATIVE_MODEL.value,
         qualified=False, external_entry_enabled=False, replay=model.key,
         model_sha256=model.plan.key, capture_plan_sha256=model.plan.capture_plan_sha256,
@@ -199,6 +241,10 @@ def _run_body(model, economics, sessions, strategy, calendar, start_at, short_al
         strategy=strategy.key, start_at=start_at, short_allowed=short_allowed,
         max_cycles=1, release=release_identity(),
     )
+    if model.history_proof is not None:
+        body["history"] = asdict(model.history_proof)
+        body["history_key"] = model.history.key
+    return body
 
 
 def preflight_replay(model, economics, sessions, strategy, calendar, *, start_at,
@@ -250,9 +296,11 @@ def start_replay(
              "new indicative run directory required")
     parent = _directory(path.parent)
     path = parent / path.name
-    _require(not path.is_relative_to(model.capture_directory)
-             and not model.capture_directory.is_relative_to(path),
-             "separate original capture and replay directories")
+    originals = [model.capture_directory]
+    if model.history is not None:
+        originals.extend(s.directory for s in model.history.segments)
+    _require(all(not path.is_relative_to(root) and not root.is_relative_to(path)
+                 for root in originals), "separate original capture and replay directories")
     path.mkdir(mode=0o700)
     _sync_directory(parent)
     _write_record(path / "plan.json", _bytes(body))

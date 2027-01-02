@@ -14,6 +14,7 @@ from grog.v2.boundary import Contract, Manifest, Session
 from grog.v2.domain import StreamRole, _digest
 from grog.v2.evaluation import Friction, Stress
 from grog.v2.event_calendar import CalendarCoverage, EventCalendar
+from grog.v2.indicative_history import HistorySegment, WarmupHistory
 from grog.v2.indicative_model import BiquoteReference, IndicativePlan, capture_biquote
 from grog.v2.indicative_replay import IndicativeReplay, preflight_replay, start_replay
 from grog.v2.ledger import read
@@ -41,51 +42,69 @@ def _raw(at, bid):
     )).encode()
 
 
-def setup(tmp_path, scenario="stop"):
-    plan_dir = tmp_path / "plan"
+def capture_segment(tmp_path, label, points, start, end, clock):
+    plan_dir = tmp_path / (label + "-plan")
     plan_dir.mkdir()
     pins = {}
     for name in EVIDENCE:
         data = f"TEST ONLY: {name}".encode()
         (plan_dir / (name + ".evidence")).write_bytes(data)
         pins[name] = sha256(data).hexdigest()
-    end = BASE + 101 * HOUR
-    points = [
-        (BASE + i * HOUR, 100 if scenario == "idle" else 110 if i >= 99 else 100 + i % 2)
-        for i in range(101)
-    ]
-    if scenario != "idle":
-        points.append((BASE + 100 * HOUR + 2000, 110))
-    if scenario == "stop":
-        points.append((BASE + 100 * HOUR + 4000, 100))
     body = dict(
         schema=PLAN_SCHEMA, clock_mode="INJECTED", max_rows=len(points), max_clock_drift_ms=1,
         review=dict(
             schema=SCHEMA, source_sha256=_digest(REF.stream.record()),
             grid_sha256=REF.grid.fingerprint, role="REFERENCE", first_source_sequence=0,
-            start_ms=BASE, end_ms=end, min_rows=len(points), max_gap_ms=HOUR + 1,
+            start_ms=start, end_ms=end, min_rows=len(points), max_gap_ms=HOUR + 1,
             max_age_ms=10000, max_spread_ticks=10, evidence=pins,
         ),
     )
     raw = _bytes(body)
     (plan_dir / "capture-plan.json").write_bytes(raw)
     plan = IndicativePlan(REF, sha256(raw).hexdigest(), 2, Decimal(1))
-    clock = StepClock()
 
     def frames():
         for at, price in points:
             clock.advance_to(at + 1)
             yield _raw(at, price)
 
-    capture = tmp_path / "capture"
+    capture = tmp_path / label
     seal = capture_biquote(
         plan_dir, capture, expected_sha256=plan.capture_plan_sha256,
         reference=REF, frames=frames(), clock=clock, monotonic_ms=clock.elapsed_ms,
     )
-    model = IndicativeReplay(
-        capture, plan, plan.key, seal["seal_sha256"], 101, 10000, 8000,
-    )
+    return HistorySegment(capture, plan, plan.key, seal["seal_sha256"])
+
+
+def setup(tmp_path, scenario="stop", *, segmented=False):
+    end = BASE + 101 * HOUR
+    points = [
+        (BASE + i * HOUR, 100 if scenario == "idle" else 110 if i >= 99 else 100 + i % 2)
+        for i in range(101)
+    ]
+    if scenario != "idle" or segmented:
+        points.append((BASE + 100 * HOUR + 2000, 110 if scenario != "idle" else 100))
+    if scenario == "stop":
+        points.append((BASE + 100 * HOUR + 4000, 100))
     sessions = (SessionWindow(BASE, end, end),)
+    clock = StepClock()
+    history = None
+    if segmented:
+        split, cutover = BASE + 50 * HOUR, BASE + 100 * HOUR
+        segments = (
+            capture_segment(tmp_path, "history-1", points[:50], BASE, split, clock),
+            capture_segment(tmp_path, "history-2", points[50:100], split, cutover, clock),
+        )
+        history = WarmupHistory(segments, sessions, BASE, HOUR + 1, 10000, 1)
+        segment = capture_segment(tmp_path, "capture", points[100:], cutover, end, clock)
+        first_current = 1
+    else:
+        segment = capture_segment(tmp_path, "capture", points, BASE, end, clock)
+        first_current = 101
+    model = IndicativeReplay(
+        segment.directory, segment.plan, segment.model_sha256, segment.seal_sha256,
+        first_current, 10000, 8000, history=history,
+    )
     contract = Contract(
         model.policy.grid, "LOCAL-INDICATIVE-TEST", "USD", "USD", Decimal(1),
         1, 10, 1, 10000, BASE, end, BASE,
@@ -101,8 +120,8 @@ def setup(tmp_path, scenario="stop"):
     return model, economics, sessions, Strategy(Rule.S2), calendar
 
 
-def run(tmp_path, scenario="stop"):
-    args = setup(tmp_path, scenario)
+def run(tmp_path, scenario="stop", *, segmented=False):
+    args = setup(tmp_path, scenario, segmented=segmented)
     plan = preflight_replay(*args, start_at=BASE)
     announced = []
     path = tmp_path / "run"
@@ -219,3 +238,90 @@ def test_run_pin_arm_and_original_custody_are_mandatory(tmp_path):
     with pytest.raises(ValueError, match="sample digest"):
         start_replay(path, *args, **kwargs)
     assert not path.exists()
+
+def test_segmented_history_executes_without_matching_warmup(tmp_path):
+    path, args, outcome, _ = run(tmp_path, segmented=True)
+    model = args[0]
+    assert model.history_proof.rows == 100 and model.history_proof.segments == 2
+    assert outcome.status == "COMPLETED" and outcome.consumed == 3
+    assert outcome.result is not None and outcome.result.proof.cash == Fraction(499949, 5)
+    source, ledger = status(path, args)
+    observed = inspect_local(source, ledger)
+    assert observed.publication == "COMPLETED" and observed.position == 0
+    assert source.journal.verify().sequence == 3
+    assert source.journal.policy.max_deliveries == 4
+    plan = preflight_replay(*args, start_at=BASE)
+    assert plan["history"]["rows"] == 100 and plan["history_key"] == model.history.key
+
+
+def test_segmented_history_refuses_missing_reordered_or_changed_prefix(tmp_path):
+    model, *_ = setup(tmp_path, segmented=True)
+    history = model.history
+    with pytest.raises(ValueError, match="history window discontinuity"):
+        replace(model, history=replace(history, segments=history.segments[1:]))
+    with pytest.raises(ValueError, match="history window discontinuity"):
+        replace(model, history=replace(history, segments=history.segments[::-1]))
+    with pytest.raises(ValueError, match="repeated history segment"):
+        replace(model, history=replace(history, segments=(history.segments[0],) * 2))
+    sample = history.segments[0].directory / "sample.jsonl"
+    sample.write_bytes(sample.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="sample digest"):
+        model.verify_origin()
+
+
+def test_history_allows_only_declared_closed_session_gap(tmp_path):
+    clock = StepClock()
+    first_end = BASE + 2 * HOUR
+    second_start, end = BASE + 3 * HOUR, BASE + 5 * HOUR
+    first = capture_segment(
+        tmp_path, "first", [(BASE, 100), (BASE + HOUR, 101)],
+        BASE, first_end, clock,
+    )
+    active = capture_segment(
+        tmp_path, "active", [(second_start, 102), (second_start + HOUR, 103)],
+        second_start, end, clock,
+    )
+    sessions = (SessionWindow(BASE, first_end, first_end),
+                SessionWindow(second_start, end, end))
+    history = WarmupHistory((first,), sessions, BASE, HOUR + 1, 10000, 1)
+    seen = []
+    proof = history.fold(active, consume=lambda seq, row: seen.append((seq, row.bid_ticks)))
+    assert seen == [(1, 100), (2, 101)] and proof.rows == 2
+    assert proof.last_event_ms == BASE + HOUR
+    with pytest.raises(ValueError, match="history window discontinuity"):
+        replace(history, sessions=(SessionWindow(BASE, end, end),)).fold(active)
+
+
+def test_history_rejects_cross_segment_observation_gap(tmp_path):
+    clock = StepClock()
+    boundary, end = BASE + 2 * HOUR, BASE + 5 * HOUR
+    first = capture_segment(
+        tmp_path, "first", [(BASE, 100), (BASE + HOUR, 101)],
+        BASE, boundary, clock,
+    )
+    active = capture_segment(
+        tmp_path, "active", [(BASE + 3 * HOUR, 102), (BASE + 4 * HOUR, 103)],
+        boundary, end, clock,
+    )
+    history = WarmupHistory(
+        (first,), (SessionWindow(BASE, end, end),), BASE, HOUR + 1, 10000, 1,
+    )
+    with pytest.raises(ValueError, match="history observation gap"):
+        history.fold(active)
+
+
+def test_history_rejects_monotonic_domain_reset(tmp_path):
+    boundary, end = BASE + 2 * HOUR, BASE + 4 * HOUR
+    first = capture_segment(
+        tmp_path, "first", [(BASE, 100), (BASE + HOUR, 101)],
+        BASE, boundary, StepClock(),
+    )
+    active = capture_segment(
+        tmp_path, "active", [(boundary, 102), (boundary + HOUR, 103)],
+        boundary, end, StepClock(BASE),
+    )
+    history = WarmupHistory(
+        (first,), (SessionWindow(BASE, end, end),), BASE, HOUR + 1, 10000, 1,
+    )
+    with pytest.raises(ValueError, match="history (monotonic clock regression|clock divergence)"):
+        history.fold(active)

@@ -1326,3 +1326,7 @@ See [37](37-local-paper-engine.md) and [V2-23](11-decisions.md). Additive biquot
 
 Add original-model-bound journal and create-only finite replay through existing simulated risk/OMS/independent ledger reconciliation. Separate MODELED/INDICATIVE_MODEL classification; no qualified-external or LOCAL_TEST retagging. Tests authored for fixture stop, idle, unresolved EOF, exact original source and recovery. Native execution pending. See [37](37-local-paper-engine.md); continuous multi-segment warm-up/custody, operational clock, source rights/sample, and actual market UAT remain outstanding. Formal 8/15; funded HOLD.
 
+### I2b segmented indicative warmup candidate — 2027-01-02
+
+Separate sealed multi-segment reference history from bounded active modeled receipts. Original ordered capture, evidence, session coverage and clock consistency checks; causal feature rebuild with history offset bound into replay identity; existing risk/OMS/ledger retained. Fixture tests authored for split 100-bar warmup, stop/reconciliation and adversarial segment boundaries. See [37](37-local-paper-engine.md). Consolidated native I1–I2b validation required before extending the operational path. Formal 8/15; funded HOLD.
+

@@ -162,7 +162,8 @@ def _entry_inputs(runtime, economics):
     frame = decision.frame
     intent = decision.proposal
     if (
-        frame.bar.scope != runtime.scope or frame.bar.seq != stamp.arrival_sequence
+        frame.bar.scope != runtime.scope
+        or frame.bar.seq != runtime.feature_sequence(stamp.arrival_sequence)
         or frame.bar.available != now or intent.decision_ms != now
         or intent != decide(
             runtime.strategy, frame, occupied=False, short_allowed=runtime.short_allowed,

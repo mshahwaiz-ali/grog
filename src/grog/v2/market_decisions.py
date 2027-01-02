@@ -71,15 +71,20 @@ class _Projection:
             return None
         return self.sessions[index]
 
-    def push(self, quote):
+    def push(self, quote, *, sequence_offset=0):
         stamp = quote.stamp
-        event = stamp.event_time_ms
+        return self.push_ticks(
+            stamp.event_time_ms, stamp.received_time_ms,
+            stamp.arrival_sequence + sequence_offset, quote.bid_ticks,
+        )
+
+    def push_ticks(self, event, receipt, sequence, price):
+        """Project already verified observations, not a financial receipt."""
         session = self.session_at(event)
         if session is None or event < self.starts[0]:
             raise ValueError("observation outside feature calendar")
         start = session.start + (event - session.start) // HOUR * HOUR
         full = start + HOUR <= session.end
-        price = quote.bid_ticks
         bar = self.open_bar
         if not self.started and event != self.starts[0]:
             raise ValueError("first observation must cover the configured bar start")
@@ -100,8 +105,8 @@ class _Projection:
         frame = None
         if bar is not None:
             frame = self.features.push(Bar(
-                self.scope, bar[0], bar[0] + HOUR, stamp.received_time_ms,
-                stamp.arrival_sequence, *bar[1:],
+                self.scope, bar[0], bar[0] + HOUR, receipt,
+                sequence, *bar[1:],
             ))
         self.index = index
         self.open_bar = [start, price, price, price, price, 1] if full else None
@@ -135,6 +140,8 @@ class MarketDecisions:
         self.short_allowed = short_allowed
         self.scope = _digest(["market-h1-v1", journal.policy.record()])
         self._projection = _Projection(self.scope, sessions, start_at)
+        self._feature_offset = (journal.model.warm_projection(self._projection)
+                                if journal.model is not None else 0)
         self._sequence = 0
         self._chain = GENESIS
         self._live_seen = False
@@ -162,6 +169,11 @@ class MarketDecisions:
     @property
     def sessions(self) -> tuple[SessionWindow, ...]:
         return self._projection.sessions
+
+    def feature_sequence(self, receipt_sequence):
+        """Feature watermark includes verified history, OMS receipts remain local."""
+        _uint("feature receipt sequence", receipt_sequence, 1)
+        return self._feature_offset + receipt_sequence
 
     def current_decision(self) -> ObservationDecision | None:
         """Return only the latest current in-process diagnostic, never a replay result."""
@@ -191,7 +203,7 @@ class MarketDecisions:
                 raise ValueError("missing source availability")
             if receipt.status == "historical" and receipt.mode is not DeliveryMode.CATCHUP:
                 raise ValueError("stale current observation")
-            frame = self._projection.push(receipt.quote)
+            frame = self._projection.push(receipt.quote, sequence_offset=self._feature_offset)
         self._sequence, self._chain = receipt.sequence, receipt.chain
         return frame
 
