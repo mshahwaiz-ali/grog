@@ -2,9 +2,23 @@
 
 2 January 2027 · Start here for each new chat. The [checkpoint](24-implementation-checkpoint.md) controls status. Use the [working register](36-gates-and-results.md) to see what is missing and [independent review](34-independent-r3c.md) to audit the last decision.
 
-**Aaj ka kaam:** pehle ek contract ki permission, data aur minimum trade ka hisaab verify karo. Saath mein G01 ki capacity ka decision tayyar karo. Abhi historical study run nahi karni. Results dekhne ke liye neeche “Read the current results” follow karo.
+**Current demo-first work (2027-01-02):** P1–P5 bounded synthetic engineering verified, 193/193 native checks on `cb031b1`. Follow [37](37-local-paper-engine.md) for M1–M4. Actual market-data-driven local paper service remains open. Do not rerun P1–P5 only to refresh old evidence. Formal V0 and G01 feasibility remain separate pending gates; no external feed/order authority follows.
 
-## Paste into a new Chat Mode session
+## Current continuation prompt
+
+```text
+Continue GROG V2 in mshahwaiz-ali/grog, local ~/data_drive/grog.
+Read AGENTS.md and docs/00, 24, 37, 19, 03, 09, 17 and 36. Verify latest GitHub main.
+P1-P5 bounded synthetic UAT verified (cb031b1, 193 PASS); do not duplicate these tests without a regression reason.
+Continue M1 from docs/37: inspect existing domain, normalization, ingestion, cursor and clock primitives, then implement the smallest separate provider-independent observation ingress with local test data. No external feed connection, account, order adapter, credentials, holdout or real money. Do not retag reference/external quotes as SYNTHETIC or invent depth/fees. Reuse existing risk/OMS/accounting boundaries in later stages. Develop directly on GitHub main within owner-authorized offline scope; verify and publish only scoped changes without force pushes. Use focused local verification at coherent milestones; preserve all five stashes and prior evidence.
+Milo leads implementation and internal verification. Distinguish native test evidence from independent acceptance; keep 8/15 formal, V0, G01 and B4-B7 gates unchanged. Explain Kya complete hua? Result kya tha? Kya blocked hai? Ab agla step kya hai? in simple Roman Urdu. No signup or external activity without separate authority.
+```
+
+## Historical formal-gate planning prompt (retained)
+
+Use the following narrower read-only assignment only when working on V0/G01 evidence, not as the active offline paper implementation prompt.
+
+## Paste into a new Chat Mode session for formal-gate review
 
 ```text
 Continue GROG V2 in mshahwaiz-ali/grog, local ~/data_drive/grog. Act as coordinator and independent evidence reviewer. First tell me what files, branch and evidence you can actually see. Read AGENTS.md, docs/00, 24, 35, 36 and 34. Follow docs/22 card boundaries and the linked specialist docs. Use the latest dated verified checkpoint over old prompts. Preserve dirty files, untracked docs, all ordered stashes and earlier failed runs.

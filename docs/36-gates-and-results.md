@@ -7,6 +7,7 @@ Use with [35 Chat Mode handoff](35-chat-mode-handoff.md). Initial snapshot 2 Jan
 | Item | Evidence now | Next action |
 |---|---|---|
 | Accepted scope | 8/15 through B2d | Preserve owner count until a dated owner decision |
+| Local synthetic paper P1–P5 | Verified bounded engineering; 193 native checks on `cb031b1` | Continue [M1–M4](37-local-paper-engine.md) separately; no live-price service, qualification or external authority claimed |
 | R3-C | Bounded engineering PASS, historical provenance conditional per [34](34-independent-r3c.md) | Attach original R0/R2/O1 transcripts by verified digest if recovered. Do not rerun to manufacture originals. |
 | B3a | Mechanics passed, freeze absent | Resolve inputs and capacity, submit freeze for review |
 | V0 | Open | Complete the register below |

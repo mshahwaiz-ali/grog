@@ -20,7 +20,11 @@ Venue/API/data blockers do not prevent isolated B0–B2 development or explorato
 
 At each milestone: inspect current source, define tests and scope; implement minimal changes; record source/commit, test counts/skips, environment, assumptions, unresolved issues and next gate. Keep Git changes scoped; no invented pass counts. Do not migrate production or use unrelated credentials. Local verification commands should be labeled read-only or state-changing and target local checkout only.
 
-## Next offline work
+## Demo-first local paper engineering
+
+P1–P5 bounded synthetic CLI/process UAT is verified at `cb031b1` (193 native checks). Follow [37](37-local-paper-engine.md) for the next M1–M4 dependency order: provider-independent ingress, incremental decision/simulation supervision, local operator UAT, and a separately authorized market-data exercise. No change to B-card acceptance, strategy/risk policy, source/venue rights, or external order authority. A live-price paper service is not yet complete; actual source acquisition/connection remains conditional. Offline engineering need not wait for funded-account eligibility.
+
+## Next formal research and venue work
 
 Follow the [Chat Mode handoff](35-chat-mode-handoff.md) and [gate register and results sheet](36-gates-and-results.md). Use [34](34-independent-r3c.md) for the R3-C disposition. Prepare V0 evidence and the G01 feasibility decision. Keep 672 cells blocked at 72. No sharding or unapproved increase. These subdivisions add no acceptance points.
 

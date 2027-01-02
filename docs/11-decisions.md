@@ -63,3 +63,7 @@ The implementation plan's isolated gate example said a 10-unit stress that lands
 ## 2027-01-01 · Review recommendation
 
 Prioritize direct controller tests and operator integration over additional diagnostic modules. A successful idle pair cannot establish cost-bearing continuity. Keep the [single-strategy research order](18-research-findings.md), formal card count and all external gates unchanged. The [current execution sequence](33-b3a-implementation-plan.md) supersedes earlier ordering proposals. No architecture migration or new permission follows.
+
+### V2-22 — demo-first engineering order; funded HOLD
+
+2027-01-02, owner-directed sequencing: prioritize a useful autonomous local virtual-account engine. P1–P5 bounded synthetic engineering is verified at `cb031b1`; [37](37-local-paper-engine.md) distinguishes this from the proposed market-observation-driven runtime. Use separate evidence classes and keep the synthetic-only research contracts intact. A future read-only market source requires applicable permission and data-quality review; hypothetical paper economics are not broker fills. Reuse the existing risk/OMS/accounting authority, no broker-specific dependency by default. This is a work-order decision, not a change to V2-09, V2-14, formal G01, B-card acceptance, strategy/risk limits or any external/funded permission.
