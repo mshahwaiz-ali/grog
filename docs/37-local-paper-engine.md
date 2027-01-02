@@ -47,3 +47,25 @@ P1 candidate has no acceptance decision and does not modify existing canonical e
 Owner-local `73c7ded13c5d3f021da90db46132ad1d6db06390`: touched-file Ruff PASS; 4 passed, 1 failed in 1.26 s. The four passing tests cover breakout with one reconciled round trip, quiet/no invented fills, duplicate start refusal, exact prepared recovery and unfinished claim containment. The preflight test failed at its initial empty-directory assumption: `tests/conftest.py::isolated_home` is autouse and creates `tmp_path/home` before the test. The original failed run remains evidence. No indication of a launcher-created directory in that failure, but later assertions in that test were not reached.
 
 Correction: capture the pre-existing recursive path set before preflight, require it unchanged after preflight and after rejected requests, retain the independent plan-digest rejection and invalid scenario assertions. No runtime changes, no removal of test isolation, no risk or qualification changes. Repeat only touched-file Ruff and the five P1 tests in a new scratch directory. P1 acceptance remains pending until native verification is reported.
+
+## P1 native result and P2 implementation candidate
+
+Owner-local `4b35d43951a186ec7776ac35fca1c6b820e6301d`: touched-file Ruff PASS, 5/5 tests passed in 1.25 s, clean main and unchanged ordered stash digest (checked by the owner command). Evidence: `~/data_drive/test-evidence/grog/p1-fix.DFQ1Yb/pytest.log`. The previous failure remains above. This is focused native synthetic engineering verification, not formal B3a/G01 acceptance or a claim of independent external qualification.
+
+P2 (N01–N08 offline integration) introduces `src/grog/v2/paper_series.py` and `tests/v2/test_paper_series.py`, extending the internal fixture generator in `src/grog/v2/paper.py` to support fixed, separate UTC windows on one immutable synthetic contract. Existing single-window public commands and scenario semantics are intended to remain unchanged. The finite three-window roster is frozen before execution: breakout, quiet, breakout. Each window has the existing per-window capacity limits; three windows are below the unchanged 72-cell engineering cap. Initial virtual USD 100,000 is a fixture, not a recommendation.
+
+- Create-only preflight/start, single-writer lease, release and exact roster/input digests, original child registry and receipt pins announced before/after each linked execution. No arbitrary inputs or external providers; no train or holdout bytes created. The series uses draft FORWARD registry partitions only to reuse the existing checked forward machinery, not as actual out-of-sample evidence.
+- Resolve next opening cash from the pinned account chain. Reauthenticate original predecessor receipt/store and carry (including high-water and loss bases) before creating a child; the linked controller repeats verification and binds the child before replay. The unchanged risk policy/OMS executes autonomously, not an operator order script. Features rewarm in each bounded window; account cash/risk do not reset. No invented risk-day resets: retain daily/weekly bases until a proper pinned calendar is qualified.
+- Existing continuous reporting verifies original store-backed financial continuity and marks across the three windows. Eligibility coverage is explicitly unavailable in this candidate; full operator reporting and independent read-only restart inspection remain P4. Gaps between windows are unscored, never presented as real returns. Expected fixture arithmetic: 100000 -> 99992.2 -> 99992.2 -> 99984.4 (two synthetic round trips, no new fill in idle window).
+- A failed receipt or exception stops admission of subsequent windows. The original run remains intact. No automatic resume, active external halt or claim of current exposure. P3 will implement persistent supervisor controls and authenticated interruption recovery. Existing release-bound P1 evidence remains inspectable with its original code/environment, not by claiming equivalence after a new release.
+
+Proposed native verification (not yet run on P2): touched-file Ruff and only `tests/v2/test_paper.py tests/v2/test_paper_series.py`. Verify P1 regression, create-only preflight, independent cash oracle, idle carry, exact complete linked report, predecessor tamper veto, failed middle-window containment, interrupted-run refusal. Preserve all logs and stashes; no full-regression rerun solely for this batch. No dependencies or gate changes. P2 is not accepted before native results.
+
+Example with a new scratch path and independently retained pins:
+
+```sh
+.venv/bin/python -m grog.v2.paper_series preflight "$RUN"
+.venv/bin/python -m grog.v2.paper_series start "$RUN" --sha256 "$PIN"
+```
+
+Retain stderr boundary events separately from the run; a partial or failed result is not permission to restart the same account. P3/P4/P5 and all external/formal qualification gates remain open.

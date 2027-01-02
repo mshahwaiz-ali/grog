@@ -51,29 +51,31 @@ def _require(ok, reason):
         raise ValueError(reason)
 
 
-def _configuration(scenario):
+def _configuration(scenario, *, series_sessions=None, index=0):
     """Generate known synthetic input, never read a provider or sealed partition."""
     _require(scenario in SCENARIOS, "synthetic scenario required")
     release = release_identity()
-    end = 101 * HOUR
-    cutoff = 100 * HOUR + 10
-    sessions = (SessionWindow(0, end, cutoff),)
-    stream = SourceStream("paper-fixture", SCHEMA, StreamRole.SYNTHETIC)
+    series = series_sessions is not None
+    sessions = series_sessions if series else (SessionWindow(0, 101 * HOUR, 100 * HOUR + 10),)
+    selected = sessions[index]
+    origin, end = selected.start, selected.end
+    run = f"{SCHEMA}-{index}" if series else SCHEMA
+    stream = SourceStream("paper-fixture", run, StreamRole.SYNTHETIC)
     grid = InstrumentGrid(
         InstrumentIdentity("SIM", "GOLD-FIXTURE", "PAPER-01", "fixture", "local"),
-        "1", "USD", Decimal(".1"), Decimal(1), end,
+        "1", "USD", Decimal(".1"), Decimal(1), sessions[-1].end,
     )
     contract = Contract(
         grid, "PAPER-SYNTHETIC", "USD", "USD", Decimal(1), 1, 10, 1, 10_000,
-        0, end, 0, "aggregate-half-up-v1", "zero-v1", "fixed-v1", "variation-v1",
-        "fixture", "bracket", "fixture", (Session(0, end),),
+        0, sessions[-1].end, 0, "aggregate-half-up-v1", "zero-v1", "fixed-v1", "variation-v1",
+        "fixture", "bracket", "fixture", tuple(Session(s.start, s.end) for s in sessions),
     )
-    points = [(i * HOUR, 110 if scenario == "breakout" and i >= 99 else 100 + i % 2)
+    points = [(origin + i * HOUR, 110 if scenario == "breakout" and i >= 99 else 100 + i % 2)
               for i in range(101)]
     tail = 110 if scenario == "breakout" else 100
-    points.extend((100 * HOUR + offset, tail) for offset in (3, 4))
+    points.extend((origin + 100 * HOUR + offset, tail) for offset in (3, 4))
     close = 112 if scenario == "breakout" else 100
-    points.extend((100 * HOUR + offset, close) for offset in (10, 12, 13))
+    points.extend((origin + 100 * HOUR + offset, close) for offset in (10, 12, 13))
     events, lines = [], []
     for seq, (at, bid) in enumerate(points, 1):
         raw = _bytes([SCHEMA, seq, at, bid, bid + 1, 2, 2])
@@ -85,16 +87,25 @@ def _configuration(scenario):
         lines.append(_bytes([quote.canonical_record(), raw.hex(), quote.payload_hash]))
     data = b"".join(lines)
     source = Manifest(stream, contract, SCHEMA, 10, sha256(data).hexdigest())
-    book = Book(contract, SCHEMA, Decimal(100000), Decimal(".01"), Decimal(25), 10)
+    book = Book(contract, run, Decimal(100000), Decimal(".01"), Decimal(25), 10)
     policy = Policy(book, 10, 10, 400, 0, 10)
     friction = Friction(Stress.BASE, 2, 10, 0, 1, 1)
     strategy = Strategy(Rule.S2)
     # Unavailable development/holdout placeholders are distinct domain-separated pins.
     # No bytes are created for either; this is not the canonical G01 study or freeze.
-    train = research.Partition(research.Window(0, end), source.input_sha256)
-    forward = research.Partition(research.Window(end + HOUR, end + 2 * HOUR),
-                                 _digest([SCHEMA, "unavailable-forward"]))
-    holdout = research.Partition(research.Window(end + 3 * HOUR, end + 4 * HOUR),
+    observed = research.Partition(research.Window(origin, end), source.input_sha256)
+    if series:
+        train = research.Partition(research.Window(0, HOUR),
+                                   _digest([SCHEMA, "unavailable-train"]))
+        forward = observed
+        phase = research.Phase.FORWARD
+    else:
+        train = observed
+        forward = research.Partition(research.Window(end + HOUR, end + 2 * HOUR),
+                                     _digest([SCHEMA, "unavailable-forward"]))
+        phase = research.Phase.TRAIN
+    last = sessions[-1].end
+    holdout = research.Partition(research.Window(last + 3 * HOUR, last + 4 * HOUR),
                                  _digest([SCHEMA, "unavailable-holdout"]))
     pins = dict(
         calendar=calendar_pin(source, sessions), cleaning=_digest([SCHEMA, "no-cleaning"]),
@@ -106,12 +117,13 @@ def _configuration(scenario):
     # The synthetic registry's 64-digit code identity binds actual local source hashes,
     # not a claimed Git tree or independent attestation.
     manifest = research.Manifest(
-        "0" * 64, scenario, research.Phase.TRAIN, 0, train.digest,
+        "0" * 64, scenario, phase, 0, observed.digest,
         research.Evidence.SYNTHETIC, _digest(release["source"]),
         tuple((name, pins[name]) for name in research.PIN_NAMES), 4201,
     )
     plan = research.Plan(
-        _digest([SCHEMA, "nonqualifying-paper-exercise"]), scope_pin(source), pins["calendar"],
+        _digest([SCHEMA, "nonqualifying-paper-series" if series else
+                 "nonqualifying-paper-exercise"]), scope_pin(source), pins["calendar"],
         HOUR, (research.Fold(train, forward),), holdout,
         (strategy.key,), (manifest.profile,), strategy.key,
     )
