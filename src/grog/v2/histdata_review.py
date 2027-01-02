@@ -49,7 +49,88 @@ def parse_row(raw, month):
     return event_ms, b, a
 
 
-def inspect_archive(path: Path, *, month: str, archive_sha256: str):
+HOUR_MS = 3_600_000
+
+
+class _HourCoverage:
+    """Descriptive UTC-hour coverage, not a session calendar or a tradeable bar.
+
+    Close an occupied hour only when a later source event is observed. Never
+    invent a missing hour or equate source time with original receipt time.
+    """
+
+    def __init__(self, gap_ms):
+        _require(type(gap_ms) is int and 0 < gap_ms < HOUR_MS, "historical hour gap")
+        self.gap_ms = gap_ms
+        self.current = None
+        self.first = self.last = None
+        self.hours = self.passed = self.failed = self.unfinalized = 0
+        self.run = self.longest = 0
+        self.previous_pass = None
+        self.digest = hashlib.sha256()
+        self._record(["histdata-hour-coverage-v1", gap_ms])
+
+    def _record(self, record):
+        self.digest.update((json.dumps(record, separators=(",", ":")) + "\n").encode("ascii"))
+
+    def push(self, at, bid, ask):
+        start = at - at % HOUR_MS
+        if self.current is None or start != self.current[0]:
+            if self.current is not None:
+                self._close(at)
+            self.current = [start, at, at, [bid] * 4, [ask] * 4, 1, 0]
+            return
+        bar = self.current
+        bar[6] = max(bar[6], at - bar[2])
+        bar[2] = at
+        bar[5] += 1
+        for prices, price in ((bar[3], bid), (bar[4], ask)):
+            prices[1] = max(prices[1], price)
+            prices[2] = min(prices[2], price)
+            prices[3] = price
+
+    def _close(self, later_event):
+        start, first, last, bid, ask, rows, internal_gap = self.current
+        end = start + HOUR_MS
+        opening, closing = first - start, end - last
+        self.hours += 1
+        if self.first is None:
+            self.first = start
+        self.last = start
+        if later_event is None:
+            status = "unfinalized"
+            self.unfinalized += 1
+        elif max(opening, closing, internal_gap) > self.gap_ms:
+            status = "coverage-fail"
+            self.failed += 1
+        else:
+            status = "coverage-pass"
+            self.passed += 1
+        if status == "coverage-pass":
+            self.run = self.run + 1 if self.previous_pass == start - HOUR_MS else 1
+            self.longest = max(self.longest, self.run)
+            self.previous_pass = start
+        else:
+            self.run = 0
+            self.previous_pass = None
+        self._record([start, end, first, last, bid, ask, rows, internal_gap,
+                      opening, closing, later_event, status])
+
+    def finish(self):
+        self._close(None)
+        return dict(
+            schema="histdata-hour-coverage-v1", max_per_hour_gap_ms=self.gap_ms,
+            observed_hours=self.hours, coverage_pass_hours=self.passed,
+            coverage_fail_hours=self.failed, unfinalized_hours=self.unfinalized,
+            empty_hours_between=(self.last - self.first) // HOUR_MS + 1 - self.hours,
+            longest_adjacent_passing_hours=self.longest,
+            hour_records_sha256=self.digest.hexdigest(),
+            verified_session_calendar=False, original_receipt=None, executable_depth=None,
+            qualified=False, external_entry_enabled=False,
+        )
+
+
+def inspect_archive(path: Path, *, month: str, archive_sha256: str, hour_gap_ms=None):
     """Verify a pinned original ZIP without extracting or retaining quotes in memory."""
     _require(type(month) is str and re.fullmatch(r"[0-9]{6}", month) is not None,
              "historical month")
@@ -57,6 +138,7 @@ def inspect_archive(path: Path, *, month: str, archive_sha256: str):
     _require(type(archive_sha256) is str
              and re.fullmatch(r"[0-9a-f]{64}", archive_sha256) is not None
              and archive_sha256 != "0" * 64, "historical archive pin")
+    coverage = None if hour_gap_ms is None else _HourCoverage(hour_gap_ms)
     stem = f"DAT_ASCII_XAUUSD_T_{month}"
     csv_name, report_name = stem + ".csv", stem + ".txt"
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -97,6 +179,8 @@ def inspect_archive(path: Path, *, month: str, archive_sha256: str):
                     else:
                         first = at
                     previous = at
+                    if coverage is not None:
+                        coverage.push(at, bid, ask)
                     spread = ask - bid
                     locked += spread == 0
                     spread_sum += spread
@@ -108,7 +192,7 @@ def inspect_archive(path: Path, *, month: str, archive_sha256: str):
         original.seek(0)
         _require(hashlib.file_digest(original, "sha256").hexdigest() == archive_sha256,
                  "historical archive changed")
-    return dict(
+    result = dict(
         schema="histdata-reference-diagnostic-v1", month=month, archive_sha256=archive_sha256,
         csv_sha256=digest.hexdigest(), report_sha256=report_hash, rows=rows, csv_bytes=size,
         first_event_utc_ms=first, last_event_utc_ms=previous, same_ms=same_ms,
@@ -120,15 +204,21 @@ def inspect_archive(path: Path, *, month: str, archive_sha256: str):
         external_entry_enabled=False,
     )
 
+    if coverage is not None:
+        result["hour_coverage"] = coverage.finish()
+    return result
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--month", required=True)
     parser.add_argument("--sha256", required=True)
+    parser.add_argument("--hour-gap-ms", type=int)
     args = parser.parse_args()
     try:
-        report = inspect_archive(args.archive, month=args.month, archive_sha256=args.sha256)
+        report = inspect_archive(args.archive, month=args.month, archive_sha256=args.sha256,
+                                 hour_gap_ms=args.hour_gap_ms)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, NotImplementedError) as exc:
         print(f"Historical inspection blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
