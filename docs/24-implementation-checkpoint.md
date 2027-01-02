@@ -1309,3 +1309,7 @@ See [37](37-local-paper-engine.md) and [17](17-operations.md). New `python -m gr
 ### M3 verified; M4a candidate — read-only source sample assessment
 
 Owner-local `1e79f16`: Ruff PASS, **88/88 PASS** in 76.37s and both OS-paced local launch scenarios matched expected terminal/containment behavior. Evidence `~/data_drive/test-evidence/grog/m3.P6peTJjt` retained; see [37](37-local-paper-engine.md). M1–M3 bounded engineering verified. M4a adds read-only original quote/evidence review with pinned source/grid/quality constraints; no external admission. Native M4a tests and actual authorized sample remain outstanding. No source permission inferred from public data availability. Formal 8/15, real-money HOLD.
+
+### M4b1 candidate — raw-first source capture
+
+See [37](37-local-paper-engine.md). Added create-only finite capture, actual local UTC/monotonic receipt sampling (injected mode separately identified), original-byte durability before decoding, pinned source/documentation and raw-to-normalized review sealing. No provider acquisition or execution route. M4a/M4b1 focused native checks pending. A real authorized source/sample, verified mapping and actual operational paper clock/custody qualification remain outstanding. Formal 8/15; real-money HOLD.

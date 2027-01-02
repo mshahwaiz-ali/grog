@@ -34,10 +34,13 @@ def _pin(value):
     _require(value != "0" * 64, "empty review pin")
 
 
-def _spec(body):
-    _require(set(body) == FIELDS and body["schema"] == SCHEMA, "sample review schema")
+def _spec(body, *, sample_required=True):
+    fields = FIELDS if sample_required else FIELDS - {"sample_sha256"}
+    _require(type(body) is dict and set(body) == fields and body["schema"] == SCHEMA,
+             "sample review schema")
     for key in ("sample_sha256", "source_sha256", "grid_sha256"):
-        _pin(body[key])
+        if key in fields:
+            _pin(body[key])
     _require(type(body["role"]) is str
              and body["role"] in (StreamRole.REFERENCE, StreamRole.EXECUTION),
              "non-synthetic source role required")
