@@ -135,14 +135,8 @@ def preview_first_entry(
     return _prepare_first_entry(runtime, economics, ledger)[0]
 
 
-def _prepare_first_entry(
-    runtime: MarketDecisions, economics: HypotheticalEconomics, ledger: Path,
-):
-    """Internal calculation shared with the explicitly armed local controller.
-
-    Counterfactual flags only; callers must separately establish actual lease,
-    current receipt and isolated simulator controls before reserving risk.
-    """
+def _entry_inputs(runtime, economics):
+    """Exact current strategy/contract inputs shared by first entry and rotation."""
     if type(runtime) is not MarketDecisions or type(economics) is not HypotheticalEconomics:
         raise ValueError("local decision and economics required")
     decision = runtime.current_decision()
@@ -181,15 +175,7 @@ def _prepare_first_entry(
         raise ValueError("no eligible execution interval")
     if not q.bid_size_steps or not q.ask_size_steps:
         raise ValueError("unknown or zero displayed depth")
-    ledger = Path(ledger)
-    if ledger.suffix != ".grogledger" or ledger.is_symlink() or not ledger.is_file():
-        raise ValueError("original local opening ledger required")
-    history = read(ledger, p.book, expected_tip=p.book.scope)
-    if history.rows or history.blocked:
-        raise ValueError("unreconciled opening ledger")
-    equity = exact_units(p.book.initial, p.book.quantum)
     side = intent.side
-    liquidity = q.ask_size_steps if side == 1 else q.bid_size_steps
     price = f.price(q.bid_ticks, q.ask_ticks, side)
     stop = price - side * intent.distance
     profile = ExecutionProfile(f, Window(session.start, session.end), stamp.arrival_sequence)
@@ -197,21 +183,25 @@ def _prepare_first_entry(
         intent.identity, "OFFLINE", c.account, c.grid.identity.contract_id,
         "BUY" if side == 1 else "SELL", c.min_steps, price, stop, expiry,
     )
-    # Counterfactual flags here; the execution controller must revalidate controls.
-    snapshot = Snapshot(
-        scope=p.book.scope, revision=1, observed=now, quote_observed=stamp.event_time_ms,
-        armed=True, reconciled=True, lease=True, protection=True, halted=False,
-        occupied=False, equity=equity, daily_base=equity, weekly_base=equity, peak=equity,
-        other_risk=0, margin_used=0, available_margin=equity, liquidity=liquidity,
-        bid=q.bid_ticks, ask=q.ask_ticks,
-    )
-    stressed = replace(snapshot, liquidity=f.depth(liquidity))
-    quantity = capacity(p, order, stressed, now)
+    return decision, q, order, profile
+
+
+def _size_entry(policy, profile, order, snapshot, now):
+    """One existing financial authority for both opening and cumulative accounts."""
+    stressed = replace(snapshot, liquidity=profile.friction.depth(snapshot.liquidity))
+    quantity = capacity(policy, order, stressed, now)
     budget = None
     if quantity:
         order = replace(order, quantity=quantity)
-        profile.check_request(p, order, snapshot, now)
-        budget = assess(p, order, snapshot, now)
+        profile.check_request(policy, order, snapshot, now)
+        budget = assess(policy, order, snapshot, now)
+    return order, quantity, budget
+
+
+def _entry_fresh(runtime, economics, decision, order):
+    p, f = economics.policy, economics.friction
+    now = decision.receipt.quote.stamp.received_time_ms
+    expiry = order.expiry
     # Never return an apparently usable preview after a tighter risk/friction
     # age limit, the remaining latency horizon, or a calendar change has passed.
     # Receipt time authenticates the decision; it is not the current clock.
@@ -227,6 +217,35 @@ def _prepare_first_entry(
         )
     ):
         raise ValueError("decision expired during preview")
+
+
+def _prepare_first_entry(runtime, economics, ledger: Path):
+    """Internal calculation; actual arm, lease and account controls are separate."""
+    decision, q, order, profile = _entry_inputs(runtime, economics)
+    p = economics.policy
+    stamp = q.stamp
+    now = stamp.received_time_ms
+    frame = decision.frame
+    intent = decision.proposal
+    ledger = Path(ledger)
+    if ledger.suffix != ".grogledger" or ledger.is_symlink() or not ledger.is_file():
+        raise ValueError("original local opening ledger required")
+    history = read(ledger, p.book, expected_tip=p.book.scope)
+    if history.rows or history.blocked:
+        raise ValueError("unreconciled opening ledger")
+    equity = exact_units(p.book.initial, p.book.quantum)
+    liquidity = q.ask_size_steps if order.side == "BUY" else q.bid_size_steps
+    # Counterfactual flags here; the execution controller must revalidate controls.
+    snapshot = Snapshot(
+        scope=p.book.scope, revision=1, observed=now, quote_observed=stamp.event_time_ms,
+        armed=True, reconciled=True, lease=True, protection=True, halted=False,
+        occupied=False, equity=equity, daily_base=equity, weekly_base=equity, peak=equity,
+        other_risk=0, margin_used=0, available_margin=equity, liquidity=liquidity,
+        bid=q.bid_ticks, ask=q.ask_ticks,
+    )
+    order, quantity, budget = _size_entry(p, profile, order, snapshot, now)
+    _entry_fresh(runtime, economics, decision, order)
+    price, stop, expiry = order.adverse_entry, order.stop, order.expiry
     evidence = _digest([
         "market-admission-preview-v1", runtime.journal.policy.record(),
         decision.receipt.chain, q.event_id, q.payload_hash, history.tip,

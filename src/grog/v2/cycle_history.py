@@ -301,7 +301,8 @@ def _binding_evidence(tip, manifest, quote_row, seen_row):
     return _digest(["rotation-evidence-v1", tip, manifest, quote_row, seen_row])
 
 
-def _check_binding(db, token, tip, snapshot, created, base, signals, policy, order):
+def _check_binding(db, token, tip, snapshot, created, base, signals, policy, order, *,
+                   local=False):
     row = db.execute(
         "SELECT prior_tip,manifest,quote_body,seen_body FROM cycle_bindings WHERE token=?",
         (token,),
@@ -343,6 +344,10 @@ def _check_binding(db, token, tip, snapshot, created, base, signals, policy, ord
         == tuple(srow),
         "rotation quote history mismatch",
     )
+    if local:
+        from grog.v2.market_binding import rotation_pin
+
+        rotation_pin(db, token, tip, manifest, qrow, order.intent, base)
 
 
 def _active_prefix(db, gate, token):
@@ -402,6 +407,13 @@ def _active_prefix(db, gate, token):
     tokens = {c.closed.proof.token for c in cycles[1:]} | {token}
     _require({r[0] for r in db.execute("SELECT token FROM cycle_bindings")} == tokens,
              "rotation binding history")
+    from grog.v2.market_binding import has_local_binding
+
+    local = has_local_binding(db)
+    if local:
+        _require(_exists(db, "local_market_rotations")
+                 and {r[0] for r in db.execute("SELECT token FROM local_market_rotations")}
+                 == tokens, "local rotation proof history")
     base = base_profile(db)
     signals = set()
     if base and base.s1:
@@ -412,9 +424,10 @@ def _active_prefix(db, gate, token):
         signals.add(base.repeat[3])
     for previous, cycle in zip(cycles, cycles[1:], strict=False):
         _check_binding(db, cycle.closed.proof.token, previous.chain, cycle.closed.snapshot,
-                       cycle.created_at, base, signals, gate.policy, cycle.closed.request)
+                       cycle.created_at, base, signals, gate.policy, cycle.closed.request,
+                       local=local)
     _check_binding(db, token, prefix.tip, snapshot, created, base, signals, gate.policy,
-                   Request(**json.loads(request)))
+                   Request(**json.loads(request)), local=local)
     return prefix
 
 

@@ -1289,3 +1289,7 @@ Static review corrected the mismatch between ingress and economics freshness dea
 ### M2b2 candidate — first checked local market-driven simulated cycle
 
 Owner console at 1c0b761: consolidated M1–M2b1 native 357/357 PASS in 22.42s, Ruff PASS, clean main, five stashes retained; evidence path `~/data_drive/test-evidence/grog/m2.Xp3te7hk`. See [37](37-local-paper-engine.md). New typed local source binding and create-only explicitly armed one-cycle controller reuse Gate/Lifecycle/independent statement and timers with actual simulated fills and flat ledger publication. Native M2b2 verification pending; no continuous multi-cycle runtime, unattended supervisor, crash-gap reconciliation or external source gate yet. Formal 8/15; real-money HOLD.
+
+### M2c candidate — bounded same-session cumulative paper account
+
+See [37](37-local-paper-engine.md). Explicit bounded local series (single cycle default) with actual source-bound causal rotation through existing Gate/Lifecycle/archive, carried cash/bases/peak and independent statement/mark reconciliation. Original research routes still require their synthetic Manifest and reject local-bound stores. Cumulative terminal ledger and archive pins; fail-closed interruption, no automatic recovery or cross-session reset. M2b2/M2c focused native verification pending, no additional formal acceptance; 8/15 and real-money HOLD.

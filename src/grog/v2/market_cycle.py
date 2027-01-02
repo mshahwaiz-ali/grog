@@ -1,7 +1,7 @@
-"""M2b2 bounded local paper cycle using the existing risk/OMS and statement witness.
+"""Bounded local paper series using the existing risk/OMS and statement witness.
 
-Single writer, one explicitly armed LOCAL_TEST cycle, frozen injected step clocks.
-No external source, order transport, automatic restart, new cycle or funded mode.
+Single writer, explicitly armed LOCAL_TEST, frozen injected step clocks.
+No external source, order transport, automatic restart, session reset or funded mode.
 """
 
 from contextlib import contextmanager
@@ -10,6 +10,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from grog.domain.ids import canonical_json
+from grog.v2.cycle_history import MAX_CYCLES, _load, archive_cycle, genesis
 from grog.v2.domain import _digest, _uint
 from grog.v2.execution_profile import bind_profile
 from grog.v2.fixture_statement import FixtureStatement
@@ -17,7 +18,7 @@ from grog.v2.ledger import append, read
 from grog.v2.lifecycle import Lifecycle, Proof
 from grog.v2.management import supervise
 from grog.v2.marked_statement import MarkedStatement, verify_bound_marks
-from grog.v2.market_admission import _prepare_first_entry
+from grog.v2.market_admission import _entry_fresh, _prepare_first_entry
 from grog.v2.market_binding import (
     LocalMarketSource,
     bind_local_source,
@@ -25,6 +26,7 @@ from grog.v2.market_binding import (
     verify_local_tip,
 )
 from grog.v2.market_ingress import DeliveryMode
+from grog.v2.market_rotation import rotate_local_cycle
 from grog.v2.risk import Gate, _require
 from grog.v2.session import lease
 from grog.v2.strategy import Action
@@ -42,6 +44,8 @@ class LocalPaperResult:
     marks_tip: str
     mode: str = "LOCAL_TEST"
     qualified: bool = False
+    cycles: int = 1
+    archive_tip: str | None = None
 
 
 def _opening(ledger, book, identity):
@@ -53,7 +57,9 @@ def _opening(ledger, book, identity):
 class LocalPaperCycle:
     """Held lease and one active lifecycle. All methods require serialized use."""
 
-    def __init__(self, runtime, source, ledger, identity, life, witness, trigger, cutoff):
+    def __init__(
+        self, runtime, source, ledger, identity, life, witness, trigger, cutoff, max_cycles,
+    ):
         self._runtime = runtime
         self._source = source
         self._ledger = ledger
@@ -63,6 +69,13 @@ class LocalPaperCycle:
         self._fault = None
         self._result = None
         self._stop_requested = False
+        self._max_cycles = max_cycles
+        self._cycles = 1
+        self._archive_tip = genesis(life.gate.policy)
+        contract = life.gate.policy.book.contract
+        self._session_end = contract.sessions[
+            contract.session_index(trigger.stamp.received_time_ms)
+        ].end
         self._age = min(life.gate.policy.max_age, source.economics.friction.max_age_ms)
         self._marks = MarkedStatement(witness)
         self._schedule = _Schedule(
@@ -84,6 +97,10 @@ class LocalPaperCycle:
     def result(self):
         return self._result
 
+    @property
+    def cycles(self):
+        return self._cycles
+
     def _check_active(self):
         _require(self._active and self._result is None, "local cycle not active")
         _require(self._fault is None, "local cycle contained")
@@ -103,6 +120,8 @@ class LocalPaperCycle:
     def _verify_source(self):
         _opening(self._ledger, self._life.gate.policy.book, self._identity)
         with self._life.gate._transaction() as db:
+            history = _load(db, self._life.gate, self._archive_tip)
+            _require(len(history.cycles) == self._cycles - 1, "local archive prefix")
             return verify_local_tip(db, self._source, self._life.token, self._ledger)
 
     def _reconcile(self, expected, actual):
@@ -148,18 +167,58 @@ class LocalPaperCycle:
         self._stop_requested = True
         return self.tick()
 
+    def _rotate(self, decision):
+        previous = self._schedule.statement
+        gate = self._life.gate
+        rotated = rotate_local_cycle(
+            self._life, previous.proof, self._runtime, self._source,
+            expected_tip=self._archive_tip,
+        )
+        if rotated is None:
+            return None
+        rotation, order, admitted = rotated
+        _require(admitted == decision, "local rotation decision changed")
+        q = self._source.current(decision.receipt)
+        now = q.stamp.received_time_ms
+        _opening(self._ledger, gate.policy.book, self._identity)
+        _entry_fresh(self._runtime, self._source.economics, decision, order)
+        witness = FixtureStatement.submitted(
+            gate.policy, self._source.economics.friction, order, rotation.token, q,
+            previous=previous, snapshot=rotation.snapshot,
+        )
+        gate.dispatch(rotation.token, order, rotation.snapshot, now)
+        life = Lifecycle(gate, rotation.token)
+        cutoff = self._runtime.sessions[gate.policy.book.contract.session_index(now)].flatten_at
+        self._life = life
+        self._archive_tip = rotation.history.tip
+        self._cycles += 1
+        self._schedule = _Schedule(
+            self._age, q, order.expiry, witness, cutoff,
+            self._runtime.strategy, None, self._runtime.calendar,
+            lambda: self._stop_requested,
+        )
+        return self._reconcile(witness, life.view())
+
     def observe(self, record: str, raw: bytes, payload: str):
         """One new current delivery, exactly one original simulated matching opportunity."""
         self._check_active()
         state = self.tick()
         self._check_active()
-        _require(state.pending or state.position, "cycle already flat")
+        flat = not state.pending and not state.position
+        _require(not flat or (
+            self._cycles < self._max_cycles and not self._stop_requested
+            and self._now < self._session_end
+        ), "cycle already flat")
         try:
             decision = self._runtime.observe(record, raw, payload, DeliveryMode.CURRENT)
             receipt = decision.receipt
             q = self._source.current(receipt)
             now = q.stamp.received_time_ms
             _require(now == self._now, "local virtual step clock")
+            if flat and decision.proposal is not None and decision.proposal.action is Action.ENTER:
+                rotated = self._rotate(decision)
+                if rotated is not None:
+                    return rotated
             self._schedule.before(self._life, q)
             before = self._schedule.statement
             expected = before.observe(q)
@@ -206,8 +265,16 @@ class LocalPaperCycle:
             bound = verify_bound_marks(gate)
             _require(bound["count"] == marks["count"], "local mark count mismatch")
             _opening(self._ledger, book, self._identity)
-            if closed.facts:
-                history = append(self._ledger, book, closed.facts, expected_tip=book.scope)
+            facts = closed.facts
+            archive_tip = None
+            if self._max_cycles > 1:
+                archive = archive_cycle(self._life, proof, expected_tip=self._archive_tip)
+                _require(len(archive.cycles) == self._cycles and archive.cash == proof.cash,
+                         "local closing archive mismatch")
+                facts = archive.facts
+                archive_tip = archive.tip
+            if facts:
+                history = append(self._ledger, book, facts, expected_tip=book.scope)
             else:
                 history = read(self._ledger, book, expected_tip=book.scope)
             verified = read(self._ledger, book, expected_tip=history.tip)
@@ -218,16 +285,25 @@ class LocalPaperCycle:
                 _require(not row.position and not row.margin and row.cash == proof.cash,
                          "local closing cash mismatch")
             else:
-                _require(not closed.facts and proof.cash == Fraction(book.initial),
+                _require(not facts and proof.cash == Fraction(book.initial),
                          "local opening cash mismatch")
-            result = LocalPaperResult(proof, verified.tip, seq, chain, marks["tip"])
+            result = LocalPaperResult(
+                proof, verified.tip, seq, chain, marks["tip"],
+                cycles=self._cycles, archive_tip=archive_tip,
+            )
             with gate._transaction() as db:
                 _require(verify_local_tip(db, self._source, self._life.token, self._ledger)
                          == (seq, chain), "local terminal source changed")
-                gate._audit(db, canonical_json([
+                terminal = [
                     "local-paper-terminal-v1", proof.token, proof.tip, verified.tip,
                     seq, chain, marks["tip"], str(proof.cash),
-                ]), now)
+                ]
+                if archive_tip is not None:
+                    _require(_load(db, gate, archive_tip).cash == proof.cash,
+                             "local closing archive changed")
+                    terminal[0] = "local-paper-terminal-v2"
+                    terminal.extend([self._cycles, archive_tip])
+                gate._audit(db, canonical_json(terminal), now)
             self._result = result
             return result
         except Exception:
@@ -236,14 +312,17 @@ class LocalPaperCycle:
 
 
 @contextmanager
-def open_local_cycle(runtime, economics, ledger: Path, *, expected_preview: str, arm: bool):
-    """Create-only execution scope. Explicit arm applies only to this local-test cycle.
+def open_local_cycle(
+    runtime, economics, ledger: Path, *, expected_preview: str, arm: bool, max_cycles: int = 1,
+):
+    """Create-only execution scope. Explicit arm applies only to this bounded local series.
 
     The ledger directory is the cooperating single-writer lease. The dedicated
     risk file is the durable one-use claim. Existing claims cannot be reopened;
     interruptions retain their original artifacts and require reconciliation.
     """
     _require(arm is True, "explicit local paper arm required")
+    _require(type(max_cycles) is int and 1 <= max_cycles <= MAX_CYCLES, "local cycle bound")
     ledger = Path(ledger)
     _require(ledger.suffix == ".grogledger", "dedicated local opening ledger")
     with lease(ledger.parent):
@@ -272,7 +351,10 @@ def open_local_cycle(runtime, economics, ledger: Path, *, expected_preview: str,
             ]))
             with gate._checked(now, snapshot) as db:
                 token = gate._reserve(db, order, snapshot, now)
-                bind_local_source(db, source, decision.receipt, token, preview, profile, ledger)
+                bind_local_source(
+                    db, source, decision.receipt, token, preview, profile, ledger,
+                    max_cycles=max_cycles,
+                )
             _opening(ledger, p.book, identity)
             _require(runtime.current_decision() == decision, "local proposal changed")
             source.current(decision.receipt)
@@ -283,7 +365,7 @@ def open_local_cycle(runtime, economics, ledger: Path, *, expected_preview: str,
             )
             cutoff = runtime.sessions[p.book.contract.session_index(now)].flatten_at
             cycle = LocalPaperCycle(
-                runtime, source, ledger, identity, life, witness, q, cutoff,
+                runtime, source, ledger, identity, life, witness, q, cutoff, max_cycles,
             )
             cycle._reconcile(witness, life.view())
             yield cycle

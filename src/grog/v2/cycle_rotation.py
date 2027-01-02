@@ -34,11 +34,22 @@ class Rotation:
 
 def _next_snapshot(gate, history, order, snapshot, manifest, quote, now):
     """Validate known account facts and bind the next trusted fixture snapshot."""
-    p = gate.policy
-    _require(type(order) is Request and type(snapshot) is Snapshot, "rotation input")
-    _require(type(manifest) is Manifest and manifest.contract == p.book.contract
+    _require(type(manifest) is Manifest and manifest.contract == gate.policy.book.contract
              and type(quote) is QuoteEvent, "rotation manifest")
     manifest.check(quote)
+    return _checked_rotation_snapshot(
+        gate, history, order, snapshot, quote, now,
+        source_pin=manifest.fingerprint,
+        stream_key=_digest([quote.stamp.stream.record(), manifest.adapter_version]),
+    )
+
+
+def _checked_rotation_snapshot(gate, history, order, snapshot, quote, now, *,
+                               source_pin, stream_key):
+    """Shared cumulative account checks after a separately authenticated source proof."""
+    p = gate.policy
+    _require(type(order) is Request and type(snapshot) is Snapshot, "rotation input")
+    _require(type(quote) is QuoteEvent, "rotation observation")
     prev = history.cycles[-1]
     ps = prev.closed.snapshot
     boundary = max(prev.control_clock, prev.closed.report_at, (prev.closed.last_quote or (0, 0))[1])
@@ -66,11 +77,9 @@ def _next_snapshot(gate, history, order, snapshot, manifest, quote, now):
              == (snapshot.quote_observed, snapshot.bid, snapshot.ask), "rotation quote mismatch")
     depth = quote.ask_size_steps if order.side == "BUY" else quote.bid_size_steps
     _require(depth is not None and snapshot.liquidity <= depth, "unverified rotation liquidity")
-    qrow = (stamp.arrival_sequence, _digest(quote.canonical_record()), now,
-            _digest([stamp.stream.record(), manifest.adapter_version]))
+    qrow = (stamp.arrival_sequence, _digest(quote.canonical_record()), now, stream_key)
     srow = (quote.event_id, quote.payload_hash, stamp.source_sequence, stamp.event_time_ms)
-    bound = replace(snapshot, evidence=_binding_evidence(history.tip, manifest.fingerprint,
-                                                         qrow, srow))
+    bound = replace(snapshot, evidence=_binding_evidence(history.tip, source_pin, qrow, srow))
     # The existing independent gate owns all sizing and exposure limits.
     assess(p, order, bound, now)
     return bound, qrow, srow
@@ -128,20 +137,33 @@ def rotate_cycle(life: Lifecycle, proof: Proof, order: Request, snapshot: Snapsh
             ]))
         else:
             _require(comparator is None, "unexpected comparator")
-        _remember_trigger(db, qrow, srow)
-        # The entire old report sequence and its intent are sealed above. Only
-        # recycle their active slots, never attempts, archive, audit or quote IDs.
-        db.execute("DELETE FROM reports")
-        db.execute("DELETE FROM outbox WHERE token=?", (life.token,))
-        db.execute("DELETE FROM intents WHERE token=?", (life.token,))
-        db.execute("UPDATE uncertainty SET latched=0,incident=0,seal=?", (_digest([]),))
-        token = gate._reserve(db, order, bound, now, rotating=True)
-        db.execute("CREATE TABLE IF NOT EXISTS cycle_bindings("
-                   "token TEXT PRIMARY KEY,prior_tip TEXT NOT NULL,manifest TEXT NOT NULL,"
-                   "quote_body TEXT NOT NULL,seen_body TEXT NOT NULL)")
-        db.execute("INSERT INTO cycle_bindings VALUES(?,?,?,?,?)",
-                   (token, history.tip, manifest.fingerprint, canonical_json(qrow),
-                    canonical_json(srow)))
+        token = _reserve_next(
+            db, life, history, order, bound, now, manifest.fingerprint, qrow, srow,
+        )
         _require(_active_prefix(db, gate, token) == history, "rotation prefix mismatch")
         gate._audit(db, canonical_json(["cycle rotated", life.token, token, history.tip]), now)
     return Rotation(history, token, bound)
+
+
+def _reserve_next(db, life, history, order, bound, now, source_pin, qrow, srow):
+    """One atomic active-slot transition for authenticated synthetic/local sources.
+
+    The existing cycle_bindings.manifest field stores a source-proof digest;
+    local receipt proofs are explicitly domain-separated and independently checked.
+    """
+    gate = life.gate
+    _remember_trigger(db, qrow, srow)
+    # The entire old report sequence and its intent are sealed above. Only
+    # recycle their active slots, never attempts, archive, audit or quote IDs.
+    db.execute("DELETE FROM reports")
+    db.execute("DELETE FROM outbox WHERE token=?", (life.token,))
+    db.execute("DELETE FROM intents WHERE token=?", (life.token,))
+    db.execute("UPDATE uncertainty SET latched=0,incident=0,seal=?", (_digest([]),))
+    token = gate._reserve(db, order, bound, now, rotating=True)
+    db.execute("CREATE TABLE IF NOT EXISTS cycle_bindings("
+               "token TEXT PRIMARY KEY,prior_tip TEXT NOT NULL,manifest TEXT NOT NULL,"
+               "quote_body TEXT NOT NULL,seen_body TEXT NOT NULL)")
+    db.execute("INSERT INTO cycle_bindings VALUES(?,?,?,?,?)",
+               (token, history.tip, source_pin, canonical_json(qrow),
+                canonical_json(srow)))
+    return token

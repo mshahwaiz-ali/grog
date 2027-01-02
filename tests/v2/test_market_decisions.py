@@ -9,6 +9,7 @@ import pytest
 from grog.domain.ids import sha256_hex
 from grog.v2.accounting import Book
 from grog.v2.boundary import Contract, Manifest, Session
+from grog.v2.cycle_history import read_history
 from grog.v2.domain import (
     EventStamp,
     InstrumentGrid,
@@ -47,7 +48,10 @@ class Clock:
         return self.mono
 
 
-def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None, complete=False):
+def fixture(
+    tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None, complete=False,
+    max_age=100,
+):
     clock = Clock()
     sessions = sessions or (SessionWindow(0, 102 * HOUR, 102 * HOUR),)
     schedule = EventCalendar(
@@ -64,7 +68,7 @@ def fixture(tmp_path, *, role=StreamRole.SYNTHETIC, calendar=True, sessions=None
     policy = MarketPolicy(
         SourceStream("local", "test", role), grid,
         Evidence(EvidenceClass.LOCAL_TEST, "a" * 64, "b" * 64),
-        1, 100, 50, 200,
+        1, max_age, 50, 200,
     )
     journal = MarketJournal.create(
         tmp_path / "test.grogmarket", policy, clock, clock.elapsed_ms,
@@ -221,9 +225,11 @@ def test_missing_source_availability_blocks_decisions(tmp_path):
     assert not runtime.watchdog()
 
 
-def opening_fixture(tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1, sessions=None):
+def opening_fixture(
+    tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1, sessions=None, age=10,
+):
     runtime, clock, sessions, _ = fixture(
-        tmp_path, complete=True, role=role, sessions=sessions,
+        tmp_path, complete=True, role=role, sessions=sessions, max_age=max(100, age),
     )
     contract = Contract(
         runtime.journal.policy.grid, "LOCAL-PAPER-TEST", "USD", "USD", Decimal(1),
@@ -232,9 +238,9 @@ def opening_fixture(tmp_path, *, role=StreamRole.SYNTHETIC, haircut=1, sessions=
         "fixture", "bracket", "fixture", tuple(Session(s.start, s.end) for s in sessions),
     )
     book = Book(contract, "market-preview-v1", Decimal(100000), Decimal("0.01"), Decimal(25), 10)
-    policy = Policy(book, 10, 10, 400, 0, 10)
+    policy = Policy(book, age, 10, 400, 0, 10)
     economics = HypotheticalEconomics(
-        policy, Friction(Stress.BASE, 2, 10, 0, haircut, 1), "c" * 64,
+        policy, Friction(Stress.BASE, 2, age, 0, haircut, 1), "c" * 64,
     )
     ledger = tmp_path / "paper.grogledger"
     create_empty(ledger, book)
@@ -341,9 +347,12 @@ def test_preview_refuses_expired_latency_horizon(tmp_path):
         preview_first_entry(runtime, economics, ledger)
 
 
-def cycle_context(runtime, economics, ledger, *, arm=True):
+def cycle_context(runtime, economics, ledger, *, arm=True, max_cycles=1):
     preview = preview_first_entry(runtime, economics, ledger)
-    return open_local_cycle(runtime, economics, ledger, expected_preview=preview.evidence, arm=arm)
+    return open_local_cycle(
+        runtime, economics, ledger, expected_preview=preview.evidence,
+        arm=arm, max_cycles=max_cycles,
+    )
 
 
 def cycle_delivery(cycle, runtime, clock, seq, offset, price=110, *, depth=2):
@@ -481,3 +490,137 @@ def test_local_cycle_split_commit_does_not_retry(tmp_path, monkeypatch):
         assert not read(ledger, economics.policy.book).rows
         with pytest.raises(ValueError, match="contained"):
             cycle.tick()
+
+
+def series_fixture(tmp_path):
+    # Sparse, explicitly hypothetical virtual-clock fixture. No claim that
+    # a real market quote may remain fresh for an hour.
+    return opening_fixture(
+        tmp_path, age=HOUR + 100, sessions=(SessionWindow(0, 103 * HOUR, 103 * HOUR),),
+    )
+
+
+def first_flat(cycle, runtime, clock, stop):
+    filled = cycle_delivery(cycle, runtime, clock, 102, 4)
+    assert filled.position == filled.protected == 2
+    flat = cycle_delivery(cycle, runtime, clock, 103, 5, stop - 1)
+    assert not flat.position and not flat.pending
+    assert not cycle._life.gate.status().halted
+    return flat
+
+
+def second_signal(cycle, runtime, clock):
+    idle = cycle_delivery(cycle, runtime, clock, 104, 8, 130)
+    assert not idle.position and not idle.pending and cycle.cycles == 1
+    return cycle_delivery(cycle, runtime, clock, 105, HOUR, 130)
+
+
+def test_local_series_carries_cash_risk_and_exact_facts(tmp_path):
+    runtime, clock, economics, ledger, _ = series_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    book = economics.policy.book
+    with cycle_context(runtime, economics, ledger, max_cycles=2) as cycle:
+        first = first_flat(cycle, runtime, clock, preview.stop)
+        first_token = first.token
+        second = second_signal(cycle, runtime, clock)
+        assert second.phase == "SUBMITTED" and not second.position
+        assert second.cash == first.cash and second.token != first_token
+        assert cycle.cycles == 2
+        assert not read(ledger, book).rows
+        witness = cycle._schedule.statement
+        stop = witness.order.stop
+        assert witness.daily_base == witness.weekly_base == int(
+            Fraction(book.initial) / Fraction(book.quantum)
+        )
+        filled = cycle_delivery(cycle, runtime, clock, 106, HOUR + 4, 130)
+        assert filled.position == filled.protected == 2
+        flat = cycle_delivery(cycle, runtime, clock, 107, HOUR + 5, stop - 1)
+        assert not flat.position and not flat.pending
+        with pytest.raises(ValueError, match="already flat"):
+            cycle_delivery(cycle, runtime, clock, 108, HOUR + 6, 131)
+        assert runtime.journal.verify().sequence == 107
+        result = cycle.finish()
+        assert result.cycles == 2 and result.archive_tip is not None
+        assert result.proof.cash == (
+            first.cash + (stop - 1 - 131) * 2 * book.tick_value
+            - 2 * economics.policy.round_trip_fee * Fraction(book.quantum)
+        )
+        gate = Gate(cycle.risk_path, economics.policy)
+        archive = read_history(gate, expected_tip=result.archive_tip)
+        assert archive.cash == result.proof.cash and len(archive.cycles) == 2
+        assert len(archive.facts) == 4 and len({f.identity for f in archive.facts}) == 4
+        assert archive.cycles[0].closed.proof.token == first_token
+        assert archive.cycles[1].closed.proof.token == result.proof.token
+        assert archive.cycles[1].closed.snapshot.equity == int(
+            first.cash / Fraction(book.quantum)
+        )
+        assert archive.cycles[1].closed.snapshot.peak >= archive.cycles[0].control_peak
+        assert gate.status().attempts == 2 and gate.status().reserved == 0
+        rows = read(ledger, book, expected_tip=result.ledger_tip).rows
+        assert rows[-1].cash == archive.cash and not rows[-1].position
+
+
+def test_local_series_operator_stop_cannot_rotate(tmp_path):
+    runtime, clock, economics, ledger, _ = series_fixture(tmp_path)
+    with cycle_context(runtime, economics, ledger, max_cycles=2) as cycle:
+        filled = cycle_delivery(cycle, runtime, clock, 102, 4)
+        assert filled.position == 2
+        assert cycle.request_close().position == 2
+        flat = cycle_delivery(cycle, runtime, clock, 103, 8)
+        assert not flat.position
+        with pytest.raises(ValueError, match="already flat"):
+            cycle_delivery(cycle, runtime, clock, 104, HOUR, 130)
+        result = cycle.finish()
+        assert result.cycles == 1 and result.archive_tip is not None
+        assert Gate(cycle.risk_path, economics.policy).status().attempts == 1
+
+
+def test_local_series_tampered_rotation_proof_contains(tmp_path):
+    runtime, clock, economics, ledger, _ = series_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    with cycle_context(runtime, economics, ledger, max_cycles=2) as cycle:
+        first_flat(cycle, runtime, clock, preview.stop)
+        second_signal(cycle, runtime, clock)
+        gate = Gate(cycle.risk_path, economics.policy)
+        with gate._transaction() as db:
+            db.execute("UPDATE local_market_rotations SET body='{}'")
+        with pytest.raises(ValueError, match="local rotation proof digest"):
+            cycle.tick()
+        assert cycle.fault and gate.status().halted
+        assert not read(ledger, economics.policy.book).rows
+
+
+def test_local_series_interrupted_rotation_preserves_retired_cycle(tmp_path, monkeypatch):
+    runtime, clock, economics, ledger, _ = series_fixture(tmp_path)
+    preview = preview_first_entry(runtime, economics, ledger)
+    with cycle_context(runtime, economics, ledger, max_cycles=2) as cycle:
+        first = first_flat(cycle, runtime, clock, preview.stop)
+        idle = cycle_delivery(cycle, runtime, clock, 104, 8, 130)
+        assert not idle.position
+
+        def interrupted(*args, **kwargs):
+            raise RuntimeError("interrupted rotation before dispatch")
+
+        monkeypatch.setattr(Gate, "dispatch", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted rotation"):
+            cycle_delivery(cycle, runtime, clock, 105, HOUR, 130)
+        gate = Gate(cycle.risk_path, economics.policy)
+        assert gate.status().halted and gate.status().attempts == 1
+        assert gate.status().reserved > 0
+        with gate._transaction() as db:
+            tip = db.execute("SELECT tip FROM cycle_head").fetchone()[0]
+        archive = read_history(gate, expected_tip=tip)
+        assert archive.cash == first.cash and len(archive.cycles) == 1
+        assert runtime.journal.verify().sequence == 105
+        assert not read(ledger, economics.policy.book).rows
+        with pytest.raises(ValueError, match="contained"):
+            cycle.tick()
+
+
+@pytest.mark.parametrize("bound", [0, True, 129])
+def test_local_series_invalid_bound_no_claim(tmp_path, bound):
+    runtime, _, economics, ledger, _ = opening_fixture(tmp_path)
+    with pytest.raises(ValueError, match="local cycle bound"):
+        with cycle_context(runtime, economics, ledger, max_cycles=bound):
+            pytest.fail("invalid series bound")
+    assert not ledger.with_suffix(".grogrisk").exists()
