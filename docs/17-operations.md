@@ -41,3 +41,16 @@ Use a separate V2 rollback-journal database. FULL was the isolated T0 recovery b
 The Python entry point `grog.v2.market_supervisor.run_local_supervisor` owns a preflighted `MarketDecisions` instance with its original `StepClock`, a bounded `LocalInbox`, explicit timing limits, the current verified preview digest, and explicit local arm. Start from the existing verified warm-up/current proposal and original empty local ledger; producer input consists of normalized scheduled LOCAL_TEST observations only. The supervisor is synchronous and owns the financial state transitions under the existing lease. Do not mutate the logical clock or journal from a producer. Seal the inbox on EOF; request stop to allow bounded later closeout quotes; the independently persisted M3a `operator_halt_local` remains the durable veto. A completed outcome requires the original independent terminal publication. A contained outcome or raised failure is not proof of flatness. Inspect original stores, retain outstanding reserves/protection and unconsumed input, and use the explicit M3a lease-scoped containment or prepared flat recovery APIs only. Never rerun the same claim to submit again.
 
 The pacing loop waits independently of observations, rejects a receipt behind logical time or beyond the lag bound, and checks timer overrun at boundaries. It is not a hard real-time process watchdog, external connector, installed service or permission to acquire data. Native deterministic pacing tests and subsequent measured OS/runtime qualification must pass before describing it as an operational unattended service.
+
+## Standalone local-market launch (M3c candidate)
+
+Use a new directory under the owner's dedicated local temporary/evidence area and retain the preflight SHA-256 independently. The following invocations are examples from an activated repository virtual environment, not evidence of execution:
+
+```sh
+python -m grog.v2.market_cli preflight "$run" --scenario protective-stop --step-ms 2000
+python -m grog.v2.market_cli start "$run" --scenario protective-stop --step-ms 2000 \
+    --sha256 "$pin" --arm-local-test
+python -m grog.v2.market_cli status "$run" --sha256 "$pin"
+```
+
+The path must not exist for preflight/start; set `run` to the intended new directory and `pin` to the exact returned `plan_sha256`. Keep stdout/stderr and the original run directory. The generated protective-stop fixture should close with a checked terminal ledger; the separate `open-eof` fixture deliberately leaves open exposure and must exit nonzero, retain reservations and report reconciliation required. All values and timing assumptions are hypothetical, explicitly local-test only. During execution a separate terminal can invoke `halt` with the same path/pin. SIGINT or SIGTERM requests bounded closeout at the next controller boundary. For an abandoned run use `contain` under the exclusive lease; `recover` completes only an original independently prepared flat publication. Never rerun start against the same directory or interpret an unfinished outcome as flat. Preserve exact source release/lock/runtime and all original inputs/stores. This CLI does not install an OS service, fetch market data, enable broker orders or certify actual OS pacing.

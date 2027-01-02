@@ -1301,3 +1301,7 @@ Owner console at f18db012: **296/296 PASS** in 96.25s, targeted Ruff PASS, clean
 ### M3b candidate — bounded scheduled local runtime
 
 See [37](37-local-paper-engine.md). Added an explicitly armed single-owner LOCAL_TEST supervisor with bounded validated inbox, monotonic pacing, independently scheduled no-quote checks, overrun/overload containment, bounded operator/EOF/runtime closeout drain and prepared flat publication. Existing M2 risk/OMS and M3a recovery reused. M3a/M3b consolidated native checks pending; independent process watchdog, actual clock/OS qualification and authorized market-data UAT not established. No provider or broker route, no rearm. Formal 8/15; real-money HOLD.
+
+### M3c candidate — standalone pinned local-market launch and operator CLI
+
+See [37](37-local-paper-engine.md) and [17](17-operations.md). New `python -m grog.v2.market_cli` preflight/start/status/halt/contain/recover command set, create-only input/release pins, explicit LOCAL_TEST arm, two bounded generated scenarios, cooperative signal closeout, original recovery APIs and focused tests. No legacy CLI replacement, live feed, service installation or auto-restart. M3a–M3c native focused gate and actual OS pacing smoke pending. Formal acceptance 8/15; real-money HOLD.

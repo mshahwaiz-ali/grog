@@ -207,7 +207,7 @@ def _contain(cycle, clock, at, reason):
         cycle._contain(reason)
 
 
-def _drive(cycle, clock, inbox, limits, started, origin):
+def _drive(cycle, clock, inbox, limits, started, origin, stop_requested):
     previous = started
     next_tick = origin
     end = origin + limits.run_ms
@@ -229,6 +229,10 @@ def _drive(cycle, clock, inbox, limits, started, origin):
         target = sample()
         snapshot = inbox._snapshot()
         head, sealed, stop, fault = snapshot
+        if stop_requested is not None:
+            requested = stop_requested()
+            _require(type(requested) is bool, "invalid supervisor stop callback")
+            stop = stop or requested
         if fault is not None:
             reason = "local input fault: " + fault
             _contain(cycle, clock, target, reason)
@@ -299,6 +303,7 @@ def _drive(cycle, clock, inbox, limits, started, origin):
 def run_local_supervisor(
     runtime, economics, ledger, clock: StepClock, inbox: LocalInbox,
     *, expected_preview: str, arm: bool, max_cycles: int = 1, limits: SupervisorLimits,
+    stop_requested=None,
 ) -> SupervisorOutcome:
     """Run a bounded explicitly armed local series, paced by an independent timer.
 
@@ -321,6 +326,10 @@ def run_local_supervisor(
     _require(limits.poll_ms <= health and limits.max_lag_ms <= health,
              "local supervisor timing exceeds health bound")
     _require(arm is True, "explicit local paper arm required")
+    _require(stop_requested is None or callable(stop_requested), "local stop callback")
+    if stop_requested is not None:
+        requested = stop_requested()
+        _require(type(requested) is bool and not requested, "local supervisor stopped before arm")
     with clock._claim():
         origin = clock.now_ms()
         inbox._claim(origin, journal.verify().sequence)
@@ -330,6 +339,6 @@ def run_local_supervisor(
                 runtime, economics, ledger, expected_preview=expected_preview,
                 arm=arm, max_cycles=max_cycles,
             ) as cycle:
-                return _drive(cycle, clock, inbox, limits, started, origin)
+                return _drive(cycle, clock, inbox, limits, started, origin, stop_requested)
         finally:
             inbox._close()
