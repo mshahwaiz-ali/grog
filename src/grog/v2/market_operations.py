@@ -49,6 +49,7 @@ def inspect_local(source, ledger) -> LocalPaperStatus:
     A visible position is the local OMS projection, not an independent proof.
     """
     gate, ledger = _gate(source, ledger)
+    source.journal.verify_model_origin()
     with read_local_gate(gate, source, ledger) as db:
         _, _, seq, chain = _initial(db)
         state = source.journal.verify()
@@ -91,6 +92,7 @@ def inspect_local(source, ledger) -> LocalPaperStatus:
         return LocalPaperStatus(
             phase, halted, attempts, reserved, position, protected, pending, cash,
             seq, state.sequence, state.fault, match, history.tip, publication,
+            mode=source.journal.policy.evidence.kind.value,
         )
 
 

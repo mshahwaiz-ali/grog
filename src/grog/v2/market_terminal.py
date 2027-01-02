@@ -27,6 +27,7 @@ class TerminalPublication:
     marks_tip: str
     cycles: int
     archive_tip: str | None
+    mode: str = "LOCAL_TEST"
 
 
 @contextmanager
@@ -57,6 +58,7 @@ def _active_token(db):
 
 def _source_prefix(db, source, token, ledger):
     """Compare every consumed receipt with the risk-store lineage."""
+    source.journal.verify_model_origin()
     seq, chain = verify_local_tip(db, source, token, ledger)
     data, _, _, _ = _initial(db)
     start, start_chain = data["trigger"]
@@ -171,6 +173,7 @@ def _validate(db, gate, source, ledger, plan):
     return TerminalPublication(
         proof, plan["ledger_tip"], plan["seq"], plan["chain"],
         plan["marks"]["tip"], plan["cycles"], plan["archive"],
+        mode=source.journal.policy.evidence.kind.value,
     ), facts
 
 

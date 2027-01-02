@@ -13,17 +13,28 @@ from pathlib import Path
 from grog.domain.clock import Clock
 from grog.domain.ids import canonical_json
 from grog.v2.boundary import decode_quote
-from grog.v2.domain import ArrivalCursor, InstrumentGrid, QuoteEvent, SourceStream, _digest, _uint
+from grog.v2.domain import (
+    ArrivalCursor,
+    InstrumentGrid,
+    QuoteEvent,
+    SourceStream,
+    StreamRole,
+    _digest,
+    _uint,
+)
 
 APP_ID = 0x47524D31
 GENESIS = "0" * 64
 MAX_RAW = 16384
 MAX_DELIVERIES = 4096
 MAX_READ = 128
+MODEL_SOURCE_ID = "indicative-model"
+MODEL_GRID_VERSION = "indicative-model-v1"
 
 
 class EvidenceClass(StrEnum):
     LOCAL_TEST = "LOCAL_TEST"
+    INDICATIVE_MODEL = "INDICATIVE_MODEL"
     AUTHORIZED_MARKET_DATA = "AUTHORIZED_MARKET_DATA"
 
 
@@ -67,9 +78,32 @@ class MarketPolicy:
             raise ValueError("invalid source identity")
         if not isinstance(self.evidence, Evidence):
             raise ValueError("invalid evidence envelope")
-        # M4 requires a separate rights/quality gate. A digest is not authorization.
-        if self.evidence.kind is not EvidenceClass.LOCAL_TEST:
+        # M4 qualified external admission remains disabled. Modeled replay
+        # has a separate role/namespace and requires the original model on open.
+        if self.evidence.kind is EvidenceClass.AUTHORIZED_MARKET_DATA:
             raise ValueError("external observation admission is not enabled")
+        model_namespace = (
+            self.stream.role is StreamRole.MODELED
+            or self.stream.source_id == MODEL_SOURCE_ID
+            or self.grid.version == MODEL_GRID_VERSION
+        )
+        if self.evidence.kind is EvidenceClass.INDICATIVE_MODEL:
+            identity = self.grid.identity
+            if not (
+                self.stream.role is StreamRole.MODELED
+                and self.stream.source_id == MODEL_SOURCE_ID
+                and self.grid.version == MODEL_GRID_VERSION
+                and (identity.venue, identity.symbol, identity.broker, identity.server)
+                == ("SIM", "XAUUSD", "local-model", "replay")
+                and identity.contract_id == self.stream.stream_id
+                == self.evidence.provenance_sha256
+                and self.evidence.permission_sha256 != GENESIS
+                and self.grid.quantity_step is not None and self.grid.expiry_ms is not None
+                and self.first_source_sequence == 1
+            ):
+                raise ValueError("invalid indicative model namespace")
+        elif model_namespace:
+            raise ValueError("indicative model namespace requires modeled evidence")
         _uint("first source sequence", self.first_source_sequence)
         _uint("maximum age", self.max_age_ms, 1)
         _uint("maximum silence", self.max_silence_ms, 1)
@@ -236,6 +270,19 @@ def _receipt(row, preceding: str) -> MarketReceipt:
     return MarketReceipt(seq, quote, mode, status, chain)
 
 
+def _validate_model(policy, model):
+    if policy.evidence.kind is not EvidenceClass.INDICATIVE_MODEL:
+        if model is not None:
+            raise ValueError("model binding requires indicative evidence")
+        return
+    # Lazy import: the replay builder itself uses the existing journal types.
+    from grog.v2.indicative_replay import IndicativeReplay
+
+    if type(model) is not IndicativeReplay or model.policy != policy:
+        raise ValueError("original indicative model required")
+    model.verify_origin()
+
+
 class MarketJournal:
     """Verified bounded prefix. No provider I/O, trade authority or automatic rearm."""
 
@@ -245,7 +292,10 @@ class MarketJournal:
         policy: MarketPolicy,
         clock: Clock,
         monotonic_ms: Callable[[], int],
+        *, model=None,
     ) -> None:
+        _validate_model(policy, model)
+        self._model = model
         self.path = _path(path)
         self.policy = policy
         self._clock = clock
@@ -257,7 +307,9 @@ class MarketJournal:
     @classmethod
     def create(
         cls, path: Path, policy: MarketPolicy, clock: Clock, monotonic_ms: Callable[[], int],
+        *, model=None,
     ) -> "MarketJournal":
+        _validate_model(policy, model)
         path = _path(path)
         # Create-only identity; never overwrite or silently recreate a missing original.
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -272,7 +324,18 @@ class MarketJournal:
             )
             db.execute("CREATE INDEX delivery_identity ON deliveries(event_id,seq)")
             _save(db, policy, MarketCursor())
-        return cls(path, policy, clock, monotonic_ms)
+        return cls(path, policy, clock, monotonic_ms, model=model)
+
+    @property
+    def model(self):
+        return self._model
+
+    def verify_model_origin(self):
+        _validate_model(self.policy, self._model)
+
+    def _check_model(self, quote, raw, mode):
+        if self._model is not None:
+            self._model.check_frame(quote, raw, mode)
 
     def snapshot(self) -> MarketCursor:
         with _connect(self.path, write=False) as db:
@@ -290,6 +353,7 @@ class MarketJournal:
             receipt = None
             for row in db.execute("SELECT * FROM deliveries ORDER BY seq"):
                 receipt = _receipt(row, state.chain)
+                self._check_model(receipt.quote, row[4], receipt.mode)
                 state, status = _advance(
                     state, self.policy, receipt.quote, receipt.mode, _prior(db, receipt.quote)
                 )
@@ -321,6 +385,7 @@ class MarketJournal:
                 "SELECT * FROM deliveries WHERE seq>? ORDER BY seq LIMIT ?", (sequence, limit)
             ):
                 receipt = _receipt(row, chain)
+                self._check_model(receipt.quote, row[4], receipt.mode)
                 if receipt.sequence != sequence + 1:
                     raise ValueError("observation read gap")
                 result.append(receipt)
@@ -346,6 +411,7 @@ class MarketJournal:
         if not isinstance(mode, DeliveryMode):
             raise ValueError("invalid delivery mode")
         quote = _decode(record, raw, payload)
+        self._check_model(quote, raw, mode)
         wall, mono = self._clocks()
         if quote.stamp.received_time_ms > wall:
             raise ValueError("receipt is ahead of local UTC clock")

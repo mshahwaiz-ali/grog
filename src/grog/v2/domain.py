@@ -142,6 +142,7 @@ class StreamRole(StrEnum):
     REFERENCE = "REFERENCE"
     EXECUTION = "EXECUTION"
     SYNTHETIC = "SYNTHETIC"
+    MODELED = "MODELED"
 
 
 @dataclass(frozen=True, slots=True)

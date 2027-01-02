@@ -279,6 +279,7 @@ class LocalPaperCycle:
             result = LocalPaperResult(
                 proof, published.ledger_tip, published.receipt_sequence,
                 published.receipt_chain, published.marks_tip,
+                mode=self._source.journal.policy.evidence.kind.value,
                 cycles=self._cycles, archive_tip=archive_tip,
             )
             self._result = result
@@ -304,6 +305,7 @@ def open_local_cycle(
     _require(ledger.suffix == ".grogledger", "dedicated local opening ledger")
     with lease(ledger.parent):
         identity = file_identity(ledger)
+        runtime.journal.verify_model_origin()
         preview, order, snapshot, profile, decision = _prepare_first_entry(
             runtime, economics, ledger,
         )

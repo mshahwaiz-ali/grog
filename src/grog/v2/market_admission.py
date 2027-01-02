@@ -78,10 +78,15 @@ def checked_current(
     policy = economics.policy
     contract = policy.book.contract
     if (
-        source.evidence.kind is not EvidenceClass.LOCAL_TEST
+        source.evidence.kind not in (EvidenceClass.LOCAL_TEST, EvidenceClass.INDICATIVE_MODEL)
         or source.stream.role is StreamRole.REFERENCE
     ):
         raise ValueError("unsupported local paper source")
+    if source.evidence.kind is EvidenceClass.INDICATIVE_MODEL and (
+        journal.model is None or policy.book.run != journal.model.key
+        or economics.assumptions_sha256 != journal.model.economics_sha256
+    ):
+        raise ValueError("indicative economics binding")
     if source.grid != contract.grid:
         raise ValueError("instrument grid mismatch")
     state, actual = journal.verified_tail()

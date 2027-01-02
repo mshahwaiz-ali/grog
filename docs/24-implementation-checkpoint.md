@@ -1322,3 +1322,7 @@ Owner-local `6d3eb7c14a9103bd7b1158a45efd6bae48843337`: **27/27 focused pytest P
 
 See [37](37-local-paper-engine.md) and [V2-23](11-decisions.md). Additive biquote REST reference decoder, raw-first capture wrapper and read-only separately pinned hypothetical-liquidity projection; no network, admission or OMS changes. Focused schema/negative-path tests authored, native execution pending. Original source facts remain unknown and unchanged; no actual source acquisition or market UAT claim. M4a–M4b1 27/27 owner-local evidence remains unchanged. Formal 8/15 and real-money HOLD.
 
+### I2a indicative replay candidate — 2027-01-02
+
+Add original-model-bound journal and create-only finite replay through existing simulated risk/OMS/independent ledger reconciliation. Separate MODELED/INDICATIVE_MODEL classification; no qualified-external or LOCAL_TEST retagging. Tests authored for fixture stop, idle, unresolved EOF, exact original source and recovery. Native execution pending. See [37](37-local-paper-engine.md); continuous multi-segment warm-up/custody, operational clock, source rights/sample, and actual market UAT remain outstanding. Formal 8/15; funded HOLD.
+
