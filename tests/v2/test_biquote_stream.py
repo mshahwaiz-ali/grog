@@ -1,0 +1,229 @@
+"""I3b1: bounded reference stream custody; every network call is replaced."""
+
+import json
+import sys
+from datetime import UTC, datetime
+from hashlib import sha256
+from types import ModuleType
+
+import pytest
+
+from grog.v2 import biquote_stream as stream
+from grog.v2.market_review import EVIDENCE
+from grog.v2.market_supervisor import StepClock
+from grog.v2.paired_operator import _bytes
+
+BASE = 1798800000000
+UPSTREAM = "fixture.example"
+
+
+def hub(body):
+    return json.dumps(body, separators=(",", ":")) + "\x1e"
+
+
+def tick(bid=4000.001, **changes):
+    row = dict(
+        symbol="XAUUSD", source=UPSTREAM,
+        timestamp=datetime.fromtimestamp(BASE // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        bid=bid, ask=4000.003,
+    )
+    row.update(changes)
+    return hub(dict(type=1, target="ReceiveTick", arguments=[row]))
+
+
+def plan(tmp_path, **changes):
+    root = tmp_path / "plan"
+    root.mkdir()
+    pins = {}
+    for name in EVIDENCE:
+        raw = f"FIXTURE ONLY: {name}".encode()
+        (root / (name + ".evidence")).write_bytes(raw)
+        pins[name] = sha256(raw).hexdigest()
+    body = dict(
+        schema=stream.SCHEMA, endpoint=stream.ENDPOINT,
+        reference=dict(upstream=UPSTREAM, epoch="fixture", price_tick=".001"),
+        evidence=pins, start_ms=BASE, end_ms=BASE + 6000,
+        max_records=8, open_timeout_ms=1000, silence_ms=10000,
+        max_age_ms=2000, max_clock_drift_ms=1,
+    )
+    body.update(changes)
+    raw = _bytes(body)
+    (root / "stream-plan.json").write_bytes(raw)
+    return root, tmp_path / "capture", sha256(raw).hexdigest()
+
+
+class Socket:
+    def __init__(self, clock, messages):
+        self.clock = clock
+        self.messages = iter(messages)
+        self.sent = []
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.closed = True
+
+    def send(self, value):
+        self.sent.append(value)
+
+    def recv(self, *, timeout):
+        try:
+            message = next(self.messages)
+        except StopIteration:
+            self.clock.advance_to(self.clock.now_ms() + round(timeout * 1000))
+            raise TimeoutError from None
+        self.clock.advance_to(self.clock.now_ms() + 100)
+        return message
+
+
+def fake(monkeypatch, messages):
+    clock = StepClock(BASE)
+    socket = Socket(clock, messages)
+    monkeypatch.setattr(stream, "SystemClock", lambda: clock)
+    monkeypatch.setattr(stream, "_system_elapsed_ms", clock.elapsed_ms)
+    monkeypatch.setattr(stream, "_connect", lambda body: socket)
+    monkeypatch.setattr(stream, "SEGMENT_ROWS", 4)
+    return socket
+
+
+def handshake():
+    return [hub({}), hub(dict(type=3, invocationId="1"))]
+
+
+def capture(root, output, pin):
+    return stream.capture_stream(root, output, expected_sha256=pin, rights_reviewed=True)
+
+
+def test_segmented_stream_preserves_all_same_second_ticks(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path)
+    socket = fake(monkeypatch, [*handshake(), tick(), tick(4000.002)])
+    report = capture(root, output, pin)
+    assert socket.sent == [stream.HANDSHAKE.decode(), stream.SUBSCRIBE.decode()]
+    assert socket.closed and report["reason"] == "capacity"
+    assert report["records"] == 8 and len(report["segment_sha256"]) == 2
+    assert report["diagnostics"]["ticks"] == 2
+    assert report["diagnostics"]["same_second"] == 1
+    assert report["diagnostics"]["unknown_freshness"] == 2
+    assert report["diagnostics"]["subscription_ack"]
+    assert not report["qualified"] and not report["external_entry_enabled"]
+    assert not report["rights_verified"] and report["transport_linkage_pass"]
+    rows = [
+        json.loads(line) for path in sorted(output.glob("raw-*.jsonl"))
+        for line in path.read_bytes().splitlines()
+    ]
+    originals = [bytes.fromhex(row[4]) for row in rows if row[1] == "recv"]
+    assert originals == [m.encode() for m in [*handshake(), tick(), tick(4000.002)]]
+    before = {p.name: p.read_bytes() for p in output.iterdir()}
+    assert stream.inspect_stream(
+        output, expected_sha256=pin, seal_sha256=report["seal_sha256"],
+    ) == report
+    assert {p.name: p.read_bytes() for p in output.iterdir()} == before
+    raw = output / "raw-0002.jsonl"
+    raw.write_bytes(raw.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="stream raw digest"):
+        stream.inspect_stream(output, expected_sha256=pin, seal_sha256=report["seal_sha256"])
+
+
+def test_window_shutdown_without_fabricated_quote(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path, max_records=16)
+    socket = fake(monkeypatch, [*handshake(), tick()])
+    report = capture(root, output, pin)
+    assert socket.closed and report["reason"] == "window"
+    assert report["diagnostics"]["ticks"] == 1 and report["records"] == 7
+
+
+def test_stream_ping_does_not_count_as_quote(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path, max_records=16, silence_ms=2000)
+    socket = fake(monkeypatch, [*handshake(), hub(dict(type=6))])
+    with pytest.raises(ValueError, match="stream quote silence"):
+        capture(root, output, pin)
+    assert socket.closed and not (output / "stream-seal.json").exists()
+    assert any(p.name.startswith("raw-") for p in output.iterdir())
+
+
+@pytest.mark.parametrize("message,reason", [
+    (b"binary", "binary hub message"),
+    ('{"type":1,"type":1}\x1e', "duplicate biquote JSON field"),
+    (hub(dict(type=7, allowReconnect=True)), "hub closed"),
+    (tick(source="other.example"), "stream source identity"),
+    (tick(4000.004), "crossed stream quote"),
+    (hub(dict(type=1, target="ReceiveTrade", arguments=[{}])), "unexpected hub invocation"),
+])
+def test_invalid_received_message_is_retained_without_seal(
+    tmp_path, monkeypatch, message, reason,
+):
+    root, output, pin = plan(tmp_path, max_records=16)
+    socket = fake(monkeypatch, [*handshake(), message])
+    with pytest.raises(ValueError, match=reason):
+        capture(root, output, pin)
+    assert socket.closed and not (output / "stream-seal.json").exists()
+    raw = message if isinstance(message, bytes) else message.encode()
+    rows = [
+        json.loads(line) for path in sorted(output.glob("raw-*.jsonl"))
+        for line in path.read_bytes().splitlines()
+    ]
+    assert bytes.fromhex(rows[-1][4]) == raw
+
+
+def test_stale_and_future_ticks_remain_diagnostic(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path)
+    future = datetime.fromtimestamp(BASE // 1000 + 5, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fake(monkeypatch, [
+        *handshake(),
+        tick(marketState="closed", stale=True, quoteAgeSeconds=5),
+        tick(timestamp=future, marketState="open", stale=False, quoteAgeSeconds=0),
+    ])
+    report = capture(root, output, pin)
+    assert report["diagnostics"]["stale"] == 1
+    assert report["diagnostics"]["clock_conflicts"] == 1
+    assert not report["qualified"]
+
+
+def test_review_pin_and_no_overwrite(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path)
+    socket = fake(monkeypatch, [*handshake(), tick(), tick()])
+    with pytest.raises(ValueError, match="explicit original rights review"):
+        stream.capture_stream(root, output, expected_sha256=pin)
+    with pytest.raises(ValueError, match="record digest"):
+        capture(root, output, "a" * 64)
+    assert not socket.sent and not output.exists()
+    capture(root, output, pin)
+    with pytest.raises(ValueError, match="new stream directory"):
+        capture(root, output, pin)
+
+
+def test_sealed_run_rejects_unaccounted_files(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path)
+    fake(monkeypatch, [*handshake(), tick(), tick()])
+    report = capture(root, output, pin)
+    (output / "raw-0003.jsonl").write_bytes(b"partial")
+    with pytest.raises(ValueError, match="unexpected stream files"):
+        stream.inspect_stream(output, expected_sha256=pin, seal_sha256=report["seal_sha256"])
+
+
+def test_transport_dependency_and_fixed_verified_endpoint(monkeypatch):
+    ws = ModuleType("websockets")
+    ws.__version__ = "16.0"
+    sync = ModuleType("websockets.sync")
+    client = ModuleType("websockets.sync.client")
+    calls = []
+
+    def connect(endpoint, **kwargs):
+        calls.append((endpoint, kwargs))
+        return "fixture connection"
+
+    client.connect = connect
+    for module in (ws, sync, client):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert stream._connect({"open_timeout_ms": 1000}) == "fixture connection"
+    endpoint, kwargs = calls[0]
+    assert endpoint == stream.ENDPOINT
+    assert kwargs["ssl"].check_hostname and kwargs["proxy"] is None
+    assert kwargs["compression"] is None and kwargs["max_size"] == stream.MAX_MESSAGE
+    assert kwargs["open_timeout"] == 1 and kwargs["close_timeout"] == 1
+    ws.__version__ = "15.0"
+    with pytest.raises(ValueError, match="reviewed websockets"):
+        stream._connect({"open_timeout_ms": 1000})
+    assert len(calls) == 1
