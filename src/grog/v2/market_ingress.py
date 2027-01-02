@@ -1,0 +1,384 @@
+"""M1: bounded observation custody, separate from synthetic research and execution."""
+
+import json
+import os
+import re
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from grog.domain.clock import Clock
+from grog.domain.ids import canonical_json
+from grog.v2.boundary import decode_quote
+from grog.v2.domain import ArrivalCursor, InstrumentGrid, QuoteEvent, SourceStream, _digest, _uint
+
+APP_ID = 0x47524D31
+GENESIS = "0" * 64
+MAX_RAW = 16384
+MAX_DELIVERIES = 4096
+MAX_READ = 128
+
+
+class EvidenceClass(StrEnum):
+    LOCAL_TEST = "LOCAL_TEST"
+    AUTHORIZED_MARKET_DATA = "AUTHORIZED_MARKET_DATA"
+
+
+class DeliveryMode(StrEnum):
+    CURRENT = "CURRENT"
+    CATCHUP = "CATCHUP"
+
+
+def _sha(value: str) -> None:
+    if type(value) is not str or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError("invalid evidence digest")
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """Evidence references, not proof of rights or a source connection capability."""
+
+    kind: EvidenceClass
+    provenance_sha256: str
+    permission_sha256: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, EvidenceClass):
+            raise ValueError("invalid evidence class")
+        _sha(self.provenance_sha256)
+        _sha(self.permission_sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class MarketPolicy:
+    stream: SourceStream
+    grid: InstrumentGrid
+    evidence: Evidence
+    first_source_sequence: int
+    max_age_ms: int
+    max_silence_ms: int
+    max_deliveries: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.stream, SourceStream) or not isinstance(self.grid, InstrumentGrid):
+            raise ValueError("invalid source identity")
+        if not isinstance(self.evidence, Evidence):
+            raise ValueError("invalid evidence envelope")
+        # M4 requires a separate rights/quality gate. A digest is not authorization.
+        if self.evidence.kind is not EvidenceClass.LOCAL_TEST:
+            raise ValueError("external observation admission is not enabled")
+        _uint("first source sequence", self.first_source_sequence)
+        _uint("maximum age", self.max_age_ms, 1)
+        _uint("maximum silence", self.max_silence_ms, 1)
+        _uint("maximum deliveries", self.max_deliveries, 1)
+        if self.max_deliveries > MAX_DELIVERIES:
+            raise ValueError("observation capacity exceeds bound")
+
+    def record(self) -> str:
+        return canonical_json({
+            "version": 1,
+            "stream": self.stream.record(),
+            "grid": self.grid.record(),
+            "evidence": asdict(self.evidence),
+            "first_source_sequence": self.first_source_sequence,
+            "max_age_ms": self.max_age_ms,
+            "max_silence_ms": self.max_silence_ms,
+            "max_deliveries": self.max_deliveries,
+        })
+
+
+@dataclass(frozen=True, slots=True)
+class MarketCursor:
+    sequence: int = 0
+    source_sequence: int | None = None
+    event_ms: int | None = None
+    receipt_ms: int | None = None
+    fault: str | None = None
+    chain: str = GENESIS
+
+
+@dataclass(frozen=True, slots=True)
+class MarketReceipt:
+    sequence: int
+    quote: QuoteEvent
+    mode: DeliveryMode
+    status: str
+    chain: str
+
+
+def _decode(record: str, raw: bytes, payload: str) -> QuoteEvent:
+    _sha(payload)
+    if type(raw) is not bytes or not 1 <= len(raw) <= MAX_RAW:
+        raise ValueError("invalid observation raw size")
+    return decode_quote(record, raw, payload)
+
+
+def _advance(
+    state: MarketCursor,
+    policy: MarketPolicy,
+    quote: QuoteEvent,
+    mode: DeliveryMode,
+    prior: str | None,
+) -> tuple[MarketCursor, str]:
+    stamp = quote.stamp
+    seq = ArrivalCursor(state.sequence).advance(stamp).last_sequence
+    if state.fault:
+        status = "blocked"
+    elif stamp.stream != policy.stream or quote.grid != policy.grid:
+        status = "identity mismatch"
+    elif state.receipt_ms is not None and stamp.received_time_ms < state.receipt_ms:
+        status = "receipt regression"
+    elif stamp.clock_conflict:
+        status = "clock conflict"
+    elif prior is not None:
+        status = "duplicate" if prior == quote.payload_hash else "conflict"
+    elif stamp.source_sequence is None:
+        status = "missing source sequence"
+    elif stamp.source_sequence != (
+        policy.first_source_sequence
+        if state.source_sequence is None else state.source_sequence + 1
+    ):
+        status = "source sequence discontinuity"
+    elif state.event_ms is not None and stamp.event_time_ms < state.event_ms:
+        status = "event regression"
+    else:
+        # Unknown source flags are never promoted to current observations.
+        current = (
+            mode is DeliveryMode.CURRENT
+            and not quote.source_flags
+            and stamp.received_time_ms - stamp.event_time_ms <= policy.max_age_ms
+        )
+        status = "current" if current else "historical"
+    accepted = status in ("current", "historical")
+    fault = state.fault
+    if status not in ("current", "historical", "duplicate") and fault is None:
+        fault = status
+    return MarketCursor(
+        sequence=seq,
+        source_sequence=stamp.source_sequence if accepted else state.source_sequence,
+        event_ms=stamp.event_time_ms if accepted else state.event_ms,
+        receipt_ms=max(state.receipt_ms or 0, stamp.received_time_ms),
+        fault=fault,
+        chain=_digest([state.chain, quote.canonical_record(), mode.value, status]),
+    ), status
+
+
+def _prior(db: sqlite3.Connection, quote: QuoteEvent) -> str | None:
+    row = db.execute(
+        "SELECT payload FROM deliveries WHERE event_id=? AND seq<? ORDER BY seq LIMIT 1",
+        (quote.event_id, quote.stamp.arrival_sequence),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _path(path: Path) -> Path:
+    path = Path(path)
+    if path.suffix != ".grogmarket" or path.is_symlink():
+        raise ValueError("dedicated observation store required")
+    return path
+
+
+@contextmanager
+def _connect(path: Path, *, write: bool):
+    uri = _path(path).resolve().as_uri() + ("?mode=rw" if write else "?mode=ro")
+    with closing(sqlite3.connect(uri, uri=True, timeout=0, isolation_level=None)) as db, db:
+        if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+            raise ValueError("unexpected observation journal mode")
+        if write:
+            db.execute("PRAGMA synchronous=FULL")
+            if db.execute("PRAGMA synchronous").fetchone() != (2,):
+                raise ValueError("observation durability unavailable")
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield db
+
+
+def _save(db: sqlite3.Connection, policy: MarketPolicy, state: MarketCursor) -> None:
+    data = canonical_json(asdict(state))
+    db.execute(
+        "INSERT OR REPLACE INTO checkpoint VALUES(1,?,?,?)",
+        (policy.record(), data, _digest([policy.record(), data])),
+    )
+
+
+def _load(db: sqlite3.Connection, policy: MarketPolicy) -> MarketCursor:
+    if db.execute("PRAGMA application_id").fetchone() != (APP_ID,) or db.execute(
+        "PRAGMA user_version"
+    ).fetchone() != (1,):
+        raise ValueError("unrecognized observation store")
+    row = db.execute("SELECT policy,state,digest FROM checkpoint WHERE id=1").fetchone()
+    if row is None or row[0] != policy.record() or row[2] != _digest([row[0], row[1]]):
+        raise ValueError("observation checkpoint identity or digest mismatch")
+    state = MarketCursor(**json.loads(row[1]))
+    _uint("cursor sequence", state.sequence)
+    _sha(state.chain)
+    if state.sequence > policy.max_deliveries:
+        raise ValueError("observation capacity mismatch")
+    tail = db.execute("SELECT seq,chain FROM deliveries ORDER BY seq DESC LIMIT 1").fetchone()
+    expected = None if state.sequence == 0 else (state.sequence, state.chain)
+    if tail != expected or (state.sequence == 0 and state != MarketCursor()):
+        raise ValueError("observation cursor mismatch")
+    return state
+
+
+def _receipt(row, preceding: str) -> MarketReceipt:
+    seq, event_id, payload, record, raw, mode, status, chain = row
+    quote = _decode(record, raw, payload)
+    mode = DeliveryMode(mode)
+    if (
+        quote.stamp.arrival_sequence != seq
+        or quote.event_id != event_id
+        or chain != _digest([preceding, record, mode.value, status])
+    ):
+        raise ValueError("observation receipt mismatch")
+    return MarketReceipt(seq, quote, mode, status, chain)
+
+
+class MarketJournal:
+    """Verified bounded prefix. No provider I/O, trade authority or automatic rearm."""
+
+    def __init__(
+        self,
+        path: Path,
+        policy: MarketPolicy,
+        clock: Clock,
+        monotonic_ms: Callable[[], int],
+    ) -> None:
+        self.path = _path(path)
+        self.policy = policy
+        self._clock = clock
+        self._monotonic_ms = monotonic_ms
+        self._last_clock: tuple[int, int] | None = None
+        self._fresh: tuple[int, int, int, int] | None = None
+        self.verify()
+
+    @classmethod
+    def create(
+        cls, path: Path, policy: MarketPolicy, clock: Clock, monotonic_ms: Callable[[], int],
+    ) -> "MarketJournal":
+        path = _path(path)
+        # Create-only identity; never overwrite or silently recreate a missing original.
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        with _connect(path, write=True) as db:
+            db.execute(f"PRAGMA application_id={APP_ID}")
+            db.execute("PRAGMA user_version=1")
+            db.execute("CREATE TABLE checkpoint(id INTEGER PRIMARY KEY,policy,state,digest)")
+            db.execute(
+                "CREATE TABLE deliveries(seq INTEGER PRIMARY KEY,event_id TEXT NOT NULL,"
+                "payload TEXT NOT NULL,record TEXT NOT NULL,raw BLOB NOT NULL,"
+                "mode TEXT NOT NULL,status TEXT NOT NULL,chain TEXT NOT NULL)"
+            )
+            db.execute("CREATE INDEX delivery_identity ON deliveries(event_id,seq)")
+            _save(db, policy, MarketCursor())
+        return cls(path, policy, clock, monotonic_ms)
+
+    def snapshot(self) -> MarketCursor:
+        with _connect(self.path, write=False) as db:
+            return _load(db, self.policy)
+
+    def verify(self) -> MarketCursor:
+        """Replay the original bounded journal in order, including quarantined rows."""
+        with _connect(self.path, write=False) as db:
+            expected = _load(db, self.policy)
+            state = MarketCursor()
+            for row in db.execute("SELECT * FROM deliveries ORDER BY seq"):
+                receipt = _receipt(row, state.chain)
+                state, status = _advance(
+                    state, self.policy, receipt.quote, receipt.mode, _prior(db, receipt.quote)
+                )
+                if state.sequence > self.policy.max_deliveries or status != receipt.status:
+                    raise ValueError("observation replay mismatch")
+            if state != expected:
+                raise ValueError("observation checkpoint replay mismatch")
+            return state
+
+    def read_after(
+        self, sequence: int, chain: str, *, limit: int = MAX_READ,
+    ) -> tuple[MarketReceipt, ...]:
+        """Bounded, pinned committed deliveries, including faults and duplicates."""
+        _uint("read sequence", sequence)
+        _sha(chain)
+        _uint("read limit", limit, 1)
+        if limit > MAX_READ:
+            raise ValueError("observation read exceeds bound")
+        with _connect(self.path, write=False) as db:
+            state = _load(db, self.policy)
+            anchor = db.execute("SELECT chain FROM deliveries WHERE seq=?", (sequence,)).fetchone()
+            if sequence > state.sequence or (
+                (sequence == 0 and chain != GENESIS)
+                or (sequence > 0 and anchor != (chain,))
+            ):
+                raise ValueError("observation read anchor mismatch")
+            result = []
+            for row in db.execute(
+                "SELECT * FROM deliveries WHERE seq>? ORDER BY seq LIMIT ?", (sequence, limit)
+            ):
+                receipt = _receipt(row, chain)
+                if receipt.sequence != sequence + 1:
+                    raise ValueError("observation read gap")
+                result.append(receipt)
+                sequence, chain = receipt.sequence, receipt.chain
+            if sequence < state.sequence and len(result) < limit:
+                raise ValueError("observation read tail missing")
+            return tuple(result)
+
+    def _clocks(self) -> tuple[int, int]:
+        wall, mono = self._clock.now_ms(), self._monotonic_ms()
+        _uint("UTC clock", wall)
+        _uint("monotonic clock", mono)
+        if self._last_clock and (wall < self._last_clock[0] or mono < self._last_clock[1]):
+            raise ValueError("observation clock regression")
+        self._last_clock = wall, mono
+        return wall, mono
+
+    def append(
+        self, record: str, raw: bytes, payload: str, mode: DeliveryMode,
+    ) -> MarketReceipt:
+        # Every attempted new delivery invalidates ephemeral freshness until committed.
+        self._fresh = None
+        if not isinstance(mode, DeliveryMode):
+            raise ValueError("invalid delivery mode")
+        quote = _decode(record, raw, payload)
+        wall, mono = self._clocks()
+        if quote.stamp.received_time_ms > wall:
+            raise ValueError("receipt is ahead of local UTC clock")
+        with _connect(self.path, write=True) as db:
+            state = _load(db, self.policy)
+            if state.sequence >= self.policy.max_deliveries:
+                raise ValueError("observation capacity exhausted")
+            state, status = _advance(state, self.policy, quote, mode, _prior(db, quote))
+            db.execute(
+                "INSERT INTO deliveries VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    state.sequence, quote.event_id, payload, record, raw, mode.value,
+                    status, state.chain,
+                ),
+            )
+            _save(db, self.policy, state)
+        if status == "current" and state.sequence < self.policy.max_deliveries:
+            self._fresh = (state.sequence, quote.stamp.event_time_ms, wall, mono)
+        return MarketReceipt(state.sequence, quote, mode, status, state.chain)
+
+    def fresh(self) -> bool:
+        """Ephemeral data health only; a restart or replay never restores freshness."""
+        if self._fresh is None:
+            return False
+        seq, event, start_wall, start_mono = self._fresh
+        try:
+            wall, mono = self._clocks()
+            state = self.snapshot()
+            elapsed = mono - start_mono
+            healthy = (
+                state.sequence == seq
+                and state.fault is None
+                and seq < self.policy.max_deliveries
+                and elapsed <= self.policy.max_silence_ms
+                and max(wall - event, start_wall - event + elapsed) <= self.policy.max_age_ms
+            )
+        except (ValueError, sqlite3.Error, OSError):
+            healthy = False
+        if not healthy:
+            self._fresh = None
+        return healthy

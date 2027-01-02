@@ -1269,3 +1269,7 @@ See [37](37-local-paper-engine.md) for P1–P4 native evidence and the P5 consol
 ### P5 closure and next demo-first assignment — 2027-01-02
 
 Owner-local `cb031b1b6af8ca352cb6a2000eacbc05a1f2319b`: Ruff PASS; 193 focused integrated tests passed in 62.92 s, clean main and unchanged ordered stash digest. Evidence: `~/data_drive/test-evidence/grog/p5.PBXDkN/pytest.log` (owner report, underlying local file not independently accessed here). P1–P5 bounded synthetic engineering verified, 5/5. No runtime changes in P5. See [37](37-local-paper-engine.md) for exact scope, limitations and M1–M4 dependency-ordered next plan. The next proposed source batch is provider-independent market observation ingress and cursor verification with local test data; no external adapter connection. The live-price-driven local paper runtime is not complete. Formal acceptance remains 8/15; V0, B3a/G01, B4–B7 and all authorization gates are unchanged. Real-money HOLD.
+
+### M1 candidate — provider-independent local observation custody
+
+See the M1 candidate entry in [37](37-local-paper-engine.md). New separate observation journal and focused tests, no external acquisition or execution route. Source candidate; native Ruff/pytest pending. P1–P5 remains 193/193 verified on its original revision; formal acceptance remains 8/15 and all external/funded gates unchanged. M2 depends on M1 verification and a causal incremental feature/simulation integration, not a relaxation of the research manifest.
