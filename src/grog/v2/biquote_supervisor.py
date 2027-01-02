@@ -14,7 +14,13 @@ from grog.domain.clock import SystemClock
 from grog.domain.ids import canonical_json
 from grog.v2.biquote_stream import _plan, inspect_stream
 from grog.v2.market_capture import _system_elapsed_ms
-from grog.v2.paired_operator import _bytes, _directory, _sync_directory, _write_record
+from grog.v2.paired_operator import (
+    _bytes,
+    _directory,
+    _read_record,
+    _sync_directory,
+    _write_record,
+)
 from grog.v2.risk import _require
 
 SCHEMA = "biquote-supervised-stream-v1"
@@ -129,20 +135,84 @@ def supervise(directory: Path, output: Path, *, expected_sha256: str, rights_rev
     return dict(result, outcome_sha256=result_pin)
 
 
+def inspect_attempt(directory: Path, *, expected_sha256: str, outcome_sha256: str):
+    """Recheck a completed attempt against independently retained pins, read-only.
+
+    Failed, interrupted, incomplete and tampered attempts are not certificates.
+    A verified transcript still has no source-rights or execution authority.
+    """
+    root = _directory(directory)
+    _require({p.name for p in root.iterdir()} == {
+        "plan", "launch.json", "outcome.json", "transcript",
+    }, "unexpected or incomplete supervision files")
+    body, _, _, _ = _plan(root / "plan", expected_sha256)
+    outcome, _ = _read_record(root / "outcome.json", outcome_sha256, MAX_REPORT_BYTES)
+    _require(set(outcome) == {
+        "schema", "launch_sha256", "stream_plan_sha256", "status", "reason",
+        "child_returncode", "stream_seal_sha256", "finished_utc_ms", "finished_mono_ms",
+        "qualified", "external_entry_enabled",
+    } and outcome["schema"] == SCHEMA
+        and outcome["stream_plan_sha256"] == expected_sha256
+        and outcome["status"] == "COMPLETED"
+        and outcome["reason"] == "reference transcript verified"
+        and type(outcome["child_returncode"]) is int and outcome["child_returncode"] == 0
+        and outcome["qualified"] is False and outcome["external_entry_enabled"] is False,
+        "supervision outcome not completed")
+    launch, _ = _read_record(
+        root / "launch.json", outcome["launch_sha256"], MAX_REPORT_BYTES,
+    )
+    _require(set(launch) == {
+        "schema", "stream_plan_sha256", "launch_utc_ms", "launch_mono_ms",
+        "deadline_mono_ms", "finalization_ms", "rights_acknowledged",
+        "qualified", "external_entry_enabled",
+    } and launch["schema"] == SCHEMA and launch["stream_plan_sha256"] == expected_sha256
+        and type(launch["finalization_ms"]) is int
+        and launch["finalization_ms"] == FINALIZATION_MS
+        and launch["rights_acknowledged"] is True
+        and launch["qualified"] is False and launch["external_entry_enabled"] is False,
+        "supervision launch schema")
+    wall, mono, deadline = (
+        launch["launch_utc_ms"], launch["launch_mono_ms"], launch["deadline_mono_ms"],
+    )
+    end_wall, end_mono = outcome["finished_utc_ms"], outcome["finished_mono_ms"]
+    _require(all(type(t) is int and t >= 0 for t in (
+        wall, mono, deadline, end_wall, end_mono,
+    )), "supervision clock type")
+    # The parent reinspection may finish after the child's deadline.
+    _require(body["start_ms"] <= wall < body["end_ms"]
+             and deadline == mono + body["end_ms"] - wall + FINALIZATION_MS
+             and end_wall >= wall and end_mono >= mono
+             and abs((end_wall - wall) - (end_mono - mono)) <= body["max_clock_drift_ms"],
+             "supervision clock linkage")
+    checked = inspect_stream(
+        root / "transcript", expected_sha256=expected_sha256,
+        seal_sha256=outcome["stream_seal_sha256"],
+    )
+    _require(checked["transport_linkage_pass"] is True and checked["qualified"] is False
+             and checked["external_entry_enabled"] is False, "supervision transcript linkage")
+    return dict(outcome, outcome_sha256=outcome_sha256, attempt_linkage_pass=True,
+                transcript=checked)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("preflight", "capture"):
+    for name in ("preflight", "capture", "inspect"):
         p = commands.add_parser(name, allow_abbrev=False)
         p.add_argument("directory", type=Path)
         p.add_argument("--plan-sha256", required=True)
         if name == "capture":
             p.add_argument("output", type=Path)
             p.add_argument("--rights-reviewed", action="store_true")
+        if name == "inspect":
+            p.add_argument("--outcome-sha256", required=True)
     args = parser.parse_args()
     try:
         if args.command == "preflight":
             result = preflight(args.directory, expected_sha256=args.plan_sha256)
+        elif args.command == "inspect":
+            result = inspect_attempt(args.directory, expected_sha256=args.plan_sha256,
+                                     outcome_sha256=args.outcome_sha256)
         else:
             result = supervise(args.directory, args.output, expected_sha256=args.plan_sha256,
                                rights_reviewed=args.rights_reviewed)
