@@ -1,6 +1,7 @@
 """I3b1: bounded reference stream custody; every network call is replaced."""
 
 import json
+import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from types import ModuleType
 import pytest
 
 from grog.v2 import biquote_stream as stream
+from grog.v2 import biquote_supervisor as supervisor
 from grog.v2.indicative_history import HistorySegment, WarmupHistory
 from grog.v2.indicative_model import BiquoteReference
 from grog.v2.indicative_replay import IndicativeReplay
@@ -352,3 +354,96 @@ def test_stream_history_rebuild_keeps_active_receipt_bound(tmp_path, monkeypatch
     wrong = replace(history, max_gap_ms=4000)
     with pytest.raises(ValueError, match="history quality bounds"):
         replace(replay, history=wrong)
+
+
+def supervised_fixture(tmp_path, monkeypatch):
+    root, output, pin = plan(tmp_path)
+    socket = fake(monkeypatch, [*handshake(), tick(), tick(4000.002)])
+    monkeypatch.setattr(supervisor, "SystemClock", lambda: socket.clock)
+    monkeypatch.setattr(supervisor, "_system_elapsed_ms", socket.clock.elapsed_ms)
+    return root, output, pin, socket
+
+
+def test_supervised_acquisition_rechecks_original_child_transcript(tmp_path, monkeypatch):
+    root, output, pin, socket = supervised_fixture(tmp_path, monkeypatch)
+    preview = supervisor.preflight(root, expected_sha256=pin)
+    assert preview["rights_review_required"] and not output.exists()
+    commands = []
+
+    def child(command, **kwargs):
+        commands.append(command)
+        assert command[:5] == [sys.executable, "-I", "-m", "grog.v2.biquote_stream", "capture"]
+        assert command[-3:] == ["--plan-sha256", pin, "--rights-reviewed"]
+        assert kwargs["timeout"] == 16
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["capture_output"]
+        result = capture(output / "plan", output / "transcript", pin)
+        return subprocess.CompletedProcess(command, 0, stdout=_bytes(result), stderr=b"")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", child)
+    report = supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
+    assert report["status"] == "COMPLETED" and len(commands) == 1 and socket.closed
+    assert not report["qualified"] and not report["external_entry_enabled"]
+    launch = (output / "launch.json").read_bytes()
+    assert sha256(launch).hexdigest() == report["launch_sha256"]
+    assert sha256((output / "outcome.json").read_bytes()).hexdigest() == report["outcome_sha256"]
+    assert stream.inspect_stream(
+        output / "transcript", expected_sha256=pin, seal_sha256=report["stream_seal_sha256"],
+    )["transport_linkage_pass"]
+    assert (root / "stream-plan.json").read_bytes() == (
+        output / "plan" / "stream-plan.json"
+    ).read_bytes()
+
+
+def test_supervisor_timeout_keeps_partial_transcript_and_refuses_repeat(tmp_path, monkeypatch):
+    root, output, pin, socket = supervised_fixture(tmp_path, monkeypatch)
+    calls = []
+
+    def timeout(command, **kwargs):
+        calls.append(command)
+        transcript = output / "transcript"
+        transcript.mkdir()
+        (transcript / "raw-0001.jsonl").write_bytes(b"interrupted")
+        socket.clock.advance_to(BASE + 16000)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(supervisor.subprocess, "run", timeout)
+    report = supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
+    assert report["status"] == "TIMED_OUT" and report["stream_seal_sha256"] is None
+    assert report["child_returncode"] is None and not report["qualified"]
+    assert (output / "transcript" / "raw-0001.jsonl").read_bytes() == b"interrupted"
+    with pytest.raises(ValueError, match="new supervision directory"):
+        supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("code,stdout", [(1, b""), (0, b"{}\n"), (0, b"not JSON")])
+def test_supervisor_failed_child_cannot_certify_capture(
+    tmp_path, monkeypatch, code, stdout,
+):
+    root, output, pin, _ = supervised_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        supervisor.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(
+            command, code, stdout=stdout, stderr=b"",
+        ),
+    )
+    report = supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
+    assert report["status"] == "FAILED" and report["stream_seal_sha256"] is None
+    assert report["child_returncode"] == code
+
+
+def test_supervisor_gates_before_any_child_or_output(tmp_path, monkeypatch):
+    root, output, pin, socket = supervised_fixture(tmp_path, monkeypatch)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected subprocess")
+
+    monkeypatch.setattr(supervisor.subprocess, "run", forbidden)
+    with pytest.raises(ValueError, match="explicit original rights review"):
+        supervisor.supervise(root, output, expected_sha256=pin)
+    with pytest.raises(ValueError, match="record digest"):
+        supervisor.supervise(root, output, expected_sha256="a" * 64, rights_reviewed=True)
+    socket.clock.advance_to(BASE + 6000)
+    with pytest.raises(ValueError, match="supervisor launch window"):
+        supervisor.supervise(root, output, expected_sha256=pin, rights_reviewed=True)
+    assert not output.exists()
