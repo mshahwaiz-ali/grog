@@ -1,5 +1,11 @@
 # Implementation checkpoint — GROG V2
 
+## 2 January 2027 · R3-C owner-local text inventory
+
+Owner ran the bounded read-only log inventory at local HEAD f6c01c8, with five stashes present. GitHub main was b79a60a (documentation-only descendant); no source discrepancy. The supplied inventory reports the original R3 consolidated 2,055 passed/19 skipped, R3-A 26 passed, R3-B initial 1 failed and corrected 1 passed, O2–O4 and R1 split-run counts consistent with prior records. The failed R3-B directory is now identified as `test-evidence/grog/r3b.bDkoqLC8`. Two distinct BASE 31-pass logs exist; do not aggregate or treat the second as new coverage. Latest three named batch records and the extra BASE run have matching before/after ordered stash-file SHA-256; current stash count alone does not establish historical ordered identity.
+
+The [owner-local log digest crosswalk](31-b3a.md#2-january-2027--owner-local-log-digest-crosswalk) retains the exact reported hashes and exclusions. No original R0 log was returned by the scan; R2, O1 and reviewer directories were seen but no eligible text files were listed at the inspected levels. These are unresolved discovery exceptions, not proof of deletion. The aborted R1 consolidated and nonpassing R3 attempt have log hashes but no passing summary. Do not reconstruct or overwrite original evidence. A final bounded inventory of unresolved directories, R3 environment identity and current ordered stash digest can narrow those exceptions; independent native-store reconciliation and reviewer disposition remain required. No new runtime, acceptance, authority, capacity or study changes.
+
 ## 2 January 2027 · Matched economic verification and remaining gate disposition
 
 Owner-local [f6c01c8](https://github.com/mshahwaiz-ali/grog/commit/f6c01c8042625c8142f925f9bc91fef9561429a6): touched-file Ruff PASS; **34 passed in 12.68 s**, zero reported failures/skips, across opportunity valuation, opportunity report and causal fee replay. Clean synchronized main; no stash difference reported by wrapper. Original run `~/data_drive/test-evidence/grog/b3a-economic-fix.0Emqtb7E`, scratch `~/data_drive/temporary/grog/b3a-economic-fix.0Emqtb7E`. Retain the preceding Ruff-only failure at 31f846f; pytest did not run there. Original local files have not been reopened in this documentation update.
