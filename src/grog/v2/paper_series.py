@@ -15,11 +15,26 @@ from grog.v2.account_chain import ChainLog, make_template
 from grog.v2.continuous_performance import WindowEvidence, continuous_report
 from grog.v2.domain import _digest
 from grog.v2.ledger import create_empty
-from grog.v2.paired_operator import _bytes, _directory, _write_record
+from grog.v2.paired_operator import (
+    _bytes,
+    _control,
+    _directory,
+    _halt_present,
+    _read_record,
+    _sync_directory,
+    _write_record,
+)
 from grog.v2.risk import Gate, _require
 from grog.v2.session import lease, release_identity
 from grog.v2.strategy import HOUR, SessionWindow
-from grog.v2.trial_run import authenticate_opening, run_linked_forward
+from grog.v2.trial_run import (
+    authenticate_opening,
+    read_receipt,
+    record_linked_incident,
+    recover_linked_terminal,
+    recover_trial,
+    run_linked_forward,
+)
 
 SCHEMA = "local-paper-series-v1"
 SCENARIOS = ("breakout", "quiet", "breakout")
@@ -95,6 +110,70 @@ def _resolve(setup, cash):
             replace(manifest, plan=plan.key))
 
 
+def _control_plan(path, expected_sha256):
+    _directory(path)
+    body, _ = _read_record(path / "plan.json", expected_sha256, 65536)
+    _require(body.get("schema") == SCHEMA and body.get("mode") == "OFFLINE"
+             and body.get("qualified") is False
+             and body.get("external_entry_enabled") is False, "offline series plan")
+    return body
+
+
+def halt(path, *, expected_sha256):
+    """Latch a stop for subsequent window admissions; never change a child store."""
+    _control_plan(path, expected_sha256)
+    body = dict(schema="local-paper-halt-v1", plan_sha256=expected_sha256,
+                reason="operator halt")
+    with _control(path) as control:
+        marker = control / "halt.json"
+        if _halt_present(control):
+            _read_record(marker, paper._pin(body), 4096)
+        else:
+            _write_record(marker, _bytes(body))
+    return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
+                external_entry_enabled=False, halt_requested=True,
+                scope="subsequent window admissions", exposure_verified=False)
+
+
+def status(path, *, expected_sha256):
+    """Observe only writer/admission metadata; never infer current exposure."""
+    body = _control_plan(path, expected_sha256)
+    try:
+        with lease(path):
+            active = False
+    except BlockingIOError:
+        active = True
+    with _control(path) as control:
+        stopped = _halt_present(control)
+        admitted = sum((control / f'admitted-{w["window"]}.json').exists()
+                       for w in body["roster"])
+    return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
+                external_entry_enabled=False, writer_active=active, halt_requested=stopped,
+                observed_admissions=admitted, planned_windows=len(body["roster"]),
+                integrity_verified=False, exposure_verified=False)
+
+
+def _admission(expected_sha256, prior_tip, name):
+    return dict(schema="local-paper-admission-v1", plan_sha256=expected_sha256,
+                prior_tip=prior_tip, window=name)
+
+
+def _admit(path, expected_sha256, tip, name):
+    # Serialize the stop/admission boundary, not the active protective reconciliation.
+    with _control(path) as control:
+        if _halt_present(control):
+            return False
+        body = _admission(expected_sha256, tip, name)
+        _write_record(control / f"admitted-{name}.json", _bytes(body))
+        return True
+
+
+def _verify_admission(path, expected_sha256, tip, name):
+    body = _admission(expected_sha256, tip, name)
+    with _control(path) as control:
+        _read_record(control / f"admitted-{name}.json", paper._pin(body), 4096)
+
+
 def start(path, *, expected_sha256, announce):
     """Create once; authenticate each predecessor before admitting a new window."""
     _require(callable(announce), "independent pin announcer required")
@@ -108,11 +187,14 @@ def start(path, *, expected_sha256, announce):
         chain = ChainLog.create(path / "account.grogchain", body["template"])
         tip = body["genesis_tip"]
         chain.verified_trace(tip)
+        (path / "control").mkdir(mode=0o700)
+        _sync_directory(path)
         announce(dict(event="series-start", plan_sha256=expected_sha256, chain_tip=tip))
         model = body["template"]["chains"][0]
         key = (model["strategy"], model["scenario"], model["account"])
         evidence, receipts = {}, []
         previous = predecessor = None
+        stopped = False
         for setup, window in zip(setups, model["windows"], strict=True):
             _require(release_identity() == body["release"], "paper series release drift")
             state, _ = chain.verified_trace(tip)
@@ -129,6 +211,9 @@ def start(path, *, expected_sha256, announce):
                     artifacts=previous.artifacts, book=book, prior_gate=previous.gate,
                     now=window["start"])
                 _require(not carry.halted, "paper series halted predecessor")
+            if not _admit(path, expected_sha256, tip, window["id"]):
+                stopped = True
+                break
             cell = path / window["id"]
             cell.mkdir(mode=0o700)
             root = cell / "development"
@@ -170,33 +255,191 @@ def start(path, *, expected_sha256, announce):
                                    scenario=key[1], evidence=evidence)
         complete = (report["continuity_verified"] and not report["incident"]
                     and len(receipts) == len(SCENARIOS))
+        state = "COMPLETE" if complete else "STOPPED_AT_BOUNDARY" if stopped else "BLOCKED"
+        with _control(path) as control:
+            halt_requested = _halt_present(control)
         return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
-                    external_entry_enabled=False, chain_tip=tip,
-                    state="COMPLETE" if complete else "BLOCKED", receipts=receipts,
+                    external_entry_enabled=False, chain_tip=tip, state=state,
+                    halt_requested=halt_requested, receipts=receipts, report=report)
+
+
+def _original_item(path, setup, cash, registry_tip):
+    _, _, source, sessions, policy, _, _, plan, manifest = _resolve(setup, cash)
+    _directory(path)
+    registry_path, gate_path, artifacts = paper._paths(path)
+    _directory(artifacts)
+    _require(gate_path.is_file() and not gate_path.is_symlink(), "original risk store")
+    registry = research.Registry(registry_path, plan)
+    view = registry.view(registry_tip)
+    _require(len(view.attempts) == 1 and view.attempts[0].manifest == manifest,
+             "original series attempt")
+    return WindowEvidence(registry, manifest.key, registry_tip, artifacts,
+                          Gate(gate_path, policy), source, sessions), manifest
+
+
+def _recovery_context(path, *, expected_sha256, prior_tip, chain_tip, receipt_tips,
+                      registry_tip):
+    """Reconstruct only the original verified prefix and its one open binding."""
+    saved = _control_plan(path, expected_sha256)
+    body, setups = _configuration()
+    _require(_bytes(saved) == _bytes(body), "paper series release or plan drift")
+    chain_path = path / "account.grogchain"
+    _require(chain_path.is_file() and not chain_path.is_symlink(), "original chain store")
+    chain = ChainLog(chain_path)
+    _require(_bytes(chain.template()) == _bytes(body["template"]), "series template drift")
+    state, trace = chain.verified_trace(chain_tip)
+    model = body["template"]["chains"][0]
+    key = (model["strategy"], model["scenario"], model["account"])
+    row = state["chains"][key]
+    binding = row["open"]
+    _require(binding is not None and trace and trace[-1] == (chain_tip, binding)
+             and not row["halted"] and not row["blocked"], "missing current recovery binding")
+    before = trace[-2][0] if len(trace) > 1 else body["genesis_tip"]
+    _require(before == prior_tip, "recovery predecessor checkpoint")
+    index = row["index"]
+    windows = model["windows"]
+    prefix = windows[:index]
+    _require(type(receipt_tips) is dict and set(receipt_tips) == {w["id"] for w in prefix}
+             and len(row["slots"]) == index, "exact receipt prefix required")
+    # Latch the stop before any recovery mutation. Never clear it.
+    halt(path, expected_sha256=expected_sha256)
+    evidence = {}
+    cash, predecessor = state["genesis"], body["genesis_tip"]
+    for i, (window, slot) in enumerate(zip(prefix, row["slots"], strict=True)):
+        name = window["id"]
+        _require(slot["window"] == name and slot["status"] == "finished"
+                 and not slot["halted"], "unverified recovery prefix")
+        _verify_admission(path, expected_sha256, predecessor, name)
+        item, _ = _original_item(path / name, setups[i], cash, receipt_tips[name])
+        evidence[name] = item
+        cash, predecessor = Fraction(slot["cash"]), slot["tip"]
+    report = continuous_report(chain, expected_tip=chain_tip, strategy=key[0],
+                               scenario=key[1], evidence=evidence)
+    _require(report["linked_windows"] == index and not report["incident"]
+             and cash == row["cash"] and predecessor == prior_tip, "recovery prefix mismatch")
+    window = windows[index]
+    name = window["id"]
+    _verify_admission(path, expected_sha256, prior_tip, name)
+    item, manifest = _original_item(path / name, setups[index], cash, registry_tip)
+    policy = item.gate.policy
+    spec = dict(strategy=key[0], scenario=key[1], account=key[2], window=name,
+                phase="FORWARD", start=window["start"], end=window["end"],
+                contract=window["contract"], book_scope=policy.book.scope,
+                policy_key=policy.key, predecessor=row["last_forward"], profile=manifest.profile)
+    quote = setups[index][2]
+    _require(binding["window"] == name and binding["book_scope"] == policy.book.scope
+             and binding["policy_key"] == policy.key
+             and binding["predecessor"] == row["last_forward"]
+             and binding["opening_quote"] == _digest(["BUY", quote.canonical_record()])
+             and binding["observed"] == quote.stamp.received_time_ms, "recovery opening binding")
+    previous = evidence[prefix[-1]["id"]] if prefix else None
+    carry = None if previous is None else authenticate_opening(
+        previous.registry, previous.attempt, expected_tip=previous.expected_tip,
+        artifacts=previous.artifacts, prior_gate=previous.gate, book=policy.book,
+        now=window["start"])
+    _require(item.gate.carried() == carry and (carry is None or not carry.halted),
+             "recovery carry mismatch")
+    return chain, key, binding, spec, item, evidence
+
+
+def resolve_claim(path, *, expected_sha256, prior_tip, chain_tip, receipt_tips,
+                  registry_tip, claim_sha256):
+    """Resolve one original unfinished claim without linking or entering replay."""
+    _directory(path)
+    with lease(path):
+        chain, _, binding, _, item, _ = _recovery_context(
+            path, expected_sha256=expected_sha256, prior_tip=prior_tip, chain_tip=chain_tip,
+            receipt_tips=receipt_tips, registry_tip=registry_tip)
+        _require(claim_sha256 == binding["trial_claim"], "recovery claim pin")
+        receipt = recover_trial(
+            item.registry, item.attempt, expected_tip=registry_tip, artifacts=item.artifacts,
+            gate=item.gate, expected_claim=claim_sha256)
+        chain.verified_trace(chain_tip)
+        return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
+                    external_entry_enabled=False, state="RECEIPT_READY_STOPPED",
+                    chain_tip=chain_tip, receipt=asdict(receipt), window=binding["window"])
+
+
+def recover_link(path, *, expected_sha256, prior_tip, chain_tip, receipt_tips,
+                 registry_tip, kind):
+    """Link exactly one retained terminal or incident. No subsequent admission."""
+    _require(kind in ("terminal", "incident"), "recovery kind")
+    _directory(path)
+    with lease(path):
+        chain, key, _, spec, item, evidence = _recovery_context(
+            path, expected_sha256=expected_sha256, prior_tip=prior_tip, chain_tip=chain_tip,
+            receipt_tips=receipt_tips, registry_tip=registry_tip)
+        options = dict(chain_tip=chain_tip, registry=item.registry, attempt=item.attempt,
+                       expected_tip=registry_tip, artifacts=item.artifacts, gate=item.gate)
+        if kind == "terminal":
+            receipt, after = recover_linked_terminal(
+                chain, spec, **options, source=item.source, sessions=item.sessions)
+        else:
+            receipt = read_receipt(item.registry, item.attempt, expected_tip=registry_tip,
+                                   artifacts=item.artifacts)
+            after = record_linked_incident(chain, spec, **options)
+        name = spec["window"]
+        evidence[name] = item
+        report = continuous_report(chain, expected_tip=after, strategy=key[0],
+                                   scenario=key[1], evidence=evidence)
+        return dict(schema=SCHEMA, mode="OFFLINE", qualified=False,
+                    external_entry_enabled=False, state="RECOVERED_STOPPED", chain_tip=after,
+                    receipt=asdict(receipt), receipt_tips=receipt_tips | {name: registry_tip},
                     report=report)
+
+
+def _receipt_pins(values):
+    result = {}
+    for value in values:
+        name, separator, pin = value.partition("=")
+        _require(separator == "=" and name and name not in result, "receipt pin format")
+        research._pin(pin)
+        result[name] = pin
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("preflight", "start"):
+    for action in ("preflight", "start", "status", "halt", "resolve-claim", "recover-link"):
         command = sub.add_parser(action, allow_abbrev=False)
         command.add_argument("path", type=Path)
-        if action == "start":
+        if action != "preflight":
             command.add_argument("--sha256", required=True)
+        if action in ("resolve-claim", "recover-link"):
+            command.add_argument("--prior-tip", required=True)
+            command.add_argument("--chain-tip", required=True)
+            command.add_argument("--registry-tip", required=True)
+            command.add_argument("--receipt-tip", action="append", default=[])
+        if action == "resolve-claim":
+            command.add_argument("--claim-sha256", required=True)
+        if action == "recover-link":
+            command.add_argument("--kind", choices=("terminal", "incident"), required=True)
     args = parser.parse_args()
     try:
         if args.action == "preflight":
             result = preflight(args.path)
-        else:
+        elif args.action == "start":
             result = start(args.path, expected_sha256=args.sha256,
                            announce=lambda row: print(canonical_json(row), file=sys.stderr,
                                                       flush=True))
+        elif args.action == "status":
+            result = status(args.path, expected_sha256=args.sha256)
+        elif args.action == "halt":
+            result = halt(args.path, expected_sha256=args.sha256)
+        else:
+            options = dict(expected_sha256=args.sha256, prior_tip=args.prior_tip,
+                           chain_tip=args.chain_tip, registry_tip=args.registry_tip,
+                           receipt_tips=_receipt_pins(args.receipt_tip))
+            if args.action == "resolve-claim":
+                result = resolve_claim(args.path, **options, claim_sha256=args.claim_sha256)
+            else:
+                result = recover_link(args.path, **options, kind=args.kind)
     except (ValueError, OSError, sqlite3.Error, TypeError, KeyError, ArithmeticError) as exc:
         print(f"Local paper series blocked: {exc}", file=sys.stderr)
         return 1
     print(canonical_json(result))
-    return int(result["state"] == "BLOCKED")
+    return int(result.get("state") == "BLOCKED")
 
 
 if __name__ == "__main__":

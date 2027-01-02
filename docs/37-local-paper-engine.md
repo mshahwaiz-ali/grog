@@ -69,3 +69,30 @@ Example with a new scratch path and independently retained pins:
 ```
 
 Retain stderr boundary events separately from the run; a partial or failed result is not permission to restart the same account. P3/P4/P5 and all external/formal qualification gates remain open.
+
+## P2 native result and P3a operator containment candidate
+
+Owner-local `a1aa1daabab523469535d1c0bb1171c1b8615846`: touched-file Ruff PASS, 10/10 P1/P2 tests passed in 4.17 s; clean main, unchanged ordered stash digest verified by the owner command. Evidence: `~/data_drive/test-evidence/grog/p2.tLBwbK/pytest.log`. This verifies the bounded three-window synthetic cash oracle and failure containment, not external trading performance.
+
+P3a (N07/N08 offline operator integration; no N11 acceptance) modifies only `src/grog/v2/paper_series.py`, adds `tests/v2/test_paper_control.py` and records this stage. Reuse the existing short admission-control lock independently of the writer lease, and write a create-only admission record before each child is created. A plan-pinned, immutable halt marker prevents subsequent admissions. Even an unreadable/torn halt marker vetoes new admission; do not delete it. An already-admitted bounded synthetic window retains its normal protection, reconciliation and terminal behavior. This is **stop at the next window boundary**, not instantaneous cancellation, mid-window emergency reduction or a claim of verified flat exposure. Observational status exposes writer and halt/admission metadata only. No automatic resume, rearm or reset. A new process must not reuse a run directory.
+
+Recovery requires the original independently retained plan digest, predecessor chain tip, current bound chain tip, exact terminal registry tips for the preceding linked windows, and active registry tip. Resolve an unfinished claim with its independently retained claim digest; this may recover a prepared terminal or commit a contained interrupted failure, never enter replay. Separately recover a committed flat terminal or link an unresolved incident using the checked existing APIs. Both acquire the exclusive writer lease, authenticate the prefix and original bound stores, retain a persistent halt, and never admit a suffix. If the pre-dispatch claim is absent, records/pins are lost or inconsistent, or a link committed without a retained response, preserve the original and investigate; no inference or automatic retry. Recovery result tips must be retained outside the affected directory. Independent inspection/checkpoint reconciliation and a more general active-window emergency supervisor remain subsequent work.
+
+Commands (release-bound series run; retain stdout/stderr evidence independently):
+
+```sh
+.venv/bin/python -m grog.v2.paper_series status "$RUN" --sha256 "$PIN"
+.venv/bin/python -m grog.v2.paper_series halt "$RUN" --sha256 "$PIN"
+# Stopped original run, with independently retained pins. Repeat --receipt-tip for
+# every previously linked window (omit for genesis), never derive pins by guessing.
+.venv/bin/python -m grog.v2.paper_series resolve-claim "$RUN" --sha256 "$PIN" \
+    --prior-tip "$PRIOR" --chain-tip "$BOUND" --registry-tip "$BEGIN" \
+    --receipt-tip "epoch-01=$FIRST_TERMINAL" --claim-sha256 "$CLAIM"
+.venv/bin/python -m grog.v2.paper_series recover-link "$RUN" --sha256 "$PIN" \
+    --prior-tip "$PRIOR" --chain-tip "$BOUND" --registry-tip "$TERMINAL" \
+    --receipt-tip "epoch-01=$FIRST_TERMINAL" --kind terminal
+```
+
+Use `--kind incident` only for a verified unresolved failed receipt. These examples depict a second-window interruption. Verify the exact retained pins and receipt outcome first. No automatic recovery from unknown or missing pins.
+
+Native candidate verification pending: Ruff touched Python files and `tests/v2/test_paper.py tests/v2/test_paper_series.py tests/v2/test_paper_control.py`. New checks: stop at genesis, at bound admission, after link; wrong plan/claim/predecessor/prefix refusal; unprepared interruption and incident containment; committed receipt recovery; prepared terminal recovery, no replay or suffix. Retain prior native evidence and five stashes. No full regression, external provider, real-money authority, cap change or G01 qualification.
